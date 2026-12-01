@@ -145,9 +145,15 @@ const INSTALLER_ASSET_PATTERN = new RegExp(
 );
 const LATEST_INSTALLER_CACHE_CONTROL = "public, max-age=300";
 // The signed list of license service addresses Opfield installations fetch daily
-// (scripts/release/license-endpoints.mjs): an asset of the latest stable release, re-signed on a schedule.
+// (scripts/release/license-endpoints.mjs). Each release attaches one; releases are immutable, so
+// .github/workflows/license-endpoints.yml re-signs it weekly onto the single-commit branch LICENSE_ENDPOINTS_BRANCH
+// instead. The Worker serves whichever of the two was issued last.
 const LICENSE_ENDPOINTS_FILE = "license-endpoints.json";
 const LICENSE_ENDPOINTS_ASSET = "license-endpoints.json";
+const LICENSE_ENDPOINTS_BRANCH = "license-endpoints";
+const LICENSE_ENDPOINTS_KIND = "license-endpoints";
+// Installations refuse a larger document (packages/backend/src/modules/license/license-endpoints.ts).
+const LICENSE_ENDPOINTS_LIMIT_BYTES = 64 * 1024;
 
 interface GitHubRepository {
 	name: string;
@@ -751,6 +757,162 @@ async function handleInstaller(
 	return response;
 }
 
+interface LicenseEndpointsCandidate {
+	body: string;
+	issuedAt: number;
+}
+
+// "absent" when the source has no document, "failed" when it could not be read.
+type LicenseEndpointsSource = LicenseEndpointsCandidate | "absent" | "failed";
+
+// When a signed endpoints document was issued; null when it is not one. The signature is checked by installations.
+function licenseEndpointsIssuedAt(body: string): number | null {
+	try {
+		const { payload } = JSON.parse(body) as { payload?: unknown };
+		if (typeof payload !== "string") return null;
+		const base64 = payload.replaceAll("-", "+").replaceAll("_", "/");
+		const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+		const { kind, issuedAt } = JSON.parse(new TextDecoder().decode(bytes)) as {
+			kind?: unknown;
+			issuedAt?: unknown;
+		};
+		if (kind !== LICENSE_ENDPOINTS_KIND || typeof issuedAt !== "string")
+			return null;
+		const time = Date.parse(issuedAt);
+		return Number.isFinite(time) ? time : null;
+	} catch {
+		return null;
+	}
+}
+
+async function readLicenseEndpoints(
+	response: Response,
+	source: string,
+): Promise<LicenseEndpointsSource> {
+	const body = await response.text();
+	const issuedAt =
+		body.length <= LICENSE_ENDPOINTS_LIMIT_BYTES
+			? licenseEndpointsIssuedAt(body)
+			: null;
+	if (issuedAt === null) {
+		console.error(
+			JSON.stringify({ event: "license_endpoints_invalid", source }),
+		);
+		return "failed";
+	}
+	return { body, issuedAt };
+}
+
+// The document the license endpoints workflow re-signed onto its branch.
+async function renewedLicenseEndpoints(
+	env: Env,
+	repository: GitHubRepository,
+	fetcher: Fetcher,
+): Promise<LicenseEndpointsSource> {
+	const response = await fetcher(
+		githubApiUrl(
+			env,
+			repository,
+			`/contents/${LICENSE_ENDPOINTS_FILE}?ref=${LICENSE_ENDPOINTS_BRANCH}`,
+		),
+		{ headers: githubHeaders(repository, "application/vnd.github.raw+json") },
+	);
+	if (response.status === 404) return "absent";
+	if (!response.ok) {
+		console.error(
+			JSON.stringify({
+				event: "license_endpoints_branch_failed",
+				status: response.status,
+			}),
+		);
+		return "failed";
+	}
+	return readLicenseEndpoints(response, "branch");
+}
+
+// The document the latest stable release was published with.
+async function releasedLicenseEndpoints(
+	request: Request,
+	env: Env,
+	repository: GitHubRepository,
+	fetcher: Fetcher,
+): Promise<LicenseEndpointsSource> {
+	const releaseResponse = await fetcher(
+		githubApiUrl(env, repository, "/releases/latest"),
+		{ headers: githubHeaders(repository) },
+	);
+	if (releaseResponse.status === 404) return "absent";
+	if (!releaseResponse.ok) {
+		console.error(
+			JSON.stringify({
+				event: "github_release_failed",
+				status: releaseResponse.status,
+				tag: "latest",
+			}),
+		);
+		return "failed";
+	}
+	const release = await readBoundedJson<GitHubRelease>(releaseResponse);
+	const asset = release.assets.find(
+		(candidate) => candidate.name === LICENSE_ENDPOINTS_ASSET,
+	);
+	if (!asset) return "absent";
+	const response = await fetchAssetBinary(
+		new Request(request.url),
+		env,
+		repository,
+		asset,
+		fetcher,
+	);
+	if (!response.ok) return "failed";
+	return readLicenseEndpoints(response, release.tag_name);
+}
+
+async function handleLicenseEndpoints(
+	request: Request,
+	env: Env,
+	fetcher: Fetcher,
+): Promise<Response> {
+	const repository = opfieldRepository(env);
+	// Either source alone is enough: one that throws counts as failed.
+	const failed = (source: string) => (error: unknown) => {
+		console.error(
+			JSON.stringify({
+				event: "license_endpoints_source_failed",
+				source,
+				error: error instanceof Error ? error.message : String(error),
+			}),
+		);
+		return "failed" as const;
+	};
+	const sources = await Promise.all([
+		renewedLicenseEndpoints(env, repository, fetcher).catch(failed("branch")),
+		releasedLicenseEndpoints(request, env, repository, fetcher).catch(
+			failed("release"),
+		),
+	]);
+	let latest: LicenseEndpointsCandidate | null = null;
+	for (const source of sources)
+		if (
+			typeof source === "object" &&
+			(!latest || source.issuedAt > latest.issuedAt)
+		)
+			latest = source;
+	if (!latest)
+		return sources.every((source) => source === "absent")
+			? jsonResponse({ error: "artifact_not_found" }, 404)
+			: jsonResponse({ error: "release_source_unavailable" }, 502);
+	return new Response(request.method === "HEAD" ? null : latest.body, {
+		headers: {
+			"Content-Type": "application/json",
+			"Content-Length": String(new TextEncoder().encode(latest.body).length),
+			"Cache-Control": LATEST_INSTALLER_CACHE_CONTROL,
+			"Access-Control-Allow-Origin": "*",
+			"X-Content-Type-Options": "nosniff",
+		},
+	});
+}
+
 async function handleArtifact(
 	request: Request,
 	env: Env,
@@ -823,10 +985,7 @@ export async function handleRequest(
 	}
 	if (installer) return handleInstaller(request, env, fetcher, installer);
 	if (namespaced && segments[1] === LICENSE_ENDPOINTS_FILE)
-		return handleInstaller(request, env, fetcher, {
-			tag: null,
-			assetName: LICENSE_ENDPOINTS_ASSET,
-		});
+		return handleLicenseEndpoints(request, env, fetcher);
 	return handleArtifact(request, env, fetcher);
 }
 

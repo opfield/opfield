@@ -1,8 +1,10 @@
 name: License endpoints
 
-# Re-signs the license endpoints document (scripts/release/license-endpoints.mjs) on the latest stable release, which
-# the update Worker serves as /opfield/license-endpoints.json. Installations use a document only until it expires, so
-# this keeps it valid between releases and publishes a change to config/license-service.json on main without one.
+# Re-signs the license endpoints document (scripts/release/license-endpoints.mjs) from main and publishes it as the
+# only commit of the branch license-endpoints. The update Worker serves, as /opfield/license-endpoints.json, whichever
+# was issued last of that document and the one attached to the latest stable release. Releases are immutable, so the
+# document of a published release cannot be replaced; installations use a document only until it expires, so this
+# keeps it valid between releases and publishes a change to config/license-service.json on main without one.
 # Off until the repository variable LICENSE_ENDPOINTS_PUBLISH is true.
 on:
   schedule:
@@ -18,12 +20,10 @@ concurrency:
 
 jobs:
   renew:
-    name: Re-sign on the latest release
+    name: Re-sign on the license-endpoints branch
     if: ${{ vars.LICENSE_ENDPOINTS_PUBLISH == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check out main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -33,13 +33,16 @@ jobs:
         with:
           node-version: '24.22.1'
 
-      - name: Sign and attach
+      # One commit without parents, force-pushed: the branch holds only the current document and no history.
+      - name: Sign and publish
         env:
           UPDATE_SIGNING_PRIVATE_KEY_PEM_B64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 }}
         run: |
-          tag=$(gh release view --json tagName --jq .tagName)
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::The latest release ${tag} is not a stable Opfield release" >&2; exit 1; }
           out="${RUNNER_TEMP}/license-endpoints/license-endpoints.json"
           node scripts/release/license-endpoints.mjs "$out"
-          gh release upload "$tag" "$out" --clobber
-          echo "Re-signed the license endpoints document on ${tag}"
+          blob=$(git hash-object -w "$out")
+          tree=$(printf '100644 blob %s\tlicense-endpoints.json\n' "$blob" | git mktree)
+          commit=$(git -c user.name='github-actions[bot]' -c user.email='41898583+github-actions[bot]@users.noreply.github.com' \
+            commit-tree "$tree" -m "Re-sign the license endpoints document from ${GITHUB_SHA}")
+          git push --force origin "${commit}:refs/heads/license-endpoints"
+          echo "Re-signed the license endpoints document on the license-endpoints branch"

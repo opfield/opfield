@@ -660,22 +660,72 @@ describe("update facade", () => {
 		expect(response.headers.get("Cache-Control")).toBe("public, max-age=300");
 	});
 
+	function licenseEndpointsDocument(issuedAt: string) {
+		const payload = Buffer.from(
+			JSON.stringify({
+				kind: "license-endpoints",
+				endpoints: ["https://license.opfield.dev"],
+				issuedAt,
+				expiresAt: "2027-12-31T00:00:00.000Z",
+			}),
+		).toString("base64url");
+		return JSON.stringify({
+			schemaVersion: 1,
+			keyId: "k",
+			payload,
+			signature: "s",
+		});
+	}
+
+	const BRANCH_DOCUMENT_URL =
+		"https://api.github.com/repos/opfield/opfield/contents/license-endpoints.json?ref=license-endpoints";
+
+	// GitHub as the license endpoints document sources see it: undefined leaves a source without a document, a number
+	// makes it answer with that status, an error makes the request throw.
+	function licenseEndpointsGitHub(sources: {
+		branch?: string | number;
+		release?: string | number | Error;
+	}) {
+		return vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+			if (url === BRANCH_DOCUMENT_URL) {
+				if (sources.branch === undefined)
+					return new Response("", { status: 404 });
+				if (typeof sources.branch === "number")
+					return new Response("", { status: sources.branch });
+				return new Response(sources.branch);
+			}
+			if (url.endsWith("/releases/latest")) {
+				if (sources.release instanceof Error) throw sources.release;
+				if (typeof sources.release === "number")
+					return new Response("", { status: sources.release });
+				return Response.json({
+					...release("v2.12.0"),
+					assets:
+						sources.release === undefined
+							? []
+							: [
+									{
+										id: 9,
+										name: "license-endpoints.json",
+										size: sources.release.length,
+										content_type: "application/json",
+									},
+								],
+				});
+			}
+			if (
+				url.endsWith("/releases/assets/9") &&
+				typeof sources.release === "string"
+			)
+				return new Response(sources.release);
+			throw new Error(`Unexpected request ${url}`);
+		});
+	}
+
 	it("serves the license endpoints document of the latest stable release under every host name", async () => {
-		const fetcher = vi.fn<typeof fetch>(async (input) =>
-			String(input).endsWith("/releases/latest")
-				? Response.json({
-						...release("v2.12.0"),
-						assets: [
-							{
-								id: 9,
-								name: "license-endpoints.json",
-								size: 2,
-								content_type: "application/json",
-							},
-						],
-					})
-				: new Response("{}"),
-		);
+		const released = licenseEndpointsDocument("2026-11-18T17:00:00.000Z");
+		const fetcher = licenseEndpointsGitHub({ release: released });
 		for (const [host, namespace] of [
 			["get.opfield.dev", "opfield"],
 			["updates.thesqlabs.com", "opfield"],
@@ -688,28 +738,95 @@ describe("update facade", () => {
 				fetcher,
 			);
 			expect(response.status).toBe(200);
-			await expect(response.text()).resolves.toBe("{}");
-			expect(String(fetcher.mock.calls[0]?.[0])).toBe(
+			await expect(response.text()).resolves.toBe(released);
+			const urls = fetcher.mock.calls.map(([input]) => String(input));
+			expect(urls).toContain(BRANCH_DOCUMENT_URL);
+			expect(urls).toContain(
 				"https://api.github.com/repos/opfield/opfield/releases/latest",
 			);
-			expect(String(fetcher.mock.calls[1]?.[0])).toContain(
-				"/releases/assets/9",
-			);
+			expect(urls.some((url) => url.endsWith("/releases/assets/9"))).toBe(true);
 			expect(response.headers.get("Cache-Control")).toBe("public, max-age=300");
+			expect(response.headers.get("Content-Type")).toBe("application/json");
 		}
 	});
 
-	it("answers 404 while the latest release carries no license endpoints document", async () => {
-		const fetcher = vi
-			.fn<typeof fetch>()
-			.mockResolvedValueOnce(Response.json(release("v2.12.0")));
+	it("serves the license endpoints document re-signed on the branch once it is newer than the release's", async () => {
+		const renewed = licenseEndpointsDocument("2026-11-30T04:23:00.000Z");
 		const response = await handleRequest(
 			new Request("https://get.opfield.dev/opfield/license-endpoints.json"),
 			env,
-			fetcher,
+			licenseEndpointsGitHub({
+				branch: renewed,
+				release: licenseEndpointsDocument("2026-11-18T17:00:00.000Z"),
+			}),
+		);
+		expect(response.status).toBe(200);
+		await expect(response.text()).resolves.toBe(renewed);
+	});
+
+	it("serves the license endpoints document of a release issued after the branch's", async () => {
+		const released = licenseEndpointsDocument("2026-12-02T10:00:00.000Z");
+		const response = await handleRequest(
+			new Request("https://get.opfield.dev/opfield/license-endpoints.json"),
+			env,
+			licenseEndpointsGitHub({
+				branch: licenseEndpointsDocument("2026-11-30T04:23:00.000Z"),
+				release: released,
+			}),
+		);
+		expect(response.status).toBe(200);
+		await expect(response.text()).resolves.toBe(released);
+	});
+
+	it("serves the license endpoints document of the source that answers when the other fails", async () => {
+		const renewed = licenseEndpointsDocument("2026-11-30T04:23:00.000Z");
+		const released = licenseEndpointsDocument("2026-11-18T17:00:00.000Z");
+		for (const [sources, expected] of [
+			[{ branch: renewed, release: 502 }, renewed],
+			[{ branch: 500, release: released }, released],
+			[{ branch: "not a document", release: released }, released],
+			[{ branch: renewed, release: new TypeError("Network error") }, renewed],
+		] as const) {
+			const response = await handleRequest(
+				new Request("https://get.opfield.dev/opfield/license-endpoints.json"),
+				env,
+				licenseEndpointsGitHub(sources),
+			);
+			expect(response.status).toBe(200);
+			await expect(response.text()).resolves.toBe(expected);
+		}
+	});
+
+	it("answers HEAD for the license endpoints document without a body", async () => {
+		const renewed = licenseEndpointsDocument("2026-11-30T04:23:00.000Z");
+		const response = await handleRequest(
+			new Request("https://get.opfield.dev/opfield/license-endpoints.json", {
+				method: "HEAD",
+			}),
+			env,
+			licenseEndpointsGitHub({ branch: renewed }),
+		);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("Content-Length")).toBe(String(renewed.length));
+		await expect(response.text()).resolves.toBe("");
+	});
+
+	it("answers 404 while neither the branch nor the latest release carries a license endpoints document", async () => {
+		const response = await handleRequest(
+			new Request("https://get.opfield.dev/opfield/license-endpoints.json"),
+			env,
+			licenseEndpointsGitHub({}),
 		);
 		expect(response.status).toBe(404);
-		expect(fetcher).toHaveBeenCalledOnce();
+	});
+
+	it("answers 502 when no license endpoints document can be read and a source failed", async () => {
+		const response = await handleRequest(
+			new Request("https://get.opfield.dev/opfield/license-endpoints.json"),
+			env,
+			licenseEndpointsGitHub({ branch: 503 }),
+		);
+		expect(response.status).toBe(502);
 	});
 
 	it("serves a release's node installers in the GitHub download layout", async () => {

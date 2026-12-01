@@ -2,8 +2,8 @@
 // Writes the signed license endpoints document: the license service addresses of config/license-service.json, signed
 // with the update signing key like every update manifest (schema 1, the update key id) and valid for a limited
 // time. The release workflow attaches it to each Opfield release and .github/workflows/license-endpoints.yml re-signs
-// it on the latest one weekly; the update Worker serves it as /opfield/license-endpoints.json and installations
-// fetch it daily (packages/backend/src/modules/license/license-endpoints.ts).
+// it weekly onto the license-endpoints branch (releases are immutable); the update Worker serves the one issued last as
+// /opfield/license-endpoints.json and installations fetch it daily (packages/backend/src/modules/license/license-endpoints.ts).
 //
 // Usage: UPDATE_SIGNING_PRIVATE_KEY_PEM_B64=... node scripts/release/license-endpoints.mjs <out>
 //          [--valid-days <days>] [--config <license-service.json>] [--public-key <pem>]

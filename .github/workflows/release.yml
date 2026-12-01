@@ -244,8 +244,8 @@ jobs:
         run: scripts/release/witness-artifacts.sh "$GITHUB_REF_NAME" "${RUNNER_TEMP}/witness-artifacts"
 
       # The signed list of license service addresses (config/license-service.json) installations fetch daily; the
-      # update Worker serves it from the latest stable release and .github/workflows/license-endpoints.yml re-signs it
-      # there weekly. Off until the repository variable LICENSE_ENDPOINTS_PUBLISH is true.
+      # update Worker serves it from the latest stable release until .github/workflows/license-endpoints.yml re-signs a
+      # newer one onto the license-endpoints branch. Off until the repository variable LICENSE_ENDPOINTS_PUBLISH is true.
       - name: Sign the license endpoints document
         if: ${{ vars.LICENSE_ENDPOINTS_PUBLISH == 'true' }}
         env:

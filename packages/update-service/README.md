@@ -20,7 +20,9 @@ It exposes:
   download layout
 - `GET|HEAD /` and `/install.sh`: `install.sh` of the latest stable release (cached for 5 minutes)
 - `GET|HEAD /opfield/license-endpoints.json`: the signed list of license service addresses
-  (`scripts/release/license-endpoints.mjs`), an asset of the latest stable release (cached for 5 minutes)
+  (`scripts/release/license-endpoints.mjs`), whichever was issued last of the asset of the latest stable release and
+  `license-endpoints.json` on the `license-endpoints` branch, which `.github/workflows/license-endpoints.yml` re-signs
+  weekly because published releases are immutable (cached for 5 minutes)
 
 `stable` is the default and excludes GitHub prereleases. `preview` additionally accepts release-candidate tags such as `v2.10.0-rc.1`, `v2.10.0-rc.1-relay`, and matching daemon component tags. Component-aware requests return the newest patch on the current minor first, otherwise the baseline release of the next minor; no update returns `204` with `Cache-Control: no-store`. The inference core answers under two component ids: `opfield-inference` (Opfield 2.12.1 and later ask for it first) and its earlier name `inference-core` (Opfield 2.11.5 to 2.12.0 ask only for it; it keeps answering). Both read the same core repository and give the same answer. The core ignores the requested channel and remains stable-only. Its tags are `vX.Y.Z-opfield.N`, earlier `-thesqlabs.N` and an older line; on the same base version every build of a later line is newer than every build of an earlier one. Core artifacts (`/opfield/<package>/<tag>/<artifact>`): package `opfield-inference` serves `opfield-inference-image.update.json` and `opencodex-image.update.json`, package `inference-core` only `opencodex-image.update.json`.
 
