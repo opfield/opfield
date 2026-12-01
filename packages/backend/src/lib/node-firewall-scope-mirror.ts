@@ -16,14 +16,16 @@ function qualifierOf(scope: string, source: string): string | null {
 
 /** A stored scope list with the node firewall scopes it implies added; nothing is removed or reordered. */
 export function withNodeFirewallScopes(scopes: readonly string[]): string[] {
-  const added = scopes.map((scope) => scope.trim()).flatMap((scope) =>
-    NODE_FIREWALL_SCOPE_SOURCES.flatMap((source) => {
-      const qualifier = qualifierOf(scope, source);
-      if (qualifier === null) return [];
-      return source === 'nodes:manage'
-        ? [`nodes:firewall:view${qualifier}`, `nodes:firewall:manage${qualifier}`]
-        : [`nodes:firewall:view${qualifier}`];
-    })
-  );
+  const added = scopes
+    .map((scope) => scope.trim())
+    .flatMap((scope) =>
+      NODE_FIREWALL_SCOPE_SOURCES.flatMap((source) => {
+        const qualifier = qualifierOf(scope, source);
+        if (qualifier === null) return [];
+        return source === 'nodes:manage'
+          ? [`nodes:firewall:view${qualifier}`, `nodes:firewall:manage${qualifier}`]
+          : [`nodes:firewall:view${qualifier}`];
+      })
+    );
   return [...new Set([...scopes, ...added])];
 }

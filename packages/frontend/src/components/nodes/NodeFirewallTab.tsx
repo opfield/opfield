@@ -246,7 +246,8 @@ export function NodeFirewallTab({
     (view?.observation?.kept?.length
       ? `Earlier firewall groups were kept in ${providerLabel}: ${[
           ...view.observation.kept.reduce(
-            (byReason, kept) => byReason.set(kept.reason, [...(byReason.get(kept.reason) ?? []), kept.group]),
+            (byReason, kept) =>
+              byReason.set(kept.reason, [...(byReason.get(kept.reason) ?? []), kept.group]),
             new Map<string, string[]>()
           ),
         ]
