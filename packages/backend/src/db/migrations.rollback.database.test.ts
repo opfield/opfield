@@ -249,6 +249,7 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
       [
         `docker:volumes:create:${NODE}`,
         `docker:volumes:edit:${NODE}`,
+        `nodes:firewall:manage:${NODE}`,
         `nodes:firewall:view:${NODE}`,
         `nodes:manage:${NODE}`,
         `proxy:edit:${HOST}`,
@@ -335,6 +336,7 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
     expect(reupgraded[id('302')]).toEqual([
       'ingress:groups:manage',
       'ingress:groups:view',
+      'nodes:firewall:manage',
       'nodes:firewall:view',
       'nodes:manage',
     ]);

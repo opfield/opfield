@@ -1,17 +1,11 @@
 -- A node's provider firewall gets its own permissions: nodes:firewall:view and nodes:firewall:manage, limited by node
 -- like the other node permissions. Reading it used to take nodes:config:view (or nodes:manage, which includes it) and
--- changing it nodes:manage together with integrations:hosting:manage. Every holder keeps that access: the same node
--- limit is copied from the permission it came from.
+-- changing it nodes:manage, so they bring view and nodes:manage also manage, with the same node limit. Changing it
+-- also used to take integrations:hosting:manage, often from another group than nodes:manage: that is no longer needed.
 CREATE FUNCTION "opfield_grant_node_firewall_scopes_0288"(scopes jsonb) RETURNS jsonb AS $$
   WITH entries AS (
     SELECT entry.value AS scope
     FROM jsonb_array_elements_text(COALESCE(scopes, '[]'::jsonb)) AS entry(value)
-  ),
-  hosting AS (
-    SELECT EXISTS (
-      SELECT 1 FROM entries
-      WHERE scope = 'integrations:hosting:manage' OR scope LIKE 'integrations:hosting:manage:%'
-    ) AS manages
   ),
   added AS (
     SELECT 'nodes:firewall:view' || substr(scope, length('nodes:config:view') + 1) AS scope
@@ -23,8 +17,8 @@ CREATE FUNCTION "opfield_grant_node_firewall_scopes_0288"(scopes jsonb) RETURNS 
     WHERE scope = 'nodes:manage' OR scope LIKE 'nodes:manage:%'
     UNION
     SELECT 'nodes:firewall:manage' || substr(scope, length('nodes:manage') + 1)
-    FROM entries, hosting
-    WHERE hosting.manages AND (scope = 'nodes:manage' OR scope LIKE 'nodes:manage:%')
+    FROM entries
+    WHERE scope = 'nodes:manage' OR scope LIKE 'nodes:manage:%'
   )
   SELECT COALESCE(scopes, '[]'::jsonb) || COALESCE(
     (SELECT jsonb_agg(added.scope ORDER BY added.scope) FROM added

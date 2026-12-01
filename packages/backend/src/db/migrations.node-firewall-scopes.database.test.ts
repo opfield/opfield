@@ -11,7 +11,7 @@ const url = process.env.OPFIELD_MIGRATION_TEST_DATABASE_URL;
 
 /**
  * Opt-in (OPFIELD_MIGRATION_TEST_DATABASE_URL): the node firewall gets its own permissions, and everyone who could
- * read or change it through node and hosting permissions keeps that access, with the same node limit.
+ * read or change it through node permissions keeps that access, with the same node limit.
  */
 describe.skipIf(!url)('node firewall scope migration on disposable PostgreSQL', () => {
   let database: Awaited<ReturnType<typeof disposableDatabase>>;
@@ -52,7 +52,7 @@ describe.skipIf(!url)('node firewall scope migration on disposable PostgreSQL', 
     await database?.drop();
   });
 
-  it('keeps editing for holders of node and hosting management, with the same node limit', async () => {
+  it('keeps editing for node managers, with the same node limit', async () => {
     expect(await scopes('editor')).toEqual(expect.arrayContaining(['nodes:firewall:view', 'nodes:firewall:manage']));
     expect(await scopes('scoped-editor')).toEqual(
       expect.arrayContaining([`nodes:firewall:view:${node}`, `nodes:firewall:manage:${node}`])
@@ -60,10 +60,12 @@ describe.skipIf(!url)('node firewall scope migration on disposable PostgreSQL', 
     expect(await scopes('scoped-editor')).not.toContain('nodes:firewall:manage');
   });
 
-  it('keeps read access without granting changes that needed hosting management', async () => {
-    expect(await scopes('node-manager')).toContain('nodes:firewall:view');
-    expect((await scopes('node-manager')).some((scope) => scope.startsWith('nodes:firewall:manage'))).toBe(false);
+  it('lets config viewers read without changing', async () => {
+    expect(await scopes('node-manager')).toEqual(
+      expect.arrayContaining(['nodes:firewall:view', 'nodes:firewall:manage'])
+    );
     expect(await scopes('config-viewer')).toContain(`nodes:firewall:view:folder/${node}`);
+    expect((await scopes('config-viewer')).some((scope) => scope.startsWith('nodes:firewall:manage'))).toBe(false);
   });
 
   it('leaves other groups and existing grants as they were', async () => {
@@ -88,7 +90,7 @@ describe.skipIf(!url)('node firewall scope migration on disposable PostgreSQL', 
     expect(await scopes('scoped-editor')).toEqual(
       expect.arrayContaining([`nodes:firewall:view:${node}`, `nodes:firewall:manage:${node}`])
     );
-    expect((await scopes('node-manager')).some((scope) => scope.startsWith('nodes:firewall:manage'))).toBe(false);
+    expect(await scopes('node-manager')).toContain('nodes:firewall:manage');
     expect(await scopes('config-viewer')).toContain(`nodes:firewall:view:folder/${node}`);
   });
 });

@@ -364,6 +364,7 @@ export const OPERATOR_SCOPES: readonly string[] = [
   'acl:folders:manage',
   'nodes:details',
   'nodes:config:view',
+  'nodes:firewall:view',
   'nodes:logs',
   'nodes:files:read',
   'nodes:files:write',
