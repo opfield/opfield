@@ -89,6 +89,8 @@ export const ADMIN_SCOPES: readonly string[] = [
   'nodes:files:read',
   'nodes:files:write',
   'nodes:lock',
+  'nodes:firewall:view',
+  'nodes:firewall:manage',
   'nodes:folders:manage',
   'ingress:groups:view',
   'ingress:groups:manage',

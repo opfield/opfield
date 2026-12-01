@@ -249,6 +249,7 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
       [
         `docker:volumes:create:${NODE}`,
         `docker:volumes:edit:${NODE}`,
+        `nodes:firewall:view:${NODE}`,
         `nodes:manage:${NODE}`,
         `proxy:edit:${HOST}`,
         `proxy:unrestricted:${HOST}`,
@@ -329,8 +330,14 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
         'pki:ca:export',
       ])
     );
-    // nodes:manage also brings the ingress group scopes it covered before they had their own (migration 0228).
-    expect(reupgraded[id('302')]).toEqual(['ingress:groups:manage', 'ingress:groups:view', 'nodes:manage']);
+    // nodes:manage also brings the ingress group and node firewall scopes it covered before they had their own
+    // (migrations 0228 and 0288).
+    expect(reupgraded[id('302')]).toEqual([
+      'ingress:groups:manage',
+      'ingress:groups:view',
+      'nodes:firewall:view',
+      'nodes:manage',
+    ]);
 
     // Built-in groups are exactly this release's again, so later starts leave deliberate v2.11 edits alone.
     await q('update permission_groups set scopes = $1 where id = $2', [

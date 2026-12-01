@@ -138,6 +138,8 @@ export const RESOURCE_SCOPABLE_SCOPES = [
   "nodes:rename",
   "nodes:delete",
   "nodes:lock",
+  "nodes:firewall:view",
+  "nodes:firewall:manage",
   "ingress:groups:view",
   "ingress:groups:manage",
   // Apps: <appId>, env/<envId> or an Apps list folder
@@ -279,6 +281,8 @@ export const FOLDER_SCOPABLE_SCOPES = [
   "nodes:rename",
   "nodes:delete",
   "nodes:lock",
+  "nodes:firewall:view",
+  "nodes:firewall:manage",
   "ingress:groups:view",
   "ingress:groups:manage",
   "apps:view",

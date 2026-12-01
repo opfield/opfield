@@ -9,7 +9,7 @@ const FOLDER = '33333333-3333-4333-8333-333333333333';
 describe('scope resource references', () => {
   it('names the node for every permission a node creator receives', () => {
     const scopes = createdResourceScopes('nodes', NODE);
-    expect(scopes).toHaveLength(11);
+    expect(scopes).toHaveLength(13);
     for (const scope of scopes) expect(scopeResourceReferences(scope)).toEqual([{ kinds: ['node'], id: NODE }]);
   });
 

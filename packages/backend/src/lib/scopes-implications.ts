@@ -78,7 +78,9 @@ const EXPLICIT_IMPLICATIONS: Readonly<Record<string, readonly string[]>> = {
   'logs:environments:view': ['logs:read', 'logs:tokens:view'],
   // Editing a node's nginx config needs to read it; reading it needs the node.
   'nodes:config:view': ['nodes:manage'],
-  'nodes:details': ['nodes:config:view'],
+  'nodes:details': ['nodes:config:view', 'nodes:firewall:view'],
+  // Changing a node's provider firewall needs to read it.
+  'nodes:firewall:view': ['nodes:firewall:manage'],
   // Model management is part of provider administration.
   'inference:providers:view': ['inference:models:manage'],
   // Availability policies act on a container, deployment, or Compose workload.

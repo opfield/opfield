@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import type { DrizzleClient } from '@/db/client.js';
 import {
+  hostingFirewalls,
   hostingNodeBindings,
   hostingOperations,
   hostingResources,
@@ -863,6 +864,19 @@ export class HostingInventoryService {
         .where(and(eq(integrationConnectors.id, connectorId), eq(integrationConnectors.syncStartedAt, now)));
       await this.refreshSnapshot(connectorId);
       await this.refreshAccountSummary(connector, adapter, snapshots);
+      // A sync re-reads the provider: let the firewall worker re-observe this connector's VMs now, not in a minute.
+      await this.db
+        .update(hostingFirewalls)
+        .set({ observedAt: null })
+        .where(
+          inArray(
+            hostingFirewalls.resourceId,
+            this.db
+              .select({ id: hostingResources.id })
+              .from(hostingResources)
+              .where(eq(hostingResources.connectorId, connectorId))
+          )
+        );
       this.connectors.changed(connectorId);
       return { resourceCount: snapshots.length };
     } catch (error) {

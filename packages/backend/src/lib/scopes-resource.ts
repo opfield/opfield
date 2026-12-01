@@ -123,6 +123,8 @@ export const RESOURCE_SCOPABLE: readonly string[] = [
   'nodes:rename',
   'nodes:delete',
   'nodes:lock',
+  'nodes:firewall:view',
+  'nodes:firewall:manage',
   // Ingress groups (node folders only)
   'ingress:groups:view',
   'ingress:groups:manage',
@@ -288,6 +290,8 @@ export const FOLDER_SCOPABLE: readonly string[] = [
   'nodes:rename',
   'nodes:delete',
   'nodes:lock',
+  'nodes:firewall:view',
+  'nodes:firewall:manage',
   // Ingress groups live in node folders; a folder grant covers the groups in it and its subfolders.
   'ingress:groups:view',
   'ingress:groups:manage',

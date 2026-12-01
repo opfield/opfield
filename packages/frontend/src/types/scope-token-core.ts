@@ -358,6 +358,18 @@ export const CORE_TOKEN_SCOPES = [
     group: "Nodes",
   },
   {
+    value: "nodes:firewall:view",
+    label: "View Node Firewall",
+    desc: "View the provider firewall of hosted nodes",
+    group: "Nodes",
+  },
+  {
+    value: "nodes:firewall:manage",
+    label: "Manage Node Firewall",
+    desc: "Change the provider firewall rules of hosted nodes",
+    group: "Nodes",
+  },
+  {
     value: "nodes:config:view",
     label: "View Node Config",
     desc: "View node nginx configuration",

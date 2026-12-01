@@ -2017,6 +2017,13 @@
       "when": 1794850262000,
       "tag": "0287_inference_usage_ledger_retention",
       "breakpoints": true
+    },
+    {
+      "idx": 288,
+      "version": "7",
+      "when": 1794850322000,
+      "tag": "0288_node_firewall_scopes",
+      "breakpoints": true
     }
   ]
 }

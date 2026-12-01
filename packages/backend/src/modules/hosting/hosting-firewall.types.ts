@@ -86,6 +86,10 @@ export interface HostingFirewallObservation {
   /** Activation prerequisites do not necessarily prevent disabling or saving an off policy. */
   disableBlockers?: string[];
   observedAt: string;
+  /** Earlier owned objects the last prune kept, and why (Proxmox groups still in use). */
+  kept?: Array<{ group: string; reason: string }>;
+  /** When earlier owned objects were last pruned; pruning runs after an apply and then at most hourly. */
+  prunedAt?: string;
 }
 export interface HostingFirewallAdapter {
   /** Cleanup only after VM absence is independently confirmed; checkpoint before destructive IO. */
@@ -114,6 +118,14 @@ export interface HostingFirewallAdapter {
    * anything was written, so the caller re-reads the observation.
    */
   migrateLegacyNames?(resource: HostingResourceSnapshot, ownerKey: string): Promise<boolean>;
+  /**
+   * Deletes this VM's earlier owned objects that nothing references any more (Proxmox security groups left by
+   * earlier policies). Never touches the policy in use; reports what it kept and why.
+   */
+  pruneGroups?(
+    resource: HostingResourceSnapshot,
+    ownerKey: string
+  ): Promise<{ deleted: string[]; kept: Array<{ group: string; reason: string }> }>;
 }
 export const HostingFirewallUpdateSchema = z
   .object({

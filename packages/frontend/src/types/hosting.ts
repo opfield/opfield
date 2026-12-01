@@ -426,6 +426,9 @@ export interface HostingFirewallObservation {
   blockers: string[];
   disableBlockers?: string[];
   observedAt: string;
+  /** Earlier provider groups Opfield kept because something still uses them (Proxmox). */
+  kept?: Array<{ group: string; reason: string }>;
+  prunedAt?: string;
 }
 
 export interface HostingFirewallUpdate {

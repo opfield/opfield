@@ -527,7 +527,7 @@ export function AdminNodeDetail({
       hosting.connectorId &&
       firewallProvider &&
       canViewNodeDetails &&
-      canViewNodeConfig &&
+      (!!(id && hasScope(`nodes:firewall:view:${id}`)) || hasScope("nodes:firewall:view")) &&
       hasScope(`integrations:hosting:view:${hosting.connectorId}`)
   );
   const firewallMutationLocked = Boolean(

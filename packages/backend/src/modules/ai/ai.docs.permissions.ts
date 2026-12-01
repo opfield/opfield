@@ -104,6 +104,8 @@ Every resource-qualified Pages scope uses the Page Project ID, including Deploym
 | nodes:rename | Rename a node (resource-scopable) |
 | nodes:delete | Delete a node (resource-scopable) |
 | nodes:config:view | View node nginx config (resource-scopable) |
+| nodes:firewall:view | View a hosted node's provider firewall; also needs integrations:hosting:view on its connector (resource-scopable) |
+| nodes:firewall:manage | Change and apply a hosted node's provider firewall rules; implies nodes:firewall:view (resource-scopable) |
 | nodes:manage | Node control: edit nginx config, install the secure runtime, change service addresses, hosting power/resize/snapshot restore (resource-scopable) |
 | nodes:logs | View daemon/nginx logs (resource-scopable) |
 | nodes:console | Open interactive shell (resource-scopable) |

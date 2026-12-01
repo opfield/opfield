@@ -107,6 +107,8 @@ export const ALL_SCOPES = [
   'nodes:files:read',
   'nodes:files:write',
   'nodes:lock',
+  'nodes:firewall:view',
+  'nodes:firewall:manage',
   'nodes:folders:manage',
   // ── Ingress Groups ───────────────────────────────────────────────
   // Groups live in node folders: both scopes are broad or limited to a node folder (`folder/<id>`).

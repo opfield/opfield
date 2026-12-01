@@ -367,6 +367,8 @@ export const AI_TOOL_ANY_SCOPE_REQUIREMENTS: Readonly<Record<string, readonly st
     'hosting:snapshots:folders:manage',
     'hosting:billing:view',
     'nodes:details',
+    'nodes:firewall:view',
+    'nodes:firewall:manage',
   ],
   // Folder grants of proxy:folders:manage pass the gate; the handlers check the exact folders touched.
   create_route_folder: ['proxy:folders:manage'],

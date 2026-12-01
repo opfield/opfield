@@ -172,6 +172,20 @@ export function NodeFirewallTab({
     { onReconnect: load }
   );
 
+  // Realtime reaches only connector viewers and not every worker step: poll the cached view as well.
+  // A GET reads the snapshot and never calls the provider.
+  const transitional =
+    !view || view.status === "loading" || view.status === "pending" || view.status === "applying";
+  useEffect(() => {
+    const timer = window.setInterval(
+      () => {
+        if (document.visibilityState === "visible") load();
+      },
+      transitional ? 3_000 : 20_000
+    );
+    return () => window.clearInterval(timer);
+  }, [load, transitional]);
+
   const hasLocalChanges = Boolean(draft && view && !configsEqual(draft, view.config));
   const stale = Boolean(
     hasLocalChanges &&
@@ -228,6 +242,11 @@ export function NodeFirewallTab({
     providerNotice ||
     (stale
       ? `Remote revision ${view?.revision} changed while you were editing. Discard this draft and reload before saving.`
+      : "") ||
+    (view?.observation?.kept?.length
+      ? `Earlier firewall groups were kept in ${providerLabel}: ${view.observation.kept
+          .map((kept) => `${kept.group} (${kept.reason})`)
+          .join("; ")}. Opfield checks them again within an hour.`
       : "");
   useEffect(() => {
     const message = saveError ?? "";
@@ -407,7 +426,11 @@ export function NodeFirewallTab({
           </>
         }
         icon={<ShieldCheck className="h-4 w-4" />}
-        description={`${providerLabel} VM firewall. Deny rules take priority over Allow, regardless of their order.`}
+        description={`${providerLabel} VM firewall. ${
+          orderedRules
+            ? "Rules of each direction are checked in order; the first matching rule wins."
+            : "Deny rules take priority over Allow, regardless of their order."
+        }`}
         dirty={hasLocalChanges}
         wrapHeader
         actions={

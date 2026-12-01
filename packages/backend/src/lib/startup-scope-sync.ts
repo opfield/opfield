@@ -3,6 +3,7 @@ import type { DrizzleClient } from '@/db/client.js';
 import { permissionGroups } from '@/db/schema/index.js';
 import { INGRESS_GROUP_SCOPE_SOURCES, withIngressGroupScopes } from './ingress-group-scope-mirror.js';
 import { logger } from './logger.js';
+import { NODE_FIREWALL_SCOPE_SOURCES, withNodeFirewallScopes } from './node-firewall-scope-mirror.js';
 import { rewritePersistedScopesNaming } from './persisted-scopes.js';
 import {
   canonicalizeScopes,
@@ -17,6 +18,8 @@ import {
 
 // Given to the built-in admin groups together with migration 0228; a release before it rewrites them without it.
 const INGRESS_GROUP_MANAGE_SCOPE = 'ingress:groups:manage';
+// The same signal for migration 0288 (node firewall scopes).
+const NODE_FIREWALL_MANAGE_SCOPE = 'nodes:firewall:manage';
 
 /**
  * Upsert the built-in groups (creates on fresh install, syncs scopes on upgrade) and sanitize every group's scopes.
@@ -55,11 +58,15 @@ export async function syncPermissionGroupsAtStartup(
     // mirrored again the way migration 0228 did (on the first start after 0228 this changes nothing). Only the scope
     // the built-in groups got with 0228 tells: the operator group got ingress:groups:view later, and its first start
     // with it must not mirror node grants again over what admins changed since.
-    const missingIngressGroupScopes = storedBuiltins.some((stored) => {
-      const scopes = Array.isArray(stored.scopes) ? stored.scopes : [];
-      const current = builtinGroups.find((group) => group.name === stored.name)?.scopes ?? [];
-      return current.includes(INGRESS_GROUP_MANAGE_SCOPE) && !scopes.includes(INGRESS_GROUP_MANAGE_SCOPE);
-    });
+    const writtenWithout = (scope: string) =>
+      storedBuiltins.some((stored) => {
+        const scopes = Array.isArray(stored.scopes) ? stored.scopes : [];
+        const current = builtinGroups.find((group) => group.name === stored.name)?.scopes ?? [];
+        return current.includes(scope) && !scopes.includes(scope);
+      });
+    const missingIngressGroupScopes = writtenWithout(INGRESS_GROUP_MANAGE_SCOPE);
+    // Likewise a release before migration 0288 drops the node firewall scopes from custom groups: grant them again.
+    const missingNodeFirewallScopes = writtenWithout(NODE_FIREWALL_MANAGE_SCOPE);
 
     // Before the built-in groups are rewritten, so they end up exactly this release's set.
     if (writtenByOlderRelease) {
@@ -81,6 +88,14 @@ export async function syncPermissionGroupsAtStartup(
         withIngressGroupScopes
       );
       logger.info('Granted ingress group permissions to node permission holders', {
+        users: changes.userIds.length,
+        groups: changes.groupIds.length,
+      });
+    }
+
+    if (missingNodeFirewallScopes) {
+      const changes = await rewritePersistedScopesNaming(tx, NODE_FIREWALL_SCOPE_SOURCES, withNodeFirewallScopes);
+      logger.info('Granted node firewall permissions to node permission holders', {
         users: changes.userIds.length,
         groups: changes.groupIds.length,
       });

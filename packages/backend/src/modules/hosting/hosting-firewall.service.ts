@@ -16,6 +16,7 @@ import type { User } from '@/types.js';
 import type { HostingConnectorsService } from './hosting-connectors.service.js';
 import {
   defaultHostingFirewall,
+  type HostingFirewallObservation,
   type HostingFirewallUpdate,
   HostingFirewallUpdateSchema,
   type HostingFirewallView,
@@ -36,6 +37,15 @@ const ACTIVE = [
 ] as const;
 type Row = typeof hostingFirewalls.$inferSelect;
 type Resource = typeof hostingResources.$inferSelect;
+
+/** A fresh provider read keeps what the last prune found until the next prune replaces it. */
+function withPruneState(
+  observation: HostingFirewallObservation,
+  previous: HostingFirewallObservation | null | undefined
+): HostingFirewallObservation {
+  if (!previous?.prunedAt) return observation;
+  return { ...observation, prunedAt: previous.prunedAt, ...(previous.kept ? { kept: previous.kept } : {}) };
+}
 
 function fail(message: string, code = 'HOSTING_FIREWALL_CONFLICT'): never {
   throw new AppError(409, code, message);
@@ -70,7 +80,7 @@ export class HostingFirewallService {
     if (!bound.length) fail('The VM is no longer bound to an Opfield node');
     for (const node of bound) {
       assertHostingScope(user.scopes, 'nodes:details', node.id);
-      assertHostingScope(user.scopes, edit ? 'nodes:manage' : 'nodes:config:view', node.id);
+      assertHostingScope(user.scopes, edit ? 'nodes:firewall:manage' : 'nodes:firewall:view', node.id);
       if (edit && node.status === 'pending') fail('Wait for node provisioning to finish');
     }
     const connector = await this.connectors.get(resource.connectorId, user, true);
@@ -78,7 +88,6 @@ export class HostingFirewallService {
     if (settings.resourceIds.length && !settings.resourceIds.includes(resource.remoteId))
       fail('VM is outside the connector resource scope');
     if (edit) {
-      assertHostingScope(user.scopes, 'integrations:hosting:manage', connector.id);
       const [operation] = await this.db
         .select({ id: hostingOperations.id })
         .from(hostingOperations)
@@ -107,9 +116,9 @@ export class HostingFirewallService {
       HOSTING_FIREWALL_SNAPSHOT,
       resource.id
     );
-    const canEdit =
-      bound.every((node) => node.status !== 'pending' && hasScope(user.scopes, `nodes:manage:${node.id}`)) &&
-      hasScope(user.scopes, `integrations:hosting:manage:${connector.id}`);
+    const canEdit = bound.every(
+      (node) => node.status !== 'pending' && hasScope(user.scopes, `nodes:firewall:manage:${node.id}`)
+    );
     if (cached?.data.connectorRevision === connector.updatedAt.toISOString()) {
       const { connectorRevision: _, ...view } = cached.data;
       return { ...view, canEdit };
@@ -249,6 +258,8 @@ export class HostingFirewallService {
       const active = row.status === 'pending' || row.status === 'applying';
       const accepted = row;
       let revision = row.connectorRevision;
+      // The latest provider read survives a failure, so a rejected change can be reviewed and saved again at once.
+      let observation: HostingFirewallObservation | null = null;
       try {
         if (!resource.connectorId) fail('Hosting connector was removed; firewall changes were not completed');
         const connector = await this.connectors.get(resource.connectorId, undefined, true);
@@ -280,7 +291,7 @@ export class HostingFirewallService {
         if (!adapter.firewall) fail('Provider firewall is unavailable');
         const live = await adapter.getResource(resource.remoteId);
         if (!live || live.incarnation !== resource.incarnation) fail('Provider VM identity changed');
-        let observation = await adapter.firewall.read(live, resource.id, row.config);
+        observation = await adapter.firewall.read(live, resource.id, row.config);
         if (!active && adapter.firewall.migrateLegacyNames) {
           // Names older releases wrote are rewritten in place; a failure keeps them, both forms are recognized.
           let migrated: boolean;
@@ -291,6 +302,7 @@ export class HostingFirewallService {
           }
           if (migrated) observation = await adapter.firewall.read(live, resource.id, row.config);
         }
+        let applied = false;
         if (row.status === 'pending' && !row.dispatchedAt) {
           if (observation.fingerprint !== row.expectedFingerprint)
             fail('Provider firewall changed before applying; review the current state');
@@ -302,8 +314,23 @@ export class HostingFirewallService {
               .where(eq(hostingFirewalls.resourceId, resource.id));
             row = { ...row, status: 'applying', dispatchedAt: new Date() };
             await this.publish(resource, row);
-            await adapter.firewall.apply(live, resource.id, row.config, observation);
+            const expected = observation;
+            // A failed apply may have changed the provider: only a read after it is current.
+            observation = null;
+            await adapter.firewall.apply(live, resource.id, row.config, expected);
             observation = await adapter.firewall.read(live, resource.id, row.config);
+            applied = true;
+          }
+        }
+        observation = withPruneState(observation, row.observation);
+        const prunedAt = observation.prunedAt ? Date.parse(observation.prunedAt) : 0;
+        if (adapter.firewall.pruneGroups && ((applied && observation.matches) || Date.now() - prunedAt > 60 * 60_000)) {
+          // Unused groups never count towards the fingerprint, so pruning them needs no re-read.
+          try {
+            const { kept } = await adapter.firewall.pruneGroups(live, resource.id);
+            observation = { ...observation, kept, prunedAt: new Date().toISOString() };
+          } catch {
+            observation = { ...observation, prunedAt: new Date().toISOString() };
           }
         }
         const matches = observation.matches && !observation.applying;
@@ -333,6 +360,7 @@ export class HostingFirewallService {
           .set({
             status: 'failed',
             error: error instanceof AppError ? error.message : 'Firewall synchronization failed',
+            ...(observation ? { observation: withPruneState(observation, row.observation) } : {}),
             observedAt: new Date(),
             connectorRevision: revision,
           })

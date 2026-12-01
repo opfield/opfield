@@ -15,6 +15,7 @@ type PveConfig = Record<string, string | number | boolean | undefined>;
 type PveRule = Record<string, string | number | undefined>;
 type PveOptions = Record<string, string | number | boolean | undefined>;
 type PveGroup = { group?: string; comment?: string; digest?: string };
+export type ProxmoxGroupPrune = { deleted: string[]; kept: Array<{ group: string; reason: string }> };
 
 export interface ProxmoxFirewallDependencies {
   request: Request;
@@ -47,6 +48,7 @@ type Inspection = {
   vmRules: PveRule[];
   ownBindings: PveRule[];
   wanted: PveGroup | null;
+  boundGroup: string | null;
   groupRules: PveRule[];
   expectedRules: ManagedRule[];
   matches: boolean;
@@ -113,11 +115,13 @@ function compile(config: HostingFirewallConfig, token: string): ManagedRule[] {
         legacyComment: legacyComment(token, `default-${direction}-${protocol}`),
       });
   }
-  return [
-    ...fromConfig.filter((rule) => rule.action === 'DROP'),
-    ...fromConfig.filter((rule) => rule.action === 'ACCEPT'),
-    ...defaults,
-  ];
+  // Proxmox checks a direction's rules in group order and the first match wins: keep the configured order.
+  return [...fromConfig, ...defaults];
+}
+/** The cluster-wide `cluster.fw` digest changes on any group write anywhere; it is not this VM's state. */
+function withoutDigest<T extends { digest?: unknown }>(item: T): Omit<T, 'digest'> {
+  const { digest: _, ...rest } = item;
+  return rest;
 }
 function sameRule(rule: PveRule, expected: ManagedRule): boolean {
   return (
@@ -228,6 +232,7 @@ export class ProxmoxFirewallAdapter implements HostingFirewallAdapter {
         vmRules: [],
         ownBindings: [],
         wanted: null,
+        boundGroup: null,
         groupRules: [],
         expectedRules: compile(desired, token),
         matches: false,
@@ -340,7 +345,11 @@ export class ProxmoxFirewallAdapter implements HostingFirewallAdapter {
       clusterEnabled: truthy(clusterOptions.enable),
       nics: nics.map(([key, value]) => [key, String(value)]),
       options,
-      managedGroups: ownedGroups.sort((a, b) => a.group!.localeCompare(b.group!)),
+      // Earlier groups nothing binds are not this VM's policy; pruning them must not look like a change.
+      managedGroups: ownedGroups
+        .filter((group) => ownBindings.some((rule) => rule.action === group.group))
+        .sort((a, b) => a.group!.localeCompare(b.group!))
+        .map((group) => ({ ...withoutDigest(group), rules: group.rules.map(withoutDigest) })),
       vmRules,
     });
     return {
@@ -358,6 +367,7 @@ export class ProxmoxFirewallAdapter implements HostingFirewallAdapter {
       vmRules,
       ownBindings,
       wanted,
+      boundGroup: ownedGroups.find((group) => ownBindings.some((rule) => rule.action === group.group))?.group ?? null,
       groupRules,
       expectedRules,
       matches,
@@ -378,7 +388,8 @@ export class ProxmoxFirewallAdapter implements HostingFirewallAdapter {
         enabled: isEnabled,
         matches: current.matches,
         applying: false,
-        remoteId: current.wanted?.group ?? null,
+        // A desired policy not applied yet has no staged group: report the group the VM is bound to.
+        remoteId: current.wanted?.group ?? current.boundGroup,
         blockers: current.blockers,
         disableBlockers: current.disableBlockers,
         observedAt: new Date().toISOString(),
@@ -467,6 +478,138 @@ export class ProxmoxFirewallAdapter implements HostingFirewallAdapter {
       rules = await this.rules(path);
     }
     return limit > 0;
+  }
+
+  /**
+   * Deletes this VM's Opfield-owned groups that no firewall references any more. Groups are cluster-wide and a
+   * clone or restore copies the VM's binding, so every cluster, host and guest rule list is read first; a group is
+   * kept when anything references it or when any of those lists cannot be read.
+   */
+  async pruneGroups(
+    resource: HostingResourceSnapshot,
+    ownerKey: string,
+    beforeDelete?: (group: string) => Promise<void>
+  ): Promise<ProxmoxGroupPrune> {
+    const token = ownerToken(ownerKey, resource.remoteId);
+    const markers = [comment(token), legacyComment(token)];
+    // The group the VM itself is bound to is its current policy, not an earlier one: never a candidate.
+    const current = await this.currentBindings(resource);
+    const owned = (await this.dependencies.request<PveGroup[]>('/cluster/firewall/groups'))
+      .filter((group) => group.group && markers.includes(String(group.comment ?? '')))
+      .map((group) => group.group!)
+      .filter((group) => !current.includes(group));
+    if (!owned.length) return { deleted: [], kept: [] };
+    const keepAll = (reason: string): ProxmoxGroupPrune => ({
+      deleted: [],
+      kept: owned.map((group) => ({ group, reason })),
+    });
+    let references: Map<string, string[]>;
+    try {
+      const permissions = await this.dependencies.request<Record<string, Record<string, number>>>(
+        '/access/permissions',
+        { query: { path: '/vms' } }
+      );
+      if (!hasPrivilege(permissions, '/vms', 'VM.Audit'))
+        return keepAll('the Proxmox token lacks VM.Audit on /vms, so Opfield cannot check that no other VM uses it');
+      references = await this.groupReferences();
+    } catch (error) {
+      if (!(error instanceof HostingProviderError)) throw error;
+      return keepAll(`Opfield could not read every firewall that may use it: ${error.message}`);
+    }
+    const result: ProxmoxGroupPrune = { deleted: [], kept: [] };
+    let fenced = !beforeDelete;
+    for (const group of owned) {
+      const users = references.get(group);
+      if (users?.length) {
+        result.kept.push({ group, reason: `still used by ${users.join(', ')}` });
+        continue;
+      }
+      try {
+        if (!fenced) {
+          await beforeDelete!(group);
+          fenced = true;
+        }
+        await this.deleteGroup(group);
+        result.deleted.push(group);
+      } catch (error) {
+        if (!(error instanceof HostingProviderError)) throw error;
+        result.kept.push({ group, reason: `deleting it failed: ${error.message}` });
+      }
+    }
+    return result;
+  }
+
+  /** Groups the VM's own rules reference; none once the VM is gone or was recreated under the same id. */
+  private async currentBindings(resource: HostingResourceSnapshot): Promise<string[]> {
+    const fresh = await this.dependencies.getResource(resource.remoteId);
+    if (!fresh || (resource.incarnation && fresh.incarnation && resource.incarnation !== fresh.incarnation)) return [];
+    const base = `/nodes/${encodeURIComponent(fresh.location)}/${fresh.kind === 'ct' ? 'lxc' : 'qemu'}/${encodeURIComponent(resource.remoteId)}`;
+    return (await this.rules(`${base}/firewall/rules`))
+      .filter((rule) => rule.type === 'group' && typeof rule.action === 'string')
+      .map((rule) => rule.action as string);
+  }
+
+  /** Group name to the firewalls (cluster, hosts, guests including templates) whose rules reference it. */
+  private async groupReferences(): Promise<Map<string, string[]>> {
+    const references = new Map<string, string[]>();
+    const add = (rules: PveRule[], owner: string) => {
+      for (const rule of rules)
+        if (rule.type === 'group' && typeof rule.action === 'string')
+          references.set(rule.action, [...(references.get(rule.action) ?? []), owner]);
+    };
+    add(await this.rules('/cluster/firewall/rules'), 'the cluster firewall');
+    const resources =
+      await this.dependencies.request<Array<{ type?: string; node?: string; vmid?: string | number }>>(
+        '/cluster/resources'
+      );
+    if (!Array.isArray(resources))
+      throw new HostingProviderError(502, false, 'Proxmox returned an invalid cluster resource list');
+    for (const item of resources) {
+      if (!item.node) continue;
+      const node = encodeURIComponent(item.node);
+      if (item.type === 'node') add(await this.rules(`/nodes/${node}/firewall/rules`), `host ${item.node}`);
+      else if ((item.type === 'qemu' || item.type === 'lxc') && item.vmid !== undefined)
+        add(
+          await this.rules(`/nodes/${node}/${item.type}/${encodeURIComponent(String(item.vmid))}/firewall/rules`),
+          `${item.type === 'lxc' ? 'CT' : 'VM'} ${item.vmid}`
+        );
+    }
+    return references;
+  }
+
+  /** Proxmox deletes only an empty group: rules go one by one, each with a fresh digest. */
+  private async deleteGroup(group: string) {
+    const path = `/cluster/firewall/groups/${encodeURIComponent(group)}`;
+    let rules = await this.rules(path);
+    for (let left = rules.length; rules.length; left -= 1) {
+      if (left <= 0) throw new HostingProviderError(409, false, 'its rules changed while Opfield removed them');
+      const last = rules.reduce((a, b) => (Number(b.pos) > Number(a.pos) ? b : a));
+      await this.dependencies.request(`${path}/${last.pos}`, { method: 'DELETE', query: { digest: digest(rules) } });
+      rules = await this.rules(path);
+    }
+    await this.dependencies.request(path, { method: 'DELETE' });
+  }
+
+  /** After confirmed VM deletion: its groups go unless a clone, restore or another firewall still uses them. */
+  async cleanup(
+    resource: HostingResourceSnapshot,
+    ownerKey: string,
+    _remoteId: string | null,
+    _dispatched: boolean,
+    beforeDelete: (remoteId: string) => Promise<void>
+  ): Promise<{ status: 'absent' | 'deleted' | 'preserved'; remoteId: string | null; reason?: string }> {
+    const live = await this.dependencies.getResource(resource.remoteId);
+    if (live && (!live.incarnation || !resource.incarnation || live.incarnation === resource.incarnation))
+      throw new HostingProviderError(409, false, 'The VM still exists; its firewall groups will not be deleted.');
+    // Each pass re-reads every reference before deleting, so a repeated cleanup is safe.
+    const result = await this.pruneGroups(resource, ownerKey, beforeDelete);
+    if (result.kept.length)
+      return {
+        status: 'preserved',
+        remoteId: result.kept[0]!.group,
+        reason: result.kept.map((kept) => `${kept.group}: ${kept.reason}`).join('; '),
+      };
+    return { status: result.deleted.length ? 'deleted' : 'absent', remoteId: result.deleted[0] ?? null };
   }
 
   private async stageGroup(current: Inspection) {
@@ -579,6 +722,8 @@ export class ProxmoxFirewallAdapter implements HostingFirewallAdapter {
         ...(typeof options.digest === 'string' ? { digest: options.digest } : {}),
       },
     });
+    // Earlier groups go once the worker confirms the switch (pruneGroups), never before: a failed apply
+    // restores the binding to the group it replaced.
   }
 
   private async assertStagedRules(current: Inspection) {
