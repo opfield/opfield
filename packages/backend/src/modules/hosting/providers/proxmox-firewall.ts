@@ -510,7 +510,9 @@ export class ProxmoxFirewallAdapter implements HostingFirewallAdapter {
         { query: { path: '/vms' } }
       );
       if (!hasPrivilege(permissions, '/vms', 'VM.Audit'))
-        return keepAll('the Proxmox token lacks VM.Audit on /vms, so Opfield cannot check that no other VM uses it');
+        return keepAll(
+          'the Proxmox token cannot see every VM, so Opfield cannot check that none uses it; give the token VM.Audit on /vms'
+        );
       references = await this.groupReferences();
     } catch (error) {
       if (!(error instanceof HostingProviderError)) throw error;

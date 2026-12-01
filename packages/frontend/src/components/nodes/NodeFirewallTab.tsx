@@ -244,8 +244,13 @@ export function NodeFirewallTab({
       ? `Remote revision ${view?.revision} changed while you were editing. Discard this draft and reload before saving.`
       : "") ||
     (view?.observation?.kept?.length
-      ? `Earlier firewall groups were kept in ${providerLabel}: ${view.observation.kept
-          .map((kept) => `${kept.group} (${kept.reason})`)
+      ? `Earlier firewall groups were kept in ${providerLabel}: ${[
+          ...view.observation.kept.reduce(
+            (byReason, kept) => byReason.set(kept.reason, [...(byReason.get(kept.reason) ?? []), kept.group]),
+            new Map<string, string[]>()
+          ),
+        ]
+          .map(([reason, groups]) => `${groups.join(", ")} (${reason})`)
           .join("; ")}. Opfield checks them again within an hour.`
       : "");
   useEffect(() => {
