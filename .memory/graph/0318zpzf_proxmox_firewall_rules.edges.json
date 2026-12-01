@@ -3,53 +3,13 @@
   "edges": [
     {
       "from_id": "0318zpzf",
-      "to_id": "ehwd5n85",
-      "relation": "related_to",
-      "weight": 0.291,
-      "reason": "The memories are similar enough to be useful related context.",
-      "source": "auto",
-      "created_at": 1796143552794,
-      "updated_at": 1796143552794
-    },
-    {
-      "from_id": "0318zpzf",
-      "to_id": "cf7jghu8",
-      "relation": "related_to",
-      "weight": 0.2877,
-      "reason": "The memories are similar enough to be useful related context.",
-      "source": "auto",
-      "created_at": 1796143552794,
-      "updated_at": 1796143552794
-    },
-    {
-      "from_id": "0318zpzf",
-      "to_id": "b3glzfjy",
+      "to_id": "1o420x9p",
       "relation": "same_workflow",
-      "weight": 0.2857,
-      "reason": "The memories appear to belong to the same workflow or operating process.",
+      "weight": 0.78,
+      "reason": "Firewall feature changes must keep dedicated firewall scopes, built-in permission groups, and rollback behavior aligned.",
       "source": "auto",
-      "created_at": 1796143552794,
-      "updated_at": 1796143552794
-    },
-    {
-      "from_id": "0318zpzf",
-      "to_id": "4tmpz7of",
-      "relation": "related_to",
-      "weight": 0.2846,
-      "reason": "The memories are similar enough to be useful related context.",
-      "source": "auto",
-      "created_at": 1796143552794,
-      "updated_at": 1796143552794
-    },
-    {
-      "from_id": "0318zpzf",
-      "to_id": "nr9hvzr3",
-      "relation": "same_workflow",
-      "weight": 0.283,
-      "reason": "The memories appear to belong to the same workflow or operating process.",
-      "source": "auto",
-      "created_at": 1796143552794,
-      "updated_at": 1796143552794
+      "created_at": 1796147176687,
+      "updated_at": 1796147176687
     }
   ]
 }

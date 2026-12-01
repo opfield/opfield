@@ -1,0 +1,45 @@
+{
+  "file_name": "1o420x9p_permission_scope_migration",
+  "edges": [
+    {
+      "from_id": "1o420x9p",
+      "to_id": "lvklfxgs",
+      "relation": "same_workflow",
+      "weight": 0.86,
+      "reason": "Upgrade E2E verifies retired scopes, custom groups, and rollback-sensitive permission migrations.",
+      "source": "auto",
+      "created_at": 1796147172028,
+      "updated_at": 1796147172028
+    },
+    {
+      "from_id": "1o420x9p",
+      "to_id": "jlx77t6m",
+      "relation": "same_area",
+      "weight": 0.82,
+      "reason": "Built-in scopes are synchronized at startup, matching the migration's built-in group access requirement.",
+      "source": "auto",
+      "created_at": 1796147172028,
+      "updated_at": 1796147172028
+    },
+    {
+      "from_id": "1o420x9p",
+      "to_id": "6qbj21w5",
+      "relation": "same_workflow",
+      "weight": 0.68,
+      "reason": "Release access-diff testing detects permission narrowing or removal after scope changes.",
+      "source": "auto",
+      "created_at": 1796147172028,
+      "updated_at": 1796147172028
+    },
+    {
+      "from_id": "1o420x9p",
+      "to_id": "xg6y81q3",
+      "relation": "same_area",
+      "weight": 0.56,
+      "reason": "Defines delegated scope discovery and exact operation-level scope enforcement.",
+      "source": "auto",
+      "created_at": 1796147172028,
+      "updated_at": 1796147172028
+    }
+  ]
+}

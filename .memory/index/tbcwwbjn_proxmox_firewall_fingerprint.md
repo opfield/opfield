@@ -14,7 +14,7 @@
   "confidence": 0.5,
   "importance": 0.5,
   "created_at": 1796125076578,
-  "updated_at": 1796143550742
+  "updated_at": 1796147174319
 }
 ---
-[→ 0318zpzf] Proxmox firewall: fingerprint ignores cluster.fw digest and unbound groups; first-match order; old groups pruned after a full reference scan
+[→ 0318zpzf] Proxmox firewall: digest-free fingerprint, first-match order, old groups pruned after a full reference scan that needs VM.Audit on /vms and Sys.Audit on hosts
