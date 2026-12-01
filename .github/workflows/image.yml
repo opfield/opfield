@@ -344,7 +344,8 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
 
-      # The tag names the extension version PGDG serves now; the build installs exactly that package version.
+      # The tag names the newest extension version PGDG serves that installs on the base without replacing its
+      # server and loads into it; the build installs exactly that package version.
       - name: Resolve the version and tag
         id: tag
         env:
