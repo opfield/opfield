@@ -155,7 +155,8 @@ export class AIServiceContinuation extends AIServiceStreaming {
           continuationProvider.config,
           user,
           await this.getConversationDiscoveredToolsets(user, conversationId),
-          conversationId
+          conversationId,
+          pendingMessages
         );
         const resourceReferences = await this.toolResourceReferences(
           toolName,
@@ -280,8 +281,8 @@ export class AIServiceContinuation extends AIServiceStreaming {
       ensureProviderLanguageLock(pendingMessages);
     }
     let discoveredToolsets = await this.getConversationDiscoveredToolsets(user, conversationId);
-    let tools = await this.buildModelTools(config, user, discoveredToolsets, conversationId);
     let runtimeMessages = providerMessagesToClientMessages(pendingMessages);
+    let tools = await this.buildModelTools(config, user, discoveredToolsets, conversationId, runtimeMessages);
     const systemPrompt = await this.buildSystemPrompt(user, pageContext, conversationId);
     const buildProviderMessages = async () => [
       { role: 'system', content: systemPrompt },
@@ -305,7 +306,7 @@ export class AIServiceContinuation extends AIServiceStreaming {
           runtimeMessages = await autoCompactContext(runtimeMessages);
           if (latestCompactEpoch(runtimeMessages) > previousCompactEpoch) {
             discoveredToolsets = [];
-            tools = await this.buildModelTools(config, user, discoveredToolsets, conversationId);
+            tools = await this.buildModelTools(config, user, discoveredToolsets, conversationId, runtimeMessages);
           }
         } catch (error) {
           if (error instanceof AppError && error.code === 'AI_CONTEXT_TOO_LARGE') {
@@ -484,8 +485,8 @@ export class AIServiceContinuation extends AIServiceStreaming {
         if (tc.name === 'discover_tools') {
           const activatedToolsets = discoveredToolsetsFromResult(result.result);
           if (activatedToolsets) {
-            discoveredToolsets = mergeToolsets([], activatedToolsets);
-            tools = await this.buildModelTools(config, user, discoveredToolsets, conversationId);
+            discoveredToolsets = mergeToolsets(discoveredToolsets, activatedToolsets);
+            tools = await this.buildModelTools(config, user, discoveredToolsets, conversationId, messages);
           }
         }
         const resourceReferences = await this.toolResourceReferences(

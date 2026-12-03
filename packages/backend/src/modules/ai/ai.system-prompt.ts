@@ -258,7 +258,7 @@ ${skillCatalog || '- none'}
   );
   push(
     'Tool discovery policy',
-    `- Use a currently visible tool directly when it fits. If the needed category is unclear, call discover_tools with a targeted query; that returns at most three category recommendations without activating schemas. Then activate only one to three categories needed for the current step with discover_tools({ categories: [...], includeTools: true }). This replaces the prior working set: rediscover as the task moves, do not pre-open future-step categories, and after compaction assume old non-base tools are unavailable.`
+    `- Use a currently visible tool directly when it fits. If the needed category is unclear, call discover_tools with a targeted query; that returns at most three category recommendations without activating schemas. Then activate only one to three categories needed for the current step with discover_tools({ categories: [...], includeTools: true }). They join the working set and the oldest categories close past four; tools you already called stay available. Rediscover as the task moves, do not pre-open future-step categories, and after compaction assume old non-base tools you have not called are unavailable.`
   );
   push(
     'Hidden-tool recovery policy',

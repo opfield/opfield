@@ -165,10 +165,17 @@ export function buildCompactionSystemPrompt(trigger: AIContextCompactionTrigger)
   ].join('\n');
 }
 
-export function buildCompactionUserPrompt(input: { sourceText: string; sourceMessageCount: number }): string {
+export function buildCompactionUserPrompt(input: {
+  sourceText: string;
+  sourceMessageCount: number;
+  summaryTokenBudget?: number;
+}): string {
   return [
     'Summarize all older chat context below. Newer complete turns and tool rounds are retained verbatim outside this request.',
     `Older message count: ${input.sourceMessageCount}.`,
+    input.summaryTokenBudget
+      ? `Keep the summary under ${input.summaryTokenBudget} tokens (about ${Math.floor(input.summaryTokenBudget * 0.75)} words); keep the facts listed above and drop detail first.`
+      : '',
     '',
     input.sourceText,
   ]

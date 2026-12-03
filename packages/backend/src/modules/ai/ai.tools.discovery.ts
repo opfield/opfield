@@ -6,7 +6,7 @@ export const DISCOVERY_AI_TOOLS: AIToolDefinition[] = [
   {
     name: 'discover_tools',
     description:
-      'Discover Opfield tool groups without loading every tool schema. Call with no arguments for compact category summaries, with query for up to three category recommendations, or with one to three explicit categories plus includeTools:true to replace the current active tool working set. Never pre-open categories for future steps.',
+      'Discover Opfield tool groups without loading every tool schema. Call with no arguments for compact category summaries, with query for up to three category recommendations, or with one to three explicit categories plus includeTools:true to add them to the active tool working set (the oldest categories close past four). Never pre-open categories for future steps.',
     parameters: {
       type: 'object',
       properties: {
@@ -19,7 +19,8 @@ export const DISCOVERY_AI_TOOLS: AIToolDefinition[] = [
           type: 'array',
           maxItems: 3,
           items: { type: 'string' },
-          description: 'One to three explicit categories for the current task step. Replaces the previous working set.',
+          description:
+            'One to three explicit categories for the current task step. Added to the working set; the oldest categories close past four.',
         },
         query: {
           type: 'string',

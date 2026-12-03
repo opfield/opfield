@@ -67,11 +67,37 @@ export function aiSettingsUpdatesFromArgs(args: Record<string, unknown>): Record
   return updates;
 }
 
+/** How many tool categories stay open at once; discover_tools opens at most three per call. */
+export const MAX_ACTIVE_TOOLSETS = 4;
+
+/**
+ * The working set after opening `added`: the new categories first, then the ones already open, newest first, and
+ * the oldest close past {@link MAX_ACTIVE_TOOLSETS}. Opening a category never closes one the model still sees in use:
+ * a model that calls a tool it was given earlier but no longer declared fails the whole response at providers that
+ * check calls against the declared tools.
+ */
 export function mergeToolsets(existing: string[], added: string[]): string[] {
-  const source = added.length > 0 ? added : existing;
-  return [...new Set(source.map((toolset) => toolset.trim()).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b))
-    .slice(0, 3);
+  return [...new Set([...added, ...existing].map((toolset) => toolset.trim()).filter(Boolean))].slice(
+    0,
+    MAX_ACTIVE_TOOLSETS
+  );
+}
+
+/**
+ * Tools the model has already called in the messages it will see. They stay declared whatever the working set is:
+ * the model repeats calls it sees in its history, and some providers fail the whole response on a call to a tool
+ * the request did not declare.
+ */
+export function calledToolNames(messages: readonly unknown[]): string[] {
+  const names = new Set<string>();
+  for (const message of messages) {
+    const calls = isRecord(message) && Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    for (const call of calls) {
+      const name = isRecord(call) && isRecord(call.function) ? call.function.name : undefined;
+      if (typeof name === 'string' && name) names.add(name);
+    }
+  }
+  return [...names];
 }
 
 export function rankToolCategories(

@@ -17,6 +17,11 @@ import {
   estimateToolSchemaTokens,
 } from './ai-token-estimator.js';
 
+/** Output room for reasoning on top of the summary itself. */
+const COMPACTION_REASONING_HEADROOM_TOKENS = 8192;
+/** The model is asked for the budget; a summary this much longer is still taken, the rebuilt context is checked anyway. */
+const COMPACTION_SUMMARY_OVERRUN = 1.5;
+
 export class AIServiceCompaction extends AIServiceLifecycleTools {
   async compactConversationContext(
     user: User,
@@ -35,6 +40,9 @@ export class AIServiceCompaction extends AIServiceLifecycleTools {
       requestedReasoningEffort: selectedReasoningEffort,
       signal,
       isCompaction: true,
+      // A summary needs no deliberation, and reasoning tokens count against the output limit: at a high effort they
+      // used the whole summary budget and the provider ended the response incomplete.
+      preferMinimumReasoning: true,
     });
     const { config } = provider;
     const providerConversationMessages = await Promise.all(
@@ -87,18 +95,6 @@ export class AIServiceCompaction extends AIServiceLifecycleTools {
       );
     }
 
-    const sourceText = serializeMessagesForCompaction(selection.source);
-    const messages = [
-      { role: 'system', content: buildCompactionSystemPrompt(trigger) },
-      {
-        role: 'user',
-        content: buildCompactionUserPrompt({
-          sourceText,
-          sourceMessageCount: selection.source.length,
-        }),
-      },
-    ];
-    assertProviderInputWithinLimits(messages, [], provider.contextLimits);
     const targetSummaryCapacity = targetTokens - fixedOverheadTokens - selection.recentTokens;
     const softSummaryCapacity =
       provider.contextLimits.autoCompactTokenLimit - fixedOverheadTokens - selection.recentTokens;
@@ -109,9 +105,25 @@ export class AIServiceCompaction extends AIServiceLifecycleTools {
         Math.max(256, targetSummaryCapacity >= 256 ? targetSummaryCapacity : softSummaryCapacity)
       )
     );
+    const sourceText = serializeMessagesForCompaction(selection.source);
+    const messages = [
+      { role: 'system', content: buildCompactionSystemPrompt(trigger) },
+      {
+        role: 'user',
+        content: buildCompactionUserPrompt({
+          sourceText,
+          sourceMessageCount: selection.source.length,
+          summaryTokenBudget: summaryOutputBudget,
+        }),
+      },
+    ];
+    assertProviderInputWithinLimits(messages, [], provider.contextLimits);
 
     let summary = '';
-    for await (const event of provider.stream(messages, [], { maxOutputTokens: summaryOutputBudget })) {
+    // The summary length is asked for in the prompt and checked below; the output limit leaves room for reasoning a
+    // model does even at its minimum effort.
+    const maxOutputTokens = summaryOutputBudget + COMPACTION_REASONING_HEADROOM_TOKENS;
+    for await (const event of provider.stream(messages, [], { maxOutputTokens })) {
       if (event.type === 'text_delta') {
         summary += event.content;
       } else if (event.type === 'text_reset') {
@@ -124,7 +136,7 @@ export class AIServiceCompaction extends AIServiceLifecycleTools {
     const cleanedSummary =
       summary.trim() || 'Older context was compacted, but the compaction model returned an empty summary.';
     const resultTokenEstimate = estimateTextTokens(cleanedSummary);
-    if (resultTokenEstimate > summaryOutputBudget) {
+    if (resultTokenEstimate > Math.ceil(summaryOutputBudget * COMPACTION_SUMMARY_OVERRUN)) {
       throw new AppError(
         409,
         'AI_COMPACTION_SUMMARY_TOO_LARGE',

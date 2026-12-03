@@ -18,6 +18,7 @@ import {
 } from './ai.service.runtime-helpers.js';
 import {
   boolArg,
+  calledToolNames,
   commentMessageFromArgs,
   discoveredToolsetsFromResult,
   estimateToolBreakdown,
@@ -150,7 +151,7 @@ export abstract class AIServiceRuntimeSupport extends AIServiceCore {
       ...(includeTools ? { discoveredToolsets: explicitCategories } : {}),
       totalCallableTools: callableTools.length,
       nextStep: includeTools
-        ? 'Use a visible tool for the current step. When the task moves to another step, call discover_tools again to replace this working set.'
+        ? 'Use a visible tool for the current step. When the task moves to another step, call discover_tools again: it adds categories to the working set and closes the oldest.'
         : query
           ? 'Choose one to three recommended category names, then call discover_tools with categories and includeTools:true.'
           : 'Use a visible base tool directly. If the category is unclear, call discover_tools with a targeted query.',
@@ -175,11 +176,13 @@ export abstract class AIServiceRuntimeSupport extends AIServiceCore {
     config: { disabledTools: string[]; webSearchEnabled: boolean; sandboxEnabled: boolean },
     user: User,
     discoveredToolsets: string[],
-    conversationId?: string
+    conversationId?: string,
+    history: readonly unknown[] = []
   ) {
     const activePlan = conversationId ? await this.planService?.getActivePlanSnapshot(user.id, conversationId) : null;
     return getOpenAITools(config.disabledTools, user.scopes, config.webSearchEnabled, {
       discoveredToolsets,
+      calledToolNames: calledToolNames(history),
       sandboxEnabled: config.sandboxEnabled,
       planningMode:
         activePlan?.status === 'drafting' || activePlan?.status === 'validating' || activePlan?.status === 'verifying',
@@ -232,11 +235,14 @@ export abstract class AIServiceRuntimeSupport extends AIServiceCore {
     result: unknown
   ): Promise<void> {
     if (!options.conversationId) return;
-    const discoveredToolsets = toolName === 'discover_tools' ? discoveredToolsetsFromResult(result) : undefined;
+    const activated = toolName === 'discover_tools' ? discoveredToolsetsFromResult(result) : undefined;
 
-    if (!options.pageContext && discoveredToolsets === undefined) return;
+    if (!options.pageContext && activated === undefined) return;
 
     try {
+      const discoveredToolsets = activated
+        ? mergeToolsets(await this.getConversationDiscoveredToolsets(user, options.conversationId), activated)
+        : undefined;
       await container.resolve(AIConversationService).updateRuntimeState(user.id, options.conversationId, {
         lastContext: options.pageContext,
         discoveredToolsets,
@@ -349,7 +355,7 @@ export abstract class AIServiceRuntimeSupport extends AIServiceCore {
       (await this.getConversationDiscoveredToolsets(user, conversationId)) ?? [],
       inferDiscoveredToolsetsFromMessages(clientMessages)
     );
-    const tools = await this.buildModelTools(config, user, discoveredToolsets, conversationId);
+    const tools = await this.buildModelTools(config, user, discoveredToolsets, conversationId, clientMessages);
     const providerMessages = [
       { role: 'system', content: systemPrompt },
       ...(await Promise.all(clientMessages.map((message) => this.toProviderMessage(user, message, config)))),
@@ -399,7 +405,7 @@ export abstract class AIServiceRuntimeSupport extends AIServiceCore {
       (await this.getConversationDiscoveredToolsets(user, conversationId)) ?? [],
       inferDiscoveredToolsetsFromMessages(clientMessages)
     );
-    const tools = await this.buildModelTools(config, user, discoveredToolsets, conversationId);
+    const tools = await this.buildModelTools(config, user, discoveredToolsets, conversationId, clientMessages);
     const providerMessages = await Promise.all(
       clientMessages.map((message) => this.toProviderMessage(user, message, config))
     );

@@ -181,16 +181,29 @@ export function getOpenAITools(
   disabledTools: string[],
   userScopes: string[],
   webSearchEnabled: boolean,
-  options: { discoveredToolsets?: string[]; sandboxEnabled?: boolean; planningMode?: boolean } = {}
+  options: {
+    discoveredToolsets?: string[];
+    /** Tools the model already called in its visible history: declared even outside the working set. */
+    calledToolNames?: string[];
+    sandboxEnabled?: boolean;
+    planningMode?: boolean;
+  } = {}
 ): Array<{ type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }> {
   const discoveredToolsets = options.discoveredToolsets === undefined ? undefined : new Set(options.discoveredToolsets);
+  const calledToolNames = new Set(options.calledToolNames ?? []);
   return AI_TOOLS.filter((t) => {
     if (t.mcpOnly) return false;
     if (options.planningMode && t.planningAccess !== 'allowed') return false;
     if (disabledTools.includes(t.name) && !REQUIRED_RUNTIME_AI_TOOL_NAMES.has(t.name)) return false;
     if (t.name === 'web_search' && !webSearchEnabled) return false;
     if (t.category === 'Sandbox' && options.sandboxEnabled !== true) return false;
-    if (discoveredToolsets && !BASE_AI_TOOL_NAMES.has(t.name) && !discoveredToolsets.has(t.category)) return false;
+    if (
+      discoveredToolsets &&
+      !BASE_AI_TOOL_NAMES.has(t.name) &&
+      !discoveredToolsets.has(t.category) &&
+      !calledToolNames.has(t.name)
+    )
+      return false;
     // Every tool must have a requiredScope — reject tools without one
     if (!t.requiredScope) return false;
     return canUseAiTool(t.name, t.requiredScope, userScopes, t.requiredScopes);
