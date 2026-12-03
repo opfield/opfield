@@ -16,6 +16,12 @@ func newTestEngine(t *testing.T, cluster *fakeCluster) (*Engine, *fakeHost) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Runs before the data directory is removed: a worker still writing its
+	// state there failed the cleanup ("directory not empty").
+	t.Cleanup(func() {
+		engine.Close()
+		engine.background.Wait()
+	})
 	return engine, host
 }
 
@@ -519,7 +525,10 @@ func TestMarkPrimaryMakesTheConvertedMasterWritableAndDegraded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer engine.stopWorker()
+	t.Cleanup(func() {
+		engine.Close()
+		engine.background.Wait()
+	})
 	status, err := engine.Status(context.Background())
 	if err != nil || !status.Writable || status.Position["degradedSince"] == "" {
 		t.Fatalf("converted origin serves, degraded until repaired: %+v %v", status, err)

@@ -85,6 +85,10 @@ type Engine struct {
 	peersOK      map[string]time.Time
 	workerStop   chan struct{}
 	workerSince  time.Time
+	// background counts the worker and the repair and maintenance it starts;
+	// stopping a worker does not wait for them, a test does before it removes
+	// the data directory they write to.
+	background sync.WaitGroup
 	// closed: the member was forgotten; no worker starts again (Close).
 	closed       bool
 	lastMetaCert time.Duration

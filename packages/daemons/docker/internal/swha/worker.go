@@ -44,7 +44,11 @@ func (e *Engine) startWorker() {
 	e.workerStop, e.workerSince = stop, time.Now()
 	e.peersOK = map[string]time.Time{}
 	e.heartbeats = nil
-	go e.work(stop)
+	e.background.Add(1)
+	go func() {
+		defer e.background.Done()
+		e.work(stop)
+	}()
 }
 
 func (e *Engine) stopWorker() {
@@ -204,7 +208,9 @@ func (e *Engine) work(stop chan struct{}) {
 				if housekeepDue {
 					lastHousekeep = now
 				}
+				e.background.Add(1)
 				go func() {
+					defer e.background.Done()
 					housekeepFailed := false
 					defer func() { maintenanceDone <- housekeepFailed }()
 					if reclaimDue {
@@ -239,7 +245,9 @@ func (e *Engine) work(stop chan struct{}) {
 		}
 		if now.Sub(allBackSince) >= e.timings.repairAfter && now.After(nextRepair) && !repairing {
 			repairing = true
+			e.background.Add(1)
 			go func() {
+				defer e.background.Done()
 				err := e.repair(ctx)
 				repairDone <- err
 			}()
