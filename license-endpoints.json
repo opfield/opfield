@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "keyId": "wiolett-update-v1",
+  "payload": "eyJraW5kIjoibGljZW5zZS1lbmRwb2ludHMiLCJlbmRwb2ludHMiOlsiaHR0cHM6Ly9saWNlbnNlLm9wZmllbGQuZGV2IiwiaHR0cHM6Ly9saWNlbnNlLnRoZXNxbGFicy5jb20iXSwiaXNzdWVkQXQiOiIyMDI2LTEyLTA3VDE1OjUwOjA4LjY1MVoiLCJleHBpcmVzQXQiOiIyMDI3LTAzLTA3VDE1OjUwOjA4LjY1MVoifQ",
+  "signature": "tSU3cc-AyHGhJyRpNlW3NbomXceyzAIzHQIM2EIuUl8BvHL7tSvHSVfVHAgwhtbXODED9kE_snf_QJVAxEM4Bw"
+}
