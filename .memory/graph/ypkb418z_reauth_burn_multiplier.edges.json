@@ -5,41 +5,41 @@
       "from_id": "ypkb418z",
       "to_id": "dcfkgqwx",
       "relation": "same_area",
-      "weight": 0.88,
-      "reason": "Both define Opfield inference accounting, quota behavior, and provider-pool pricing or eligibility.",
+      "weight": 0.9,
+      "reason": "Both define Opfield inference accounting, limits, pricing, and quota behavior.",
       "source": "auto",
-      "created_at": 1796751861017,
-      "updated_at": 1796751861017
-    },
-    {
-      "from_id": "ypkb418z",
-      "to_id": "z36pcfh4",
-      "relation": "same_workflow",
-      "weight": 0.84,
-      "reason": "Both specify connection eligibility and failover behavior when provider accounts or routes are unusable.",
-      "source": "auto",
-      "created_at": 1796751861017,
-      "updated_at": 1796751861017
-    },
-    {
-      "from_id": "ypkb418z",
-      "to_id": "ifp3c48s",
-      "relation": "same_workflow",
-      "weight": 0.78,
-      "reason": "Both depend on the managed inference-core request, routing, and accounting workflow.",
-      "source": "auto",
-      "created_at": 1796751861017,
-      "updated_at": 1796751861017
+      "created_at": 1796753107033,
+      "updated_at": 1796753107033
     },
     {
       "from_id": "ypkb418z",
       "to_id": "v0msc8ss",
       "relation": "same_workflow",
-      "weight": 0.7,
-      "reason": "The diagnostic workflow exposes connection statuses, reauthentication state, and stale quota data relevant to this behavior.",
+      "weight": 0.82,
+      "reason": "Both cover diagnosing provider connection health, reauthentication states, and inference failover behavior.",
       "source": "auto",
-      "created_at": 1796751861017,
-      "updated_at": 1796751861017
+      "created_at": 1796753107033,
+      "updated_at": 1796753107033
+    },
+    {
+      "from_id": "ypkb418z",
+      "to_id": "z36pcfh4",
+      "relation": "same_workflow",
+      "weight": 0.8,
+      "reason": "Both describe request-time routing eligibility and excluding unhealthy connections from candidate selection.",
+      "source": "auto",
+      "created_at": 1796753107033,
+      "updated_at": 1796753107033
+    },
+    {
+      "from_id": "ypkb418z",
+      "to_id": "ifp3c48s",
+      "relation": "same_area",
+      "weight": 0.68,
+      "reason": "Both document the managed inference-core integration, including routing and accounting boundaries.",
+      "source": "auto",
+      "created_at": 1796753107033,
+      "updated_at": 1796753107033
     }
   ]
 }
