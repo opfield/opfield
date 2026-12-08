@@ -215,6 +215,8 @@ export class DockerExternalChangeWatcher {
         this.failures.delete(nodeId);
       })
       .catch((error) => {
+        // A node that went away mid-read (a daemon update, a restart) is read again when it connects.
+        if (!this.registry.getNode(nodeId)) return;
         const message = error instanceof Error ? error.message : String(error);
         if (this.failures.get(nodeId) === message) return;
         this.failures.set(nodeId, message);
