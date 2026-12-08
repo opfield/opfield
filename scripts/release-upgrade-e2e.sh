@@ -182,6 +182,8 @@ SETUP_CSRF=""
 UPDATE_SINCE=""
 UPDATE_ERROR=""
 CLEANED=0
+# Associative arrays need bash 4; under the bash 3.2 of macOS the run goes on with broken facts and timings.
+((BASH_VERSINFO[0] >= 4)) || { echo "release-upgrade-e2e.sh needs bash 4 or newer; this is bash ${BASH_VERSION}." >&2; exit 2; }
 declare -A FACT=()
 declare -A TIMING=()
 
