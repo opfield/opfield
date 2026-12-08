@@ -114,6 +114,8 @@ No change to the Proxmox container configuration is needed for this.
 
 A Build Worker uses the same Docker installer with `--mode builder`. It can share a host with a Docker or Storage node; see [Several Roles On One Host](#several-roles-on-one-host).
 
+**One build at a time on Starter.** On the Starter plan (and on a Personal key) one build runs at a time across the installation; the next ones wait in the queue. Parallel builds need Team or higher.
+
 **Build Worker priority.** Queued builds go to Build Workers in the order they appear in the Nodes list. The first online worker takes builds until all its parallel slots (Build Worker settings, parallelism) are busy, then the next one does, and so on. To make a worker preferred, drag it higher in the list; to keep one as overflow only, drag it to the bottom. The list order is:
 - top-level folders by their position;
 - inside a folder, its subfolders first, then its nodes;

@@ -235,6 +235,24 @@ describe('LicensePolicyService', () => {
     expect(LICENSE_PLAN_ENTITLEMENTS_V3.enterprise.features).not.toContain('git-push-to-deploy');
   });
 
+  it('builds one at a time on Starter and on a Personal key, without a limit on Team and above', async () => {
+    const limitOf = async (plan: 'community' | 'starter' | 'personal' | 'team' | 'business' | 'enterprise') => {
+      const status = baseStatus();
+      status.plan = plan;
+      status.status = plan === 'community' ? 'community' : 'valid';
+      status.paidLicenseStatus = plan === 'community' ? 'none' : 'valid';
+      status.entitlements = LICENSE_PLAN_ENTITLEMENTS[plan];
+      return new LicensePolicyService({ getStatus: vi.fn(async () => status) } as never).buildConcurrencyLimit();
+    };
+
+    expect(await limitOf('starter')).toBe(1);
+    expect(await limitOf('personal')).toBe(1);
+    expect(await limitOf('team')).toBeNull();
+    expect(await limitOf('business')).toBeNull();
+    expect(await limitOf('enterprise')).toBeNull();
+    expect(await limitOf('community')).toBeNull();
+  });
+
   it('keeps legacy paid features available from a canonical v3 cache while denying Compose', async () => {
     const status = baseStatus();
     status.plan = 'personal';

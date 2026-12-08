@@ -401,3 +401,10 @@ export function isCanonicalEntitlements(
     features.every((feature) => expected.features.includes(feature))
   );
 }
+
+/**
+ * How many builds a plan runs at once across the installation. Starter (and a Personal key, which has Starter's
+ * features) builds one at a time; the next ones wait in the queue. Plans not listed are limited only by each Build
+ * Worker's own parallel setting.
+ */
+export const LICENSE_PLAN_BUILD_CONCURRENCY: Partial<Record<LicensePlan, number>> = { starter: 1, personal: 1 };

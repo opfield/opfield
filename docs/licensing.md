@@ -21,7 +21,7 @@ Entitlements schema version 6 is current. It adds the Starter and Team plans, gi
 | Plan | Best fit | Scale | Support |
 |---|---|---|---|
 | **Community** | Internal and other noncompeting use of the core platform, including evaluation, modification, and redistribution under PolyForm Perimeter | Up to 25 managed nodes, 3 users, and 1 custom permission group | Community |
-| **Starter** | One product or a small team: Compose deployment and lifecycle management, managed databases and storage, Pages, and Git push-to-deploy, without multi-node Workload Availability | Unlimited nodes and custom permission groups, 5 users | Standard |
+| **Starter** | One product or a small team: Compose deployment and lifecycle management, managed databases and storage, Pages, and Git push-to-deploy with one build at a time, without multi-node Workload Availability | Unlimited nodes and custom permission groups, 5 users | Standard |
 | **Team** | Teams that need multi-node Workload Availability (HA), databases and ingress on several servers, and structured logging | Unlimited nodes and custom permission groups, 20 users | Standard |
 | **Business** | Teams that need Secure Runtime isolation, build vulnerability scanning, audit export, and guided onboarding on top of Team | Unlimited | Priority |
 | **Enterprise** | Organizations that need Internal PKI, SIEM export, dedicated technical ownership, or assisted migration | Unlimited | Priority + Dedicated |
@@ -90,6 +90,8 @@ Entitlements schema version 6 is current. It adds the Starter and Team plans, gi
 `Planned` rows are not available yet. A checkmark on such a row shows the plan the work is planned for; a target version is a target, not a promise.
 
 Workload Availability (HA) is available for mount-free Containers, Deployments, and whole Compose Projects on Team, Business, and Enterprise: 2–32 serving placements in Replicated mode or one serving placement with replacement in Failover mode. Once every node and relay of a workload runs 2.11, failover runs in the data plane (lease mode) and keeps working while Opfield is down; a license change never takes a policy out of lease mode (see [Data-Plane Failover](capabilities.md#data-plane-failover-lease-mode)). Ingress groups, which serve Routes, Pages Routes, and Domains from several nginx nodes, use the same Business and Enterprise entitlement; existing groups keep serving without it (see [Ingress Groups](capabilities.md#ingress-groups)). This is not HA for the Opfield control plane, registry storage, or shared volumes; metric autoscaling and same-node replicas are planned.
+
+Starter (and a Personal key) builds one image at a time across the installation: a build started while another runs waits in the queue, whatever the Build Workers' own parallel settings are. Team and above are limited only by those settings.
 
 Runtime enforcement applies only to features marked ready. Community limits are enforced when creating a managed node, non-deleted user, or custom permission group; existing records are never deleted by a plan change. Storage-node enrollment is available on every plan, while creating a managed database requires Starter or higher.
 

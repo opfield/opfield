@@ -4,6 +4,7 @@ import type { LicenseService } from './license.service.js';
 import {
   isCanonicalEntitlements,
   LICENSE_ENTITLEMENTS_VERSION,
+  LICENSE_PLAN_BUILD_CONCURRENCY,
   LICENSE_PLAN_RANK,
   LICENSE_PLANS,
   LICENSE_SUPPORTED_ENTITLEMENTS_VERSIONS,
@@ -118,6 +119,16 @@ export class LicensePolicyService {
       !LICENSE_POST_GRACE_STATUSES.has(status.status) &&
       includesFeature(status.entitlements, feature)
     );
+  }
+
+  /**
+   * How many builds may run at once across the installation on the current plan, or null when the plan sets no
+   * limit. The build runner starts no build beyond it; queued builds wait.
+   */
+  async buildConcurrencyLimit(): Promise<number | null> {
+    const status = await this.licenses.getStatus();
+    if (!this.isPolicyStateValid(status)) return null;
+    return LICENSE_PLAN_BUILD_CONCURRENCY[status.plan] ?? null;
   }
 
   /** Current plan, including every grace period. See the gate classes above. */
