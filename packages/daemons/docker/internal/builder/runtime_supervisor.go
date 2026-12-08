@@ -217,7 +217,9 @@ func renderCNIConfig(config RuntimeConfig) string {
 // INPUT and is rejected in every egress profile: build steps resolve names
 // through public resolvers and need no host service. The bridge carries no
 // IPv6, so IPv6 from it is dropped too. Packets from the bridge with a source
-// outside the build subnet are spoofed and dropped.
+// outside the build subnet are spoofed and dropped. On a host that also runs a Docker
+// Engine the same chain is entered from DOCKER-USER, so the fence stays ahead of
+// Docker's own forwarding rules.
 func renderEgressScript(config RuntimeConfig) string {
 	host, port := splitControlPlaneAddress(config.ControlPlaneAddress)
 	modeRule := "-A $CHAIN -s $SUBNET -j ACCEPT"
@@ -252,6 +254,12 @@ $IPT -N CNI-ADMIN 2>/dev/null || true
 $IPT -C CNI-ADMIN -s "$SUBNET" -j "$CHAIN" 2>/dev/null || $IPT -I CNI-ADMIN 1 -s "$SUBNET" -j "$CHAIN"
 $IPT -C FORWARD -s "$SUBNET" -j "$CHAIN" 2>/dev/null || $IPT -I FORWARD 1 -s "$SUBNET" -j "$CHAIN"
 $IPT -C FORWARD -i "$BRIDGE" -j "$CHAIN" 2>/dev/null || $IPT -I FORWARD 1 -i "$BRIDGE" -j "$CHAIN"
+# A Docker Engine on the same host puts its own chains first in FORWARD whenever it starts, and they accept traffic
+# to the published ports of its containers. DOCKER-USER is the chain it runs before those and never rewrites.
+if $IPT -S DOCKER-USER >/dev/null 2>&1; then
+  $IPT -C DOCKER-USER -s "$SUBNET" -j "$CHAIN" 2>/dev/null || $IPT -I DOCKER-USER 1 -s "$SUBNET" -j "$CHAIN"
+  $IPT -C DOCKER-USER -i "$BRIDGE" -j "$CHAIN" 2>/dev/null || $IPT -I DOCKER-USER 1 -i "$BRIDGE" -j "$CHAIN"
+fi
 $IPT -C INPUT -s "$SUBNET" -j "$HOST_CHAIN" 2>/dev/null || $IPT -I INPUT 1 -s "$SUBNET" -j "$HOST_CHAIN"
 $IPT -C INPUT -i "$BRIDGE" -j "$HOST_CHAIN" 2>/dev/null || $IPT -I INPUT 1 -i "$BRIDGE" -j "$HOST_CHAIN"
 if [ -e /proc/net/if_inet6 ]; then

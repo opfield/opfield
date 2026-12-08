@@ -234,11 +234,84 @@ docker_config_value() {
 
 # The storage root an enrolled storage or database node runs with ('' without one): a re-run keeps it by default.
 configured_database_storage_root() {
-    local config_path="/etc/docker-daemon/config.yaml" mode
+    local config_path="${DAEMON_CONFIG_DIR}/config.yaml" mode
     mode=$(docker_config_value "$config_path" docker.mode 2>/dev/null) || return 0
     [[ "$mode" == "databases" || "$mode" == "storage" ]] || return 0
-    docker_config_value "$config_path" docker.database.storage_root 2>/dev/null || echo "/var/lib/docker-daemon/databases"
+    docker_config_value "$config_path" docker.database.storage_root 2>/dev/null || echo "${DAEMON_STATE_DIR}/databases"
 }
+
+# ── The docker-daemon instance of this run ───────────────────────────
+# A host can run one docker-daemon per role (docker, storage, builder), each enrolled as its own node. The first one
+# keeps the names docker-daemon always had; a further one is named after its role and has its own configuration, state,
+# service and binary: /etc/docker-daemon-<role>, /var/lib/docker-daemon-<role>, the docker-daemon-<role> service and
+# /usr/local/bin/docker-daemon-<role> (DOCKER_DAEMON_INSTANCE in its service names it to the daemon).
+
+# The role a profile enrolls as: databases is the legacy name of storage, no profile is docker.
+profile_role() {
+    case "$1" in
+        storage|databases) echo storage ;;
+        builder) echo builder ;;
+        *) echo docker ;;
+    esac
+}
+
+# The role of an installed instance by its configuration directory; status 1 when nothing is installed there.
+installed_instance_role() {
+    [[ -f "$1/config.yaml" ]] || return 1
+    profile_role "$(docker_config_value "$1/config.yaml" docker.mode 2>/dev/null || true)"
+}
+
+# The role of every other docker-daemon instance of the host, one per line.
+other_instance_roles() {
+    local name
+    for name in docker-daemon docker-daemon-docker docker-daemon-storage docker-daemon-builder; do
+        [[ "$name" == "$DAEMON_NAME" ]] || installed_instance_role "/etc/${name}" || true
+    done
+}
+
+# The service name of the host's instance of a role ('' without one).
+instance_name_of_role() {
+    local name
+    for name in docker-daemon docker-daemon-docker docker-daemon-storage docker-daemon-builder; do
+        if [[ "$(installed_instance_role "/etc/${name}" || true)" == "$1" ]]; then
+            echo "$name"
+            return 0
+        fi
+    done
+}
+
+# The instance this run installs or updates: the one already installed for the role, else the first instance when the
+# host has none, else a new one named after the role. The profile is read from the arguments here, before they are
+# parsed, because the paths below depend on it.
+select_daemon_instance() {
+    local mode="$DOCKER_MODE" role previous="" argument
+    for argument in "$@"; do
+        case "$argument" in
+            --mode=*) mode="${argument#--mode=}" ;;
+        esac
+        [[ "$previous" != "--mode" ]] || mode="$argument"
+        previous="$argument"
+    done
+    role=$(profile_role "$mode")
+    DAEMON_NAME=$(instance_name_of_role "$role")
+    if [[ -z "$DAEMON_NAME" ]]; then
+        if [[ -f /etc/docker-daemon/config.yaml ]]; then
+            DAEMON_NAME="docker-daemon-${role}"
+        else
+            DAEMON_NAME="docker-daemon"
+        fi
+    fi
+    DAEMON_INSTANCE="${DAEMON_NAME#docker-daemon}"
+    DAEMON_INSTANCE="${DAEMON_INSTANCE#-}"
+    DAEMON_CONFIG_DIR="/etc/${DAEMON_NAME}"
+    DAEMON_STATE_DIR="/var/lib/${DAEMON_NAME}"
+}
+select_daemon_instance "$@"
+# The daemon commands this run starts (install, version) act on the same instance.
+[[ -z "$DAEMON_INSTANCE" ]] || export DOCKER_DAEMON_INSTANCE="$DAEMON_INSTANCE"
+
+# The port of a Build Worker's registry proxy on a host whose docker-profile daemon owns 127.0.0.1:5443.
+BUILDER_SHARED_HOST_REGISTRY_PORT=5444
 
 # The node kind of a restricted profile, for messages: storage, or the legacy databases.
 restricted_node_kind() {
@@ -248,7 +321,7 @@ restricted_node_kind() {
 database_storage_root_for_mount() {
     local mountpoint="$1"
     if [[ "$mountpoint" == "/" ]]; then
-        echo "/var/lib/docker-daemon/databases"
+        echo "${DAEMON_STATE_DIR}/databases"
     # legacy-name: the <mount>/LEGACY_DATABASE_STORAGE_DIR storage root offered before 2.12.1 — a node that runs with it keeps it (its
     # database images are there); remove once every node reports none
     elif [[ "$DATABASE_STORAGE_ROOT" == "${mountpoint%/}/${LEGACY_DATABASE_STORAGE_DIR}" ]]; then
@@ -312,7 +385,7 @@ select_database_storage() {
     # A re-run keeps the storage root the node runs with unless another is given.
     [[ -n "$DATABASE_STORAGE_ROOT" ]] || DATABASE_STORAGE_ROOT=$(configured_database_storage_root)
     if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
-        [[ -n "$DATABASE_STORAGE_ROOT" ]] || DATABASE_STORAGE_ROOT="/var/lib/docker-daemon/databases"
+        [[ -n "$DATABASE_STORAGE_ROOT" ]] || DATABASE_STORAGE_ROOT="${DAEMON_STATE_DIR}/databases"
         return
     fi
 
@@ -331,7 +404,7 @@ select_database_storage() {
         done < <(findmnt -rn -o TARGET,SOURCE,FSTYPE)
     fi
     if [[ "${#mounts[@]}" -eq 0 ]]; then
-        mounts=("/|/var/lib/docker-daemon/databases")
+        mounts=("/|${DAEMON_STATE_DIR}/databases")
     fi
     index=1
     for entry in "${mounts[@]}"; do
@@ -356,7 +429,7 @@ select_database_storage() {
     [[ "$storage_choice" =~ ^[0-9]+$ ]] && (( storage_choice >= 1 && storage_choice <= "$custom_choice" )) || die "Invalid storage choice: $storage_choice"
     if [[ "$storage_choice" -eq "$custom_choice" ]]; then
         guide_blank
-        DATABASE_STORAGE_ROOT=$(prompt_input "Database images storage path" "${DATABASE_STORAGE_ROOT:-/var/lib/docker-daemon/databases}")
+        DATABASE_STORAGE_ROOT=$(prompt_input "Database images storage path" "${DATABASE_STORAGE_ROOT:-${DAEMON_STATE_DIR}/databases}")
         [[ -n "$DATABASE_STORAGE_ROOT" ]] || die "Database storage path is required"
         guide_blank
     else
@@ -747,10 +820,10 @@ openrc_refresh_deptree() {
 # ── Non-root mode (standard profile) ─────────────────────────────────
 # A root daemon keeps its binary in /usr/local/bin. A daemon running as its own user must be able to replace its binary
 # when it updates itself, so the binary lives in a directory that user owns and /usr/local/bin holds a root-owned wrapper.
-DOCKER_DAEMON_BIN_LINK="/usr/local/bin/docker-daemon"
-DOCKER_DAEMON_OWN_DIR="/usr/local/lib/docker-daemon"
+DOCKER_DAEMON_BIN_LINK="/usr/local/bin/${DAEMON_NAME}"
+DOCKER_DAEMON_OWN_DIR="/usr/local/lib/${DAEMON_NAME}"
 DOCKER_DAEMON_OWN_BINARY="${DOCKER_DAEMON_OWN_DIR}/bin/docker-daemon"
-DOCKER_DAEMON_OWN_HOST_IDENTITY="/var/lib/docker-daemon/host-identity"
+DOCKER_DAEMON_OWN_HOST_IDENTITY="${DAEMON_STATE_DIR}/host-identity"
 # The identity root daemons of one host share. The daemons move the legacy state root to /var/lib/opfield themselves
 # (after a start their launcher confirmed) and leave it as a link to it; the installer never moves it.
 SHARED_HOST_IDENTITY_DIR="/var/lib/opfield"
@@ -879,10 +952,10 @@ grant_daemon_paths_to_run_user() {
     [[ "$RUN_USER_SWITCH_PENDING" -eq 0 ]] || return 0
     hand_lease_records_to_run_user
     if [[ "$RUN_USER" == "root" ]]; then
-        return_paths_to_root /etc/docker-daemon /var/lib/docker-daemon "$DOCKER_DAEMON_OWN_DIR" "$DOCKER_REGISTRY_PROXY_TRUST_DIR"
+        return_paths_to_root ${DAEMON_CONFIG_DIR} ${DAEMON_STATE_DIR} "$DOCKER_DAEMON_OWN_DIR" "$DOCKER_REGISTRY_PROXY_TRUST_DIR"
         return
     fi
-    for path in /etc/docker-daemon /var/lib/docker-daemon "$DOCKER_DAEMON_OWN_DIR"; do
+    for path in ${DAEMON_CONFIG_DIR} ${DAEMON_STATE_DIR} "$DOCKER_DAEMON_OWN_DIR"; do
         [[ ! -e "$path" ]] || chown -hR "${RUN_USER}:${RUN_GROUP}" "$path"
     done
     if [[ "$DOCKER_MODE" == "docker" ]]; then
@@ -903,7 +976,10 @@ LEASE_RECORDS_DIR="/run/opfield-lease-watchdog/records"
 # reports none
 LEGACY_LEASE_RECORDS_DIR="/run/${LEGACY_LEASE_WATCHDOG}/records"
 hand_lease_records_to_run_user() {
-    local records
+    local records docker_instance
+    # Next to the host's docker-profile daemon the records stay with that daemon's user (start_lease_watchdog).
+    docker_instance=$(instance_name_of_role docker)
+    [[ -z "$docker_instance" || "$docker_instance" == "$DAEMON_NAME" ]] || return 0
     for records in "$LEASE_RECORDS_DIR" "${LEGACY_LEASE_RECORDS_DIR:-}"; do
         [[ -n "$records" && -d "$records" && ! -L "$records" ]] || continue
         chown -h "${RUN_USER}:${RUN_GROUP}" "$records" 2>>"$LOG_FILE" || warn "Could not hand the lease watchdog records to ${RUN_USER}."
@@ -922,7 +998,7 @@ previous_run_uid() {
     done
     echo 0
 }
-PREVIOUS_RUN_UID=$(previous_run_uid /etc/docker-daemon /var/lib/docker-daemon "$DOCKER_DAEMON_OWN_DIR")
+PREVIOUS_RUN_UID=$(previous_run_uid ${DAEMON_CONFIG_DIR} ${DAEMON_STATE_DIR} "$DOCKER_DAEMON_OWN_DIR")
 
 # Gives root every entry in the paths that the previous non-root user owns; entries of other owners keep theirs.
 return_paths_to_root() {
@@ -942,7 +1018,7 @@ RUN_USER_SWITCH_PENDING=0
 prepare_run_user_switch() {
     # A fresh install has nothing to switch. A daemon that ran as root is stopped before its files change owner too:
     # it keeps rewriting them (atomically, as root) while it runs, and the new user could not read them.
-    [[ "$PREVIOUS_RUN_UID" != 0 || -d /etc/docker-daemon ]] || return 0
+    [[ "$PREVIOUS_RUN_UID" != 0 || -d ${DAEMON_CONFIG_DIR} ]] || return 0
     [[ "$PREVIOUS_RUN_UID" != "$(id -u "$RUN_USER")" ]] || return 0
     log "docker-daemon ran as $(id -nu "$PREVIOUS_RUN_UID" 2>/dev/null || echo "uid ${PREVIOUS_RUN_UID}"); switching it to ${RUN_USER}..."
     if [[ "$EXISTING_ENROLLED" -eq 1 ]]; then
@@ -950,16 +1026,16 @@ prepare_run_user_switch() {
         return 0
     fi
     stop_daemon_service || die "Could not stop docker-daemon to switch its user."
-    rm -rf /var/lib/docker-daemon/launcher
+    rm -rf ${DAEMON_STATE_DIR}/launcher
 }
 
 # systemd drops a unit's file descriptor store when the unit stops (not when it restarts), and the daemon that stops hands
 # its link sockets to that store for the next process. The store is kept for the switch, through the stop, the ownership
 # change and the start, so connections made meanwhile wait in the sockets' backlog instead of being reset.
-FD_STORE_HOLD=/run/systemd/system/docker-daemon.service.d/zz-run-user-switch.conf
+FD_STORE_HOLD=/run/systemd/system/${DAEMON_NAME}.service.d/zz-run-user-switch.conf
 hold_fd_store() {
     has_systemd || return 0
-    [[ -f /etc/systemd/system/docker-daemon.service ]] || return 0
+    [[ -f /etc/systemd/system/${DAEMON_NAME}.service ]] || return 0
     install -d -m 0755 "$(dirname "$FD_STORE_HOLD")" || return 0
     printf '[Service]\nFileDescriptorStorePreserve=yes\n' > "$FD_STORE_HOLD" || return 0
     systemctl daemon-reload >>"$LOG_FILE" 2>&1 || true
@@ -981,17 +1057,17 @@ finish_run_user_switch() {
     log "Stopping docker-daemon to switch its user..."
     hold_fd_store
     stop_daemon_service || { release_fd_store_hold; die "Could not stop docker-daemon to switch its user."; }
-    rm -rf /var/lib/docker-daemon/launcher
+    rm -rf ${DAEMON_STATE_DIR}/launcher
     grant_daemon_paths_to_run_user
 }
 
 stop_daemon_service() {
     if has_systemd; then
-        [[ ! -f /etc/systemd/system/docker-daemon.service ]] || systemctl stop docker-daemon >>"$LOG_FILE" 2>&1
+        [[ ! -f /etc/systemd/system/${DAEMON_NAME}.service ]] || systemctl stop ${DAEMON_NAME} >>"$LOG_FILE" 2>&1
     elif has_openrc; then
-        [[ ! -f /etc/init.d/docker-daemon ]] || rc-service --ifstarted docker-daemon stop >>"$LOG_FILE" 2>&1
+        [[ ! -f /etc/init.d/${DAEMON_NAME} ]] || rc-service --ifstarted ${DAEMON_NAME} stop >>"$LOG_FILE" 2>&1
     else
-        stop_manual_launcher /var/lib/docker-daemon/launcher docker
+        stop_manual_launcher ${DAEMON_STATE_DIR}/launcher docker
     fi
 }
 
@@ -1092,8 +1168,8 @@ set_config_host_identity_path() {
 # A daemon running as its own user enrolls with its copy of the host identity and owns everything it writes.
 prepare_run_user_identity() {
     if [[ "$RUN_USER" == "root" ]]; then
-        clear_config_host_identity_path /etc/docker-daemon/config.yaml \
-            || die "Could not point /etc/docker-daemon/config.yaml at the shared host identity."
+        clear_config_host_identity_path ${DAEMON_CONFIG_DIR}/config.yaml \
+            || die "Could not point ${DAEMON_CONFIG_DIR}/config.yaml at the shared host identity."
         return 0
     fi
     local shared
@@ -1101,8 +1177,8 @@ prepare_run_user_identity() {
     seed_host_identity_copy "$shared" "$DOCKER_DAEMON_OWN_HOST_IDENTITY" \
         || die "Could not prepare the host identity for ${RUN_USER}."
     link_legacy_host_identity_dir
-    set_config_host_identity_path /etc/docker-daemon/config.yaml "$DOCKER_DAEMON_OWN_HOST_IDENTITY" \
-        || die "Could not point /etc/docker-daemon/config.yaml at ${DOCKER_DAEMON_OWN_HOST_IDENTITY}."
+    set_config_host_identity_path ${DAEMON_CONFIG_DIR}/config.yaml "$DOCKER_DAEMON_OWN_HOST_IDENTITY" \
+        || die "Could not point ${DAEMON_CONFIG_DIR}/config.yaml at ${DOCKER_DAEMON_OWN_HOST_IDENTITY}."
     grant_daemon_paths_to_run_user
 }
 
@@ -1120,10 +1196,10 @@ clear_config_host_identity_path() {
 # The daemon records each control session Opfield accepted in its state directory (from CONTROL_SESSION_SINCE on).
 # The installer removes the record before it starts the daemon, so only a session of the daemon it started counts.
 CONTROL_SESSION_SINCE="v2.11.1-rc.2"
-CONTROL_SESSION_FILE="/var/lib/docker-daemon/control-session.json"
+CONTROL_SESSION_FILE="${DAEMON_STATE_DIR}/control-session.json"
 # legacy-name: the legacy session record of daemons before 2.12.1 (2.12.1 daemons write both) — remove once
 # every node reports none
-LEGACY_CONTROL_SESSION_FILE="/var/lib/docker-daemon/${LEGACY_SESSION_FILE_NAME}"
+LEGACY_CONTROL_SESSION_FILE="${DAEMON_STATE_DIR}/${LEGACY_SESSION_FILE_NAME}"
 CONTROL_SESSION_STARTED=0
 
 forget_control_session() {
@@ -1164,7 +1240,7 @@ control_session_is_current() {
     (( connected_at >= CONTROL_SESSION_STARTED )) || return 1
     kill -0 "$pid" 2>/dev/null || return 1
     if [[ "$MANUAL_FALLBACK_USED" -eq 0 ]] && has_systemd; then
-        grep -q '/docker-daemon\.service$' "/proc/${pid}/cgroup" 2>/dev/null || return 1
+        grep -q "/${DAEMON_NAME}\\.service\$" "/proc/${pid}/cgroup" 2>/dev/null || return 1
     fi
 }
 
@@ -1180,23 +1256,23 @@ daemon_service_running() {
     if [[ "$MANUAL_FALLBACK_USED" -eq 1 ]]; then
         launcher_pid_is_live "${MANUAL_OWNER_PID:-}"
     elif has_systemd; then
-        systemctl is-active --quiet docker-daemon
+        systemctl is-active --quiet ${DAEMON_NAME}
     else
-        rc-service docker-daemon status >/dev/null 2>&1
+        rc-service ${DAEMON_NAME} status >/dev/null 2>&1
     fi
 }
 
 show_daemon_log() {
-    local manual_log=/var/lib/docker-daemon/launcher/manual.log
+    local manual_log=${DAEMON_STATE_DIR}/launcher/manual.log
     if [[ "$MANUAL_FALLBACK_USED" -eq 1 ]]; then
         err "Daemon log: ${manual_log}"
         tail -n 20 "$manual_log" >&2 2>/dev/null || true
     elif has_systemd; then
-        err "Daemon log: journalctl -u docker-daemon"
-        journalctl -u docker-daemon -n 20 --no-pager >&2 2>/dev/null || true
+        err "Daemon log: journalctl -u ${DAEMON_NAME}"
+        journalctl -u ${DAEMON_NAME} -n 20 --no-pager >&2 2>/dev/null || true
     elif has_openrc; then
-        err "Daemon log: /var/log/docker-daemon.err and /var/log/docker-daemon.log"
-        tail -n 20 /var/log/docker-daemon.err /var/log/docker-daemon.log >&2 2>/dev/null || true
+        err "Daemon log: /var/log/${DAEMON_NAME}.err and /var/log/${DAEMON_NAME}.log"
+        tail -n 20 /var/log/${DAEMON_NAME}.err /var/log/${DAEMON_NAME}.log >&2 2>/dev/null || true
         # A service supervise-daemon cannot start leaves its reason in the system log, not in the service's own logs.
         grep -h 'supervise-daemon.*docker-daemon' /var/log/messages 2>/dev/null | tail -n 5 >&2 || true
     fi
@@ -1225,7 +1301,7 @@ await_opfield_connection() {
                 show_daemon_log
                 return 1
             fi
-        elif [[ -f /etc/docker-daemon/certs/node.pem && -f /var/lib/docker-daemon/state.json ]] && daemon_service_running; then
+        elif [[ -f ${DAEMON_CONFIG_DIR}/certs/node.pem && -f ${DAEMON_STATE_DIR}/state.json ]] && daemon_service_running; then
             running=$((running + 1))
             if (( running >= 10 )); then
                 ok "docker-daemon enrolled with Opfield and is running"
@@ -1467,7 +1543,7 @@ manual_launcher_fallback() {
     MANUAL_FALLBACK_USED=1
 
     case "$daemon_binary" in
-        */docker-daemon) daemon_type="docker" ;;
+        */docker-daemon|*/docker-daemon-docker|*/docker-daemon-storage|*/docker-daemon-builder) daemon_type="docker" ;;
         */nginx-daemon) daemon_type="nginx" ;;
         */monitoring-daemon) daemon_type="monitoring" ;;
         */relay-supervisor) daemon_type="relay" ;;
@@ -1838,7 +1914,7 @@ normalize_daemon_version() {
 
 # The token a completed enrollment used, as a digest, written once the daemon this run started enrolled and connected:
 # a re-run of the same setup command (its token now used) keeps the node's enrollment.
-ENROLLMENT_TOKEN_DIGEST_FILE="/var/lib/docker-daemon/enrollment-token.sha256"
+ENROLLMENT_TOKEN_DIGEST_FILE="${DAEMON_STATE_DIR}/enrollment-token.sha256"
 enrollment_token_digest() {
     printf '%s' "$1" | sha256sum | awk '{print $1}'
 }
@@ -1853,7 +1929,7 @@ keep_enrollment_of_used_token() {
 }
 
 remember_enrollment_token() {
-    [[ -n "$ENROLL_TOKEN" && -f /etc/docker-daemon/certs/node.pem ]] || return 0
+    [[ -n "$ENROLL_TOKEN" && -f ${DAEMON_CONFIG_DIR}/certs/node.pem ]] || return 0
     (umask 077; enrollment_token_digest "$ENROLL_TOKEN" > "$ENROLLMENT_TOKEN_DIGEST_FILE") 2>> "$LOG_FILE" || return 0
     chown "${RUN_USER}:${RUN_GROUP}" "$ENROLLMENT_TOKEN_DIGEST_FILE" 2>> "$LOG_FILE" || true
 }
@@ -1866,19 +1942,19 @@ remember_enrollment_token() {
 refuse_token_for_enrolled_node() {
     [[ -n "$ENROLL_TOKEN" && "$EXISTING_ENROLLED" -eq 1 ]] || return 0
     local node_id node
-    node_id=$(sed -nE 's/.*"node_id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' /var/lib/docker-daemon/state.json 2>/dev/null | head -n 1 || true)
+    node_id=$(sed -nE 's/.*"node_id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' ${DAEMON_STATE_DIR}/state.json 2>/dev/null | head -n 1 || true)
     node="docker node ${node_id:-(unknown id)}${EXISTING_OPFIELD_ADDR:+ of Opfield ${EXISTING_OPFIELD_ADDR}}"
     if [[ ! -f "$ENROLLMENT_TOKEN_DIGEST_FILE" ]]; then
         warn "This host is already enrolled as ${node}; the run keeps that enrollment and does not use the enrollment token."
         warn "If this is this node's own setup command (its token already used), nothing else is needed. If it is not, the"
-        warn "new node was not enrolled: to enroll this host as that node, stop docker-daemon, move /etc/docker-daemon/certs and"
-        warn "/var/lib/docker-daemon/state.json out of the way, run its setup command again, and delete the old node in Opfield."
+        warn "new node was not enrolled: to enroll this host as that node, stop docker-daemon, move ${DAEMON_CONFIG_DIR}/certs and"
+        warn "${DAEMON_STATE_DIR}/state.json out of the way, run its setup command again, and delete the old node in Opfield."
         ENROLL_TOKEN=""
         return 0
     fi
     err "This host is already enrolled as ${node}; the enrollment token was not used, and nothing was changed."
     err "To keep this node (update, repair, change its run user), run the installer again without --token."
-    err "To enroll this host as the new node instead: stop docker-daemon, move /etc/docker-daemon/certs and /var/lib/docker-daemon/state.json"
+    err "To enroll this host as the new node instead: stop docker-daemon, move ${DAEMON_CONFIG_DIR}/certs and ${DAEMON_STATE_DIR}/state.json"
     err "out of the way, run this command again, and delete the old node in Opfield."
     die "The host is already enrolled; the new node stays pending in Opfield."
 }
@@ -1900,10 +1976,10 @@ config_section_address() {
 }
 
 detect_existing_install() {
-    local target="/usr/local/bin/docker-daemon"
-    local config_path="/etc/docker-daemon/config.yaml"
-    local state_path="/var/lib/docker-daemon/state.json"
-    local cert_path="/etc/docker-daemon/certs/node.pem"
+    local target="${DOCKER_DAEMON_BIN_LINK}"
+    local config_path="${DAEMON_CONFIG_DIR}/config.yaml"
+    local state_path="${DAEMON_STATE_DIR}/state.json"
+    local cert_path="${DAEMON_CONFIG_DIR}/certs/node.pem"
     EXISTING_INSTALL=0
     EXISTING_VERSION=""
     EXISTING_OPFIELD_ADDR=""
@@ -1916,7 +1992,7 @@ detect_existing_install() {
 
     if [[ -f "$config_path" ]]; then
         EXISTING_OPFIELD_ADDR=$(config_section_address "$config_path" opfield)
-        # legacy-name: the pre-Opfield section of /etc/docker-daemon/config.yaml written before 2.12.1 — remove once every node
+        # legacy-name: the pre-Opfield section of ${DAEMON_CONFIG_DIR}/config.yaml written before 2.12.1 — remove once every node
         # reports none
         [[ -n "$EXISTING_OPFIELD_ADDR" ]] || EXISTING_OPFIELD_ADDR=$(config_section_address "$config_path" "$LEGACY_CONFIG_SECTION")
         if [[ -z "$EXISTING_OPFIELD_ADDR" ]]; then
@@ -2451,14 +2527,14 @@ dry_run_preview() {
         ok "Node already enrolled — skipping enrollment (dry run)"
     else
         log "Writing config and enrolling with Opfield..."
-        ok "Config written to /etc/docker-daemon/config.yaml (dry run)"
+        ok "Config written to ${DAEMON_CONFIG_DIR}/config.yaml (dry run)"
     fi
     if [[ "$DOCKER_MODE" == "databases" || "$DOCKER_MODE" == "storage" ]]; then
         ok "Database docker profile written (root daemon, storage: ${DATABASE_STORAGE_ROOT}; dry run)"
     elif [[ "$DOCKER_MODE" == "builder" ]]; then
         ok "Builder docker profile written (no Docker socket; dry run)"
     fi
-    preview_host_access_config /etc/docker-daemon/config.yaml
+    preview_host_access_config ${DAEMON_CONFIG_DIR}/config.yaml
     preview_service_start
     complete_success "Dry run completed successfully — no host changes were made."
 }
@@ -2510,8 +2586,8 @@ ensure_builder_dir() {
 
 create_directories() {
     log "Creating required directories..."
-    mkdir -p /etc/docker-daemon/certs
-    mkdir -p /var/lib/docker-daemon
+    mkdir -p ${DAEMON_CONFIG_DIR}/certs
+    mkdir -p ${DAEMON_STATE_DIR}
 
     if [[ "$DOCKER_MODE" == "builder" ]]; then
         local run_dir
@@ -2522,8 +2598,8 @@ create_directories() {
         ensure_builder_dir /opt/opfield-builder "$LEGACY_BUILDER_RUNTIME_ROOT" 755
         ensure_builder_dir /run/opfield-builder "/run/${LEGACY_BUILDER_DIR_NAME}" 755
         run_dir=$(builder_dir /run/opfield-builder "/run/${LEGACY_BUILDER_DIR_NAME}")
-        mkdir -p /var/lib/docker-daemon/builder "${run_dir}/buildkit" "${run_dir}/containerd"
-        chmod 700 /var/lib/docker-daemon/builder
+        mkdir -p ${DAEMON_STATE_DIR}/builder "${run_dir}/buildkit" "${run_dir}/containerd"
+        chmod 700 ${DAEMON_STATE_DIR}/builder
     fi
 
     grant_daemon_paths_to_run_user
@@ -3050,7 +3126,7 @@ write_database_profile_config() {
     [[ -n "$DATABASE_STORAGE_ROOT" && "$DATABASE_STORAGE_ROOT" == /* && "$DATABASE_STORAGE_ROOT" != "/" ]] || die "Database storage root is invalid."
     [[ "$DATABASE_STORAGE_ROOT" =~ ^[A-Za-z0-9._/@+-]+$ ]] || die "Database storage root contains unsupported characters."
 
-    local config_path="/etc/docker-daemon/config.yaml"
+    local config_path="${DAEMON_CONFIG_DIR}/config.yaml"
     [[ -f "$config_path" ]] || die "docker-daemon config was not created by enrollment."
     grep -q '^docker:[[:space:]]*$' "$config_path" || die "docker-daemon config has no docker section."
     repair_duplicated_database_profile "$config_path"
@@ -3060,7 +3136,7 @@ write_database_profile_config() {
     root=$(docker_config_value "$config_path" docker.database.storage_root || true)
     [[ -z "$mode" || "$mode" == "$DOCKER_MODE" ]] || die "Refusing to overwrite an existing docker profile (docker.mode: ${mode})."
     # A profile without its own storage root runs with the daemon's default one.
-    [[ -n "$root" || -z "$mode" ]] || root="/var/lib/docker-daemon/databases"
+    [[ -n "$root" || -z "$mode" ]] || root="${DAEMON_STATE_DIR}/databases"
     [[ -z "$root" || "$root" == "$DATABASE_STORAGE_ROOT" ]] || die "Refusing to overwrite an existing database storage root (${root})."
     [[ -n "$mode" ]] || set_mode="$DOCKER_MODE"
     docker_config_value "$config_path" docker.database.storage_root >/dev/null || set_root="$DATABASE_STORAGE_ROOT"
@@ -3077,20 +3153,29 @@ write_database_profile_config() {
 write_builder_profile_config() {
     [[ "$DOCKER_MODE" == "builder" ]] || return 0
     [[ "$RUN_USER" == "root" ]] || die "Builder docker-daemon profile must run as root."
-    local config_path="${1:-/etc/docker-daemon/config.yaml}"
+    local config_path="${1:-${DAEMON_CONFIG_DIR}/config.yaml}"
     [[ -f "$config_path" ]] || die "docker-daemon config was not created by enrollment."
     grep -q '^docker:$' "$config_path" || die "docker-daemon config has no docker section."
     grep -Eq '^[[:space:]]+mode:[[:space:]]*"?builder"?[[:space:]]*$' "$config_path" || die "Refusing a builder profile without docker.mode=builder."
     if grep -Eq '^[[:space:]]+(socket|allowlist):' "$config_path"; then
         die "Builder profile must not contain Docker socket or allowlist access."
     fi
-    local tmp_config="${config_path}.tmp.$$"
-    awk -v profile="$BUILDER_EGRESS_PROFILE" '
+    local tmp_config="${config_path}.tmp.$$" registry_port=""
+    # The registry proxy of a docker-profile daemon of this host owns 127.0.0.1:5443; a port the worker already has stays.
+    registry_port=$(docker_config_value "$config_path" docker.builder.registry_proxy_port 2>/dev/null || true)
+    # Not a pipe into grep -q: grep leaves at the first match, and the function then dies of SIGPIPE under pipefail.
+    local other_roles
+    other_roles=$(other_instance_roles)
+    if [[ -z "$registry_port" ]] && grep -qx docker <<< "$other_roles"; then
+        registry_port="$BUILDER_SHARED_HOST_REGISTRY_PORT"
+    fi
+    awk -v profile="$BUILDER_EGRESS_PROFILE" -v registry_port="$registry_port" '
         $0 == "docker:" {
             print "docker:"
             print "  mode: \"builder\""
             print "  builder:"
             print "    egress_profile: \"" profile "\""
+            if (registry_port != "") print "    registry_proxy_port: " registry_port
             rewriting = 1
             replaced = 1
             next
@@ -3098,7 +3183,7 @@ write_builder_profile_config() {
         rewriting {
             # Remove the malformed top-level lines emitted by v2.9.6,
             # as well as the previous nested docker section.
-            if ($0 ~ /^builder:[[:space:]]*$/ || $0 ~ /^[[:space:]]*egress_profile:/) next
+            if ($0 ~ /^builder:[[:space:]]*$/ || $0 ~ /^[[:space:]]*(egress_profile|registry_proxy_port):/) next
             if ($0 ~ /^[^[:space:]]/) {
                 rewriting = 0
                 print
@@ -3112,6 +3197,45 @@ write_builder_profile_config() {
     mv -f "$tmp_config" "$config_path"
     chmod 600 "$config_path"
     ok "Builder docker profile written without Docker Engine access (egress: ${BUILDER_EGRESS_PROFILE})"
+}
+
+# A docker-profile daemon enrolled on a host that already runs a Build Worker: the worker's registry proxy leaves
+# 127.0.0.1:5443 to this daemon, and its build network fence is entered from Docker's DOCKER-USER chain from the
+# worker's next start on. The worker is restarted once for both; a build running on it fails and can be run again.
+move_builder_off_docker_registry_port() {
+    [[ "$DOCKER_MODE" == "docker" ]] || return 0
+    local builder config_path tmp_config
+    builder=$(instance_name_of_role builder)
+    [[ -n "$builder" && "$builder" != "$DAEMON_NAME" ]] || return 0
+    config_path="/etc/${builder}/config.yaml"
+    if ! docker_config_value "$config_path" docker.builder.registry_proxy_port >/dev/null 2>&1; then
+        tmp_config="${config_path}.tmp.$$"
+        awk -v registry_port="$BUILDER_SHARED_HOST_REGISTRY_PORT" '
+            { print }
+            /^[[:space:]]+egress_profile:/ && !done {
+                match($0, /^[[:space:]]+/)
+                print substr($0, 1, RLENGTH) "registry_proxy_port: " registry_port
+                done = 1
+            }
+            END { if (!done) exit 1 }
+        ' "$config_path" > "$tmp_config" || { rm -f "$tmp_config"; die "Could not move the Build Worker registry proxy of ${builder} off port 5443."; }
+        chmod 600 "$tmp_config"
+        mv -f "$tmp_config" "$config_path"
+        log "Build Worker ${builder} now uses registry proxy port ${BUILDER_SHARED_HOST_REGISTRY_PORT}; 5443 belongs to this Docker node."
+    fi
+    if has_systemd; then
+        systemctl try-restart "$builder" >>"$LOG_FILE" 2>&1 || warn "Could not restart ${builder}; restart it to apply its registry proxy port."
+    fi
+}
+
+# A further docker-daemon of a host needs a release that knows its instance; an earlier one would run with the paths of
+# the host's first docker-daemon and take over its enrollment.
+require_instance_support() {
+    [[ -n "$DAEMON_INSTANCE" ]] || return 0
+    local usage binary="$DOCKER_DAEMON_BIN_LINK"
+    usage=$(run_as_run_user "$binary" install 2>&1 || true)
+    [[ "$usage" == *DOCKER_DAEMON_INSTANCE* ]] ||
+        die "docker-daemon ${RESOLVED_DAEMON_VERSION} cannot run next to another docker-daemon of this host. Install a release that supports it, or use a separate host for this node."
 }
 
 # ── Lease watchdog (own component, own unit) ─────────────────────────
@@ -3215,7 +3339,18 @@ start_lease_watchdog() {
     [[ "$LEASE_WATCHDOG_INSTALLED" -eq 1 || -x "$LEASE_WATCHDOG_BIN" ]] || return 0
     # Runs as root: it must kill container processes of any user. The records
     # directory is owned by the docker-daemon user, which writes the deadlines.
-    local args="run --records-owner ${RUN_USER} --auto-update --releases-url ${RELEASES_API_URL} --artifact-base-url ${ARTIFACT_BASE_URL} --channel $(lease_watchdog_channel)"
+    # The records belong to the user of the host's docker-profile daemon, the only one that can run without root: a
+    # root daemon of the same host (a Storage node) writes them whoever owns them.
+    local records_owner="$RUN_USER" records_config_dir="" docker_instance
+    docker_instance=$(instance_name_of_role docker)
+    if [[ -n "$docker_instance" && "$docker_instance" != "$DAEMON_NAME" ]]; then
+        records_owner=$(stat -c '%U' "/etc/${docker_instance}" 2>/dev/null || echo "$RUN_USER")
+        records_config_dir="/etc/${docker_instance}"
+    elif [[ -n "$DAEMON_INSTANCE" ]]; then
+        records_config_dir="$DAEMON_CONFIG_DIR"
+    fi
+    [[ -z "$records_config_dir" ]] || records_owner="${records_owner} --daemon-config-dir ${records_config_dir}"
+    local args="run --records-owner ${records_owner} --auto-update --releases-url ${RELEASES_API_URL} --artifact-base-url ${ARTIFACT_BASE_URL} --channel $(lease_watchdog_channel)"
     if has_systemd; then
         write_lease_watchdog_systemd_unit "$args"
         systemctl daemon-reload >>"$LOG_FILE" 2>&1 || true
@@ -3350,11 +3485,11 @@ daemon_install_takes_opfield_flags() {
 }
 
 enroll_daemon() {
-    local target="/usr/local/bin/docker-daemon"
+    local target="${DOCKER_DAEMON_BIN_LINK}"
     local address_flag="--opfield" cert_flag="--opfield-cert-sha256"
 
     # Check if already enrolled (certs exist)
-    if [[ -f /etc/docker-daemon/certs/node.pem && -f /var/lib/docker-daemon/state.json ]]; then
+    if [[ -f ${DAEMON_CONFIG_DIR}/certs/node.pem && -f ${DAEMON_STATE_DIR}/state.json ]]; then
         ok "Node already enrolled — skipping enrollment"
         prepare_run_user_identity
         return 0
@@ -3375,7 +3510,7 @@ enroll_daemon() {
         die "Failed to enroll docker-daemon. Check ${LOG_FILE} for details."
     fi
     prepare_run_user_identity
-    ok "Config written to /etc/docker-daemon/config.yaml"
+    ok "Config written to ${DAEMON_CONFIG_DIR}/config.yaml"
 }
 
 # run_daemon_install <runner> <daemon binary> <install arguments...>: the daemon's install command with the enrollment
@@ -3397,7 +3532,7 @@ run_daemon_install() {
 # A host with systemd or OpenRC runs the daemon as a service, and a service that does not start fails the install.
 # Manual mode is only for hosts without a service manager.
 start_daemon() {
-    retire_legacy_update_guard "docker-daemon" "/usr/local/bin/docker-daemon"
+    retire_legacy_update_guard "${DAEMON_NAME}" "${DOCKER_DAEMON_BIN_LINK}"
     log "Enabling and starting docker-daemon..."
 
     if has_systemd; then
@@ -3419,8 +3554,10 @@ start_daemon() {
         elif [[ "$DOCKER_MODE" == "builder" ]]; then
             service_environment="Environment=\"PATH=${BUILDER_RUNTIME_PATH}\""
         fi
+        local instance_environment=""
+        [[ -z "$DAEMON_INSTANCE" ]] || instance_environment="Environment=DOCKER_DAEMON_INSTANCE=${DAEMON_INSTANCE}"
 
-        cat > /etc/systemd/system/docker-daemon.service <<UNIT || die "Could not write the docker-daemon systemd unit."
+        cat > /etc/systemd/system/${DAEMON_NAME}.service <<UNIT || die "Could not write the docker-daemon systemd unit."
 [Unit]
 Description=Opfield Docker Daemon
 After=${docker_after}
@@ -3430,7 +3567,7 @@ Wants=${docker_wants}
 Type=simple
 User=${RUN_USER}
 Group=${RUN_GROUP}
-ExecStart=/usr/local/bin/docker-daemon run
+ExecStart=${DOCKER_DAEMON_BIN_LINK} run
 Restart=always
 RestartSec=5
 LimitNOFILE=65536
@@ -3439,30 +3576,34 @@ FileDescriptorStoreMax=4096
 NotifyAccess=main
 ${supplementary_groups}
 ${service_environment}
+${instance_environment}
 
 [Install]
 WantedBy=multi-user.target
 UNIT
         systemctl daemon-reload >> "$LOG_FILE" 2>&1 || die "systemd daemon-reload failed."
-        systemctl enable docker-daemon >> "$LOG_FILE" 2>&1 || die "Could not enable docker-daemon."
+        systemctl enable ${DAEMON_NAME} >> "$LOG_FILE" 2>&1 || die "Could not enable docker-daemon."
         forget_control_session
-        systemctl restart docker-daemon >> "$LOG_FILE" 2>&1 || { release_fd_store_hold; fail_daemon_start "Could not start docker-daemon."; }
+        systemctl restart ${DAEMON_NAME} >> "$LOG_FILE" 2>&1 || { release_fd_store_hold; fail_daemon_start "Could not start docker-daemon."; }
         release_fd_store_hold
     elif has_openrc; then
         local openrc_need="net docker"
         [[ "$DOCKER_MODE" != "builder" ]] || openrc_need="net"
-        cat > /etc/init.d/docker-daemon <<UNIT || die "Could not write the docker-daemon OpenRC service."
+        local openrc_instance=""
+        [[ -z "$DAEMON_INSTANCE" ]] || openrc_instance="supervise_daemon_args=\"--env DOCKER_DAEMON_INSTANCE=${DAEMON_INSTANCE}\""
+        cat > /etc/init.d/${DAEMON_NAME} <<UNIT || die "Could not write the docker-daemon OpenRC service."
 #!/sbin/openrc-run
 name="Opfield Docker Daemon"
 description="Opfield Docker Daemon"
-command="/usr/local/bin/docker-daemon"
+command="${DOCKER_DAEMON_BIN_LINK}"
 command_args="run"
 command_user="${RUN_USER}:${RUN_GROUP}"
 pidfile="/run/\${RC_SVCNAME}.pid"
 supervisor="supervise-daemon"
 respawn_delay=5
-output_log="/var/log/docker-daemon.log"
-error_log="/var/log/docker-daemon.err"
+${openrc_instance}
+output_log="/var/log/${DAEMON_NAME}.log"
+error_log="/var/log/${DAEMON_NAME}.err"
 
 depend() {
     need ${openrc_need}
@@ -3471,20 +3612,20 @@ depend() {
 # supervise-daemon opens the log files after it drops to the service user; a file left by another user (or by root
 # before the daemon switched users) would fail it with EACCES, so root hands them over first.
 start_pre() {
-    checkpath --file --owner ${RUN_USER}:${RUN_GROUP} --mode 0640 /var/log/docker-daemon.log
-    checkpath --file --owner ${RUN_USER}:${RUN_GROUP} --mode 0640 /var/log/docker-daemon.err
+    checkpath --file --owner ${RUN_USER}:${RUN_GROUP} --mode 0640 /var/log/${DAEMON_NAME}.log
+    checkpath --file --owner ${RUN_USER}:${RUN_GROUP} --mode 0640 /var/log/${DAEMON_NAME}.err
 }
 UNIT
-        chmod +x /etc/init.d/docker-daemon || die "Could not make the docker-daemon OpenRC service executable."
-        rc-update add docker-daemon default >> "$LOG_FILE" 2>&1 || die "Could not enable docker-daemon in OpenRC."
+        chmod +x /etc/init.d/${DAEMON_NAME} || die "Could not make the docker-daemon OpenRC service executable."
+        rc-update add ${DAEMON_NAME} default >> "$LOG_FILE" 2>&1 || die "Could not enable docker-daemon in OpenRC."
         openrc_refresh_deptree
         forget_control_session
-        if ! rc-service docker-daemon restart >> "$LOG_FILE" 2>&1 && ! rc-service docker-daemon start >> "$LOG_FILE" 2>&1; then
+        if ! rc-service ${DAEMON_NAME} restart >> "$LOG_FILE" 2>&1 && ! rc-service ${DAEMON_NAME} start >> "$LOG_FILE" 2>&1; then
             fail_daemon_start "Could not start docker-daemon in OpenRC."
         fi
     else
         warn "No supported service manager found; using manual mode."
-        manual_launcher_fallback "docker-daemon" "/usr/local/bin/docker-daemon" "/var/lib/docker-daemon" \
+        manual_launcher_fallback "docker-daemon" "${DOCKER_DAEMON_BIN_LINK}" "${DAEMON_STATE_DIR}" \
             || fail_daemon_start "Could not start docker-daemon in manual mode."
     fi
     ok "docker-daemon started"
@@ -3494,21 +3635,23 @@ UNIT
 prepare_run_user_switch
 create_directories
 install_daemon
+require_instance_support
 install_lease_watchdog
 install_builder_runtime
 preflight_builder_runtime
 setup_secure_runtime
-remember_host_access_config /etc/docker-daemon/config.yaml
+remember_host_access_config ${DAEMON_CONFIG_DIR}/config.yaml
 [[ -z "$ROOT_DAEMON_COPY" ]] || rm -rf "$ROOT_DAEMON_COPY"
 enroll_daemon
 write_database_profile_config
 write_builder_profile_config
-apply_host_access_config /etc/docker-daemon/config.yaml
+apply_host_access_config ${DAEMON_CONFIG_DIR}/config.yaml
 finish_run_user_switch
 # After the switch: the watchdog starts with --records-owner of the new user and hands its records over at once, before
 # the daemon starts (a non-root daemon cannot read records left to the previous user).
 start_lease_watchdog
 start_daemon
+move_builder_off_docker_registry_port
 # An install whose daemon does not run or did not connect to Opfield is not done.
 if ! await_opfield_connection; then
     die "docker-daemon is installed, but it did not connect to Opfield."
@@ -3522,11 +3665,11 @@ echo -e "  The node should appear as ${GREEN}online${NC} in Opfield within a few
 if [[ "$MANUAL_FALLBACK_USED" -eq 1 ]]; then
     echo -e "  Manual mode is not persistent across reboot."
 elif has_systemd; then
-    echo -e "  Check status:  ${BRAND_MINT}systemctl status docker-daemon${NC}"
-    echo -e "  View logs:     ${BRAND_MINT}journalctl -u docker-daemon -f${NC}"
+    echo -e "  Check status:  ${BRAND_MINT}systemctl status ${DAEMON_NAME}${NC}"
+    echo -e "  View logs:     ${BRAND_MINT}journalctl -u ${DAEMON_NAME} -f${NC}"
 elif has_openrc; then
-    echo -e "  Check status:  ${BRAND_MINT}rc-service docker-daemon status${NC}"
-    echo -e "  View logs:     ${BRAND_MINT}tail -f /var/log/docker-daemon.log${NC}"
+    echo -e "  Check status:  ${BRAND_MINT}rc-service ${DAEMON_NAME} status${NC}"
+    echo -e "  View logs:     ${BRAND_MINT}tail -f /var/log/${DAEMON_NAME}.log${NC}"
 else
     echo -e "  Start daemon:  ${BRAND_MINT}docker-daemon run${NC}"
 fi

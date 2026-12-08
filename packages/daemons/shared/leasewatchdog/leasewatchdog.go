@@ -58,8 +58,18 @@ const (
 // RunArgs is the watchdog command line of the service (installer "args"), with the release channel it updates on: the
 // docker daemon's.
 func RunArgs(recordsOwner, releasesURL, artifactBaseURL, channel string) string {
+	return RunArgsForConfigDir(recordsOwner, "", releasesURL, artifactBaseURL, channel)
+}
+
+// RunArgsForConfigDir is RunArgs for a docker-daemon whose configuration directory is not /etc/docker-daemon (a
+// docker-daemon instance added to a host that already ran another role); "" is the default directory.
+func RunArgsForConfigDir(recordsOwner, daemonConfigDir, releasesURL, artifactBaseURL, channel string) string {
+	owner := recordsOwner
+	if daemonConfigDir != "" {
+		owner += " --daemon-config-dir " + daemonConfigDir
+	}
 	return fmt.Sprintf("run --records-owner %s --auto-update --releases-url %s --artifact-base-url %s --channel %s",
-		recordsOwner, CurrentFeedURL(releasesURL), CurrentFeedURL(artifactBaseURL), channel)
+		owner, CurrentFeedURL(releasesURL), CurrentFeedURL(artifactBaseURL), channel)
 }
 
 // SystemdUnit is the installer's systemd unit for binary and args.

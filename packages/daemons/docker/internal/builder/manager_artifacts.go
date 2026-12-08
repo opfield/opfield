@@ -60,7 +60,7 @@ func (m *Manager) measureImage(ctx context.Context, repository, digest string) (
 		if depth > 3 {
 			return 0, errors.New("registry manifest nesting exceeds limit")
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://127.0.0.1:5443/v2/"+repository+"/manifests/"+reference, nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+RegistryProxyHost+"/v2/"+repository+"/manifests/"+reference, nil)
 		if err != nil {
 			return 0, err
 		}

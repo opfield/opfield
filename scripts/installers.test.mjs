@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -439,6 +439,8 @@ function renderOpenrcService(source, user, group) {
   const prefix = prefixStart > 0 ? lines.slice(prefixStart, prefixEnd) : [];
   const script = [
     `RUN_USER=${user}; RUN_GROUP=${group}; openrc_need="net docker"; NGINX_DAEMON_RUNTIME_DIRS=(nginx-daemon opfield-secure-links)`,
+    // The Docker installer names its service after the docker-daemon instance of the run: the host's first one here.
+    'DAEMON_NAME=docker-daemon; DOCKER_DAEMON_BIN_LINK=/usr/local/bin/docker-daemon; openrc_instance=""',
     'render() {',
     ...prefix,
     'cat <<UNIT',
@@ -873,6 +875,7 @@ test('every installer announces the switch of the run user from root and to root
             'stop_daemon_service() { echo STOPPED; }',
             'stop_relay_supervisor() { echo STOPPED; }',
             `RELAY_STATE_DIR='${path.join(dir, 'lib', 'opfield-relay')}'`,
+            `DAEMON_CONFIG_DIR='${path.join(dir, 'conf')}'; DAEMON_STATE_DIR='${path.join(dir, 'lib', 'docker-daemon')}'`,
             `PREVIOUS_RUN_UID=${previousUid}`,
             `RUN_USER=${runUser}`,
             `EXISTING_ENROLLED=${enrolled}`,
@@ -1433,7 +1436,7 @@ test('a switch away from a non-root user stops the daemon last and keeps its lin
       for (const before of ['enroll_daemon', 'apply_host_access_config', 'install_daemon']) assert.ok(firstRun(before) < finish, `${script}: ${before} before the stop`);
       assert.ok(finish < firstRun('start_daemon'), `${script}: the stop is right before the start`);
       assert.ok(!functions.get('install_daemon').calls.has('stop_daemon_service'));
-      assert.match(source, /systemctl restart [a-z-]+ >> "\$LOG_FILE" 2>&1 \|\| \{ release_fd_store_hold; fail_daemon_start[^\n]*\n\s+release_fd_store_hold\n/);
+      assert.match(source, /systemctl restart (?:[a-z-]+|\$\{DAEMON_NAME\}) >> "\$LOG_FILE" 2>&1 \|\| \{ release_fd_store_hold; fail_daemon_start[^\n]*\n\s+release_fd_store_hold\n/);
 
       const launcher = path.join(dir, `${unit}-launcher`);
       const holdFile = path.join(dir, `${unit}-hold.conf`);
@@ -1449,6 +1452,8 @@ test('a switch away from a non-root user stops the daemon last and keeps its lin
           shellFunction(source, name)
             .replaceAll(`/var/lib/${unit}/launcher`, launcher)
             .replaceAll(`/etc/systemd/system/${unit}.service`, unitFile)
+            .replaceAll('${DAEMON_STATE_DIR}/launcher', launcher)
+            .replaceAll('/etc/systemd/system/${DAEMON_NAME}.service', unitFile)
         )
         .join('\n');
       const fdHold = `FD_STORE_HOLD='${holdFile}'; LEASE_RECORDS_DIR='${path.join(dir, `${unit}-records`)}'`;
@@ -1461,6 +1466,8 @@ test('a switch away from a non-root user stops the daemon last and keeps its lin
             `RUN_USER=root; PREVIOUS_RUN_UID=1000; EXISTING_ENROLLED=${enrolled}; ENROLL_TOKEN='${token}'; LOG_FILE=/dev/null; RUN_GROUP=root; RUN_USER_SWITCH_PENDING=0`,
             own,
             fdHold,
+            `DAEMON_NAME=${unit}; DAEMON_CONFIG_DIR='${path.join(dir, `${unit}-conf`)}'; DAEMON_STATE_DIR='${path.join(dir, `${unit}-state`)}'`,
+            'instance_name_of_role() { :; }',
             'log() { echo "LOG $*"; }',
             'err() { echo "ERR $*" >&2; }',
             'die() { err "$@"; exit 1; }',
@@ -1645,7 +1652,8 @@ test('a run-user switch hands the lease watchdog records to the new daemon user'
         [
           /^hand_lease_records_to_run_user\(\) \{\n[\s\S]*?^\}$/m.exec(source)[0],
           'warn() { echo "WARN $*"; }',
-          `LOG_FILE=/dev/null LEASE_RECORDS_DIR='${records}' RUN_USER=${user} RUN_GROUP=${group}`,
+          'instance_name_of_role() { :; }',
+          `LOG_FILE=/dev/null LEASE_RECORDS_DIR='${records}' RUN_USER=${user} RUN_GROUP=${group} DAEMON_NAME=docker-daemon`,
           `mkdir -p '${records}' && touch '${record}' '${outside}' && ln -f '${outside}' '${records}/linked.json'`,
           `hand_lease_records_to_run_user && stat -c '%u' '${records}' '${record}' '${outside}'`,
         ].join('\n')
@@ -1663,7 +1671,9 @@ test('a run-user switch hands the lease watchdog records to the new daemon user'
   assert.equal(channel('v2.11.1-rc.22'), 'preview');
   assert.equal(channel('v2.11.1'), 'stable');
   assert.match(source, /component=lease-watchdog&channel=\$\(lease_watchdog_channel\)/);
-  assert.match(source, /--records-owner \$\{RUN_USER\}.*--channel \$\(lease_watchdog_channel\)/);
+  // The records owner is the run user, or the user of the host's docker-profile daemon when this run installs another role.
+  assert.match(source, /local records_owner="\$RUN_USER"/);
+  assert.match(source, /--records-owner \$\{records_owner\}.*--channel \$\(lease_watchdog_channel\)/);
 });
 
 // F-C5: re-running the generated nginx command with its used token moved the working enrollment aside, Opfield refused
@@ -2109,7 +2119,7 @@ test('the storage profile is written once to the keys the docker-daemon reads', 
         shellFunction(source, 'restricted_node_kind'),
         shellFunction(source, 'repair_duplicated_database_profile'),
         shellFunction(source, 'set_database_profile_keys'),
-        shellFunction(source, 'write_database_profile_config').replaceAll('/etc/docker-daemon/config.yaml', config),
+        shellFunction(source, 'write_database_profile_config').replaceAll('${DAEMON_CONFIG_DIR}/config.yaml', config),
         'write_database_profile_config',
         `for key in docker.mode docker.database.storage_root docker.socket; do printf '%s=%s\\n' "$key" "$(docker_config_value '${config}' "$key" || echo MISSING)"; done`,
       ].join('\n')
@@ -2495,3 +2505,92 @@ test('install.sh --domain and --acme-email: help, validation before any host cha
   }
 });
 
+
+// A host runs one docker-daemon per role. The first keeps the names docker-daemon always had; a further role gets an
+// instance named after it, and a re-run for a role finds the instance that role already has.
+test('the Docker installer gives every role of a host its own docker-daemon instance', { skip: !linux }, async () => {
+  const source = readFileSync(path.join(scriptsDir, 'setup-docker-node.sh'), 'utf8');
+  const dir = await mkdtemp(path.join(tmpdir(), 'opfield-instances-'));
+  const etc = path.join(dir, 'etc');
+  const functions = ['docker_config_value', 'profile_role', 'installed_instance_role', 'other_instance_roles', 'instance_name_of_role', 'select_daemon_instance']
+    .map((name) => shellFunction(source, name).replaceAll('/etc/', `${etc}/`))
+    .join('\n');
+  const install = async (name, mode) => {
+    await mkdir(path.join(etc, name), { recursive: true });
+    await writeFile(path.join(etc, name, 'config.yaml'), `opfield:\n  address: gw.example.com:9443\ndocker:\n${mode ? `  mode: "${mode}"\n` : '  socket: "unix:///var/run/docker.sock"\n'}`);
+  };
+  const select = (args, env = '') => {
+    const result = runShell(
+      [
+        'set -euo pipefail',
+        `DOCKER_MODE='${env}'`,
+        functions,
+        `select_daemon_instance ${args}`,
+        'echo "$DAEMON_NAME|$DAEMON_INSTANCE|$DAEMON_CONFIG_DIR|$DAEMON_STATE_DIR|$(other_instance_roles | sort | tr "\\n" ",")"',
+      ].join('\n')
+    );
+    assert.equal(result.status, 0, result.output);
+    return result.output.trim();
+  };
+  try {
+    // A host without a docker-daemon: whatever the role, it is the first instance.
+    for (const args of ['', '--mode storage', '--mode=builder']) {
+      assert.equal(select(args), `docker-daemon||${etc}/docker-daemon|/var/lib/docker-daemon|`, args);
+    }
+    // A Docker node: its own re-run keeps it, another role is installed next to it.
+    await install('docker-daemon', '');
+    assert.equal(select('--mode docker'), `docker-daemon||${etc}/docker-daemon|/var/lib/docker-daemon|`);
+    assert.equal(select('-y --token x'), `docker-daemon||${etc}/docker-daemon|/var/lib/docker-daemon|`);
+    assert.equal(select('--mode storage'), `docker-daemon-storage|storage|${etc}/docker-daemon-storage|/var/lib/docker-daemon-storage|docker,`);
+    assert.equal(select('', 'databases'), `docker-daemon-storage|storage|${etc}/docker-daemon-storage|/var/lib/docker-daemon-storage|docker,`);
+    assert.equal(select('--mode=builder'), `docker-daemon-builder|builder|${etc}/docker-daemon-builder|/var/lib/docker-daemon-builder|docker,`);
+    // Once the roles are installed, each run finds its own instance.
+    await install('docker-daemon-storage', 'storage');
+    await install('docker-daemon-builder', 'builder');
+    assert.equal(select('--mode storage'), `docker-daemon-storage|storage|${etc}/docker-daemon-storage|/var/lib/docker-daemon-storage|builder,docker,`);
+    assert.equal(select('--mode builder'), `docker-daemon-builder|builder|${etc}/docker-daemon-builder|/var/lib/docker-daemon-builder|docker,storage,`);
+    assert.equal(select(''), `docker-daemon||${etc}/docker-daemon|/var/lib/docker-daemon|builder,storage,`);
+    // A legacy database node is the host's Storage node; a Docker node next to it is the named instance.
+    await rm(etc, { recursive: true, force: true });
+    await install('docker-daemon', 'databases');
+    assert.equal(select('--mode storage'), `docker-daemon||${etc}/docker-daemon|/var/lib/docker-daemon|`);
+    assert.equal(select(''), `docker-daemon-docker|docker|${etc}/docker-daemon-docker|/var/lib/docker-daemon-docker|storage,`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// The registry proxy of a Docker node owns 127.0.0.1:5443 (the image names of the internal registry carry it), so a
+// Build Worker on the same host gets another port, whichever of the two is installed first.
+test('a Build Worker next to a Docker node keeps its registry proxy off port 5443', { skip: !linux }, async () => {
+  const source = readFileSync(path.join(scriptsDir, 'setup-docker-node.sh'), 'utf8');
+  const dir = await mkdtemp(path.join(tmpdir(), 'opfield-builder-port-'));
+  const config = path.join(dir, 'config.yaml');
+  const enrolled = 'opfield:\n  address: gw.example.com:9443\ndocker:\n  mode: "builder"\nstate_dir: /var/lib/docker-daemon\n';
+  const write = async (content, others) => {
+    await writeFile(config, content);
+    const result = runShell(
+      [
+        'set -euo pipefail',
+        'ok() { :; }; die() { echo "DIE $*"; exit 1; }',
+        `DOCKER_MODE=builder; RUN_USER=root; BUILDER_EGRESS_PROFILE=internet; BUILDER_SHARED_HOST_REGISTRY_PORT=5444; DAEMON_CONFIG_DIR='${dir}'`,
+        `other_instance_roles() { printf '%s\\n' ${others}; }`,
+        shellFunction(source, 'docker_config_value'),
+        shellFunction(source, 'write_builder_profile_config'),
+        'write_builder_profile_config',
+      ].join('\n')
+    );
+    assert.equal(result.status, 0, result.output);
+    return readFile(config, 'utf8');
+  };
+  try {
+    assert.doesNotMatch(await write(enrolled, 'storage'), /registry_proxy_port/);
+    const shared = await write(enrolled, 'storage docker');
+    assert.match(shared, /^docker:\n  mode: "builder"\n  builder:\n    egress_profile: "internet"\n    registry_proxy_port: 5444\nstate_dir:/m);
+    // A re-run keeps the port the worker has, also after the Docker node is gone.
+    assert.match(await write(shared, 'storage'), /^    registry_proxy_port: 5444$/m);
+    assert.equal((await write(shared, 'docker')).match(/registry_proxy_port/g).length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -19,6 +19,7 @@ import (
 	"github.com/opfield/opfield/daemon-shared/leasewatchdog"
 	"github.com/opfield/opfield/daemon-shared/lifecycle"
 	"github.com/opfield/opfield/daemon-shared/updateauth"
+	"github.com/opfield/opfield/docker-daemon/internal/config"
 )
 
 // watchdogMissingCapability tells Opfield this node has no lease watchdog
@@ -270,7 +271,7 @@ func (b *watchdogBootstrap) installService(ctx context.Context) error {
 	if b.release {
 		channel = b.channel
 	}
-	args := leasewatchdog.RunArgs(b.recordsOwner(), orDefaultURL(b.releasesURL, leasewatchdog.DefaultReleasesURL), orDefaultURL(b.artifactBaseURL, leasewatchdog.DefaultArtifactBaseURL), channel)
+	args := leasewatchdog.RunArgsForConfigDir(b.recordsOwner(), instanceConfigDir(), orDefaultURL(b.releasesURL, leasewatchdog.DefaultReleasesURL), orDefaultURL(b.artifactBaseURL, leasewatchdog.DefaultArtifactBaseURL), channel)
 	switch b.serviceManager() {
 	case "systemd":
 		if err := b.writeFile(leasewatchdog.SystemdUnitPath, []byte(leasewatchdog.SystemdUnit(leasewatchdog.BinaryPath, args)), 0o644); err != nil {
@@ -455,4 +456,14 @@ func argsWithChannel(args, channel string) (string, bool) {
 		kept = append(kept, "--channel", channel)
 	}
 	return strings.Join(kept, " "), true
+}
+
+// instanceConfigDir is the configuration directory the watchdog must be told about: "" for /etc/docker-daemon, which
+// it knows, else the directory of this docker-daemon instance.
+func instanceConfigDir() string {
+	instance, err := config.CurrentInstance()
+	if err != nil || instance == "" {
+		return ""
+	}
+	return instance.ConfigDir()
 }

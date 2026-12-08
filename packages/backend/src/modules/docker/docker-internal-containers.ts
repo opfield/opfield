@@ -13,7 +13,13 @@ function nonEmpty(value: unknown): boolean {
 }
 const SANDBOX_LABEL = 'net.opfield.sandbox';
 // legacy-name: the legacy sandbox marker of sandbox containers created before 2.12.1 — remove once no installation runs one
-const INTERNAL_MARKERS = new Set(['secure-link-connector', 'backup-runner', 'backup-redis-stage', 'connector-cleanup']);
+const INTERNAL_MARKERS = new Set([
+  'secure-link-connector',
+  'backup-runner',
+  'backup-redis-stage',
+  'connector-cleanup',
+  'storage-copy-runner',
+]);
 
 function containerLabels(container: Record<string, any>): Record<string, unknown> {
   return container?.Config?.Labels ?? container?.Labels ?? container?.labels ?? {};
@@ -29,6 +35,11 @@ export function isOpfieldInternalContainer(container: Record<string, any>): bool
     INTERNAL_MARKERS.has(labelString(labels, 'managed')) ||
     // Backup runners carry storage credentials in their config while a run is active.
     labelString(labels, 'backup-run-id') !== '' ||
+    // A Storage node installed on the same host as this Docker node shares its Docker Engine: its database and
+    // storage engines, and their helpers belong to that node and are reached only through it.
+    labelString(labels, 'managed-database.id') !== '' ||
+    labelString(labels, 'managed-storage.id') !== '' ||
+    labelString(labels, 'availability.helper') !== '' ||
     labelString(labels, 'managed-database.connector') === 'true' ||
     labelString(labels, 'managed-storage.connector') === 'true' ||
     labelString(labels, 'internal-workload') === 'managed-storage-connector' ||

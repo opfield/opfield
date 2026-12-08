@@ -8,18 +8,38 @@ import (
 	"strings"
 )
 
-const (
+// The runtime's state lives in the daemon's state directory: /var/lib/docker-daemon unless UseStateDir named another
+// one (a Build Worker installed next to another docker-daemon of the host).
+var (
 	DefaultBuildkitStateDir  = "/var/lib/docker-daemon/builder/buildkit"
 	DefaultContainerdRootDir = "/var/lib/docker-daemon/builder/containerd"
 	DefaultCNIStateDir       = "/var/lib/docker-daemon/builder/cni"
 	DefaultRegistryCAPath    = "/var/lib/docker-daemon/registry-proxy/ca.pem"
-	DefaultBuildParallelism  = 16
-	DefaultCPULimitMillis    = int64(2000)
-	DefaultMemoryLimitBytes  = int64(4 * 1024 * 1024 * 1024)
-	DefaultDiskLimitBytes    = int64(20 * 1024 * 1024 * 1024)
-	DefaultTasksLimit        = int64(2048)
-	DefaultEgressProfile     = "internet"
-	BuilderNetworkSubnet     = "10.203.0.0/24"
+	// RegistryProxyHost is the daemon's registry proxy as the runtime names it (UseRegistryProxyPort).
+	RegistryProxyHost = "127.0.0.1:5443"
+)
+
+// UseStateDir places the runtime's state in stateDir. Call it before the first runtime configuration is built.
+func UseStateDir(stateDir string) {
+	DefaultBuildkitStateDir = filepath.Join(stateDir, "builder", "buildkit")
+	DefaultContainerdRootDir = filepath.Join(stateDir, "builder", "containerd")
+	DefaultCNIStateDir = filepath.Join(stateDir, "builder", "cni")
+	DefaultRegistryCAPath = filepath.Join(stateDir, "registry-proxy", "ca.pem")
+}
+
+// UseRegistryProxyPort names the loopback port the daemon's registry proxy listens on.
+func UseRegistryProxyPort(port int) {
+	RegistryProxyHost = "127.0.0.1:" + strconv.Itoa(port)
+}
+
+const (
+	DefaultBuildParallelism = 16
+	DefaultCPULimitMillis   = int64(2000)
+	DefaultMemoryLimitBytes = int64(4 * 1024 * 1024 * 1024)
+	DefaultDiskLimitBytes   = int64(20 * 1024 * 1024 * 1024)
+	DefaultTasksLimit       = int64(2048)
+	DefaultEgressProfile    = "internet"
+	BuilderNetworkSubnet    = "10.203.0.0/24"
 )
 
 type RuntimeConfig struct {
@@ -184,7 +204,7 @@ func (c RuntimeConfig) RenderBuildkitConfig() (string, error) {
 		"  minFreeSpace = \"10GB\"",
 		"  defaultCgroupParent = " + quote(c.Naming.CgroupParent),
 		"",
-		"[registry.\"127.0.0.1:5443\"]",
+		"[registry." + quote(RegistryProxyHost) + "]",
 		"  http = false",
 		"  ca = [" + quote(c.RegistryCAPath) + "]",
 		"",

@@ -40,6 +40,9 @@ func (c DockerConfig) IsStorageProfile() bool {
 
 type BuilderConfig struct {
 	EgressProfile string `yaml:"egress_profile"`
+	// RegistryProxyPort is the loopback port of the Build Worker's registry proxy (default 5443). The installer sets
+	// another one on a host that also runs a docker-profile daemon, whose proxy owns 127.0.0.1:5443.
+	RegistryProxyPort int `yaml:"registry_proxy_port"`
 }
 
 // SecureLinksConfig: SubnetPool is the IPv4 network the /26 subnets of new link networks are taken from (default
@@ -55,6 +58,9 @@ type ComposeConfig struct {
 	SidecarImage          string `yaml:"sidecar_image"`
 	CommandTimeoutSeconds int    `yaml:"command_timeout_seconds"`
 }
+
+// DefaultRegistryProxyPort is the loopback port of the registry proxy.
+const DefaultRegistryProxyPort = 5443
 
 const DefaultComposeSidecarImage = "docker.io/docker/compose-bin@sha256:962d5ea7017e5ef425bfa47e492efa2c27d0492e8af58c497011e73b2ce98ee0"
 
@@ -81,15 +87,20 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
 
+	instance, err := CurrentInstance()
+	if err != nil {
+		return nil, err
+	}
 	cfg := &Config{}
-	cfg.StateDir = "/var/lib/docker-daemon"
+	cfg.StateDir = instance.StateDir()
 	cfg.LogLevel = "info"
 	cfg.LogFormat = "json"
-	cfg.Docker.Database.StorageRoot = "/var/lib/docker-daemon/databases"
+	cfg.Docker.Database.StorageRoot = instance.StateDir() + "/databases"
 	cfg.Docker.Database.ReserveBytes = 2 * 1024 * 1024 * 1024
 	cfg.Docker.Compose.SidecarImage = DefaultComposeSidecarImage
 	cfg.Docker.Compose.CommandTimeoutSeconds = 15 * 60
 	cfg.Docker.Builder.EgressProfile = "internet"
+	cfg.Docker.Builder.RegistryProxyPort = DefaultRegistryProxyPort
 
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
@@ -127,6 +138,9 @@ func Load(path string) (*Config, error) {
 		if cfg.Docker.Builder.EgressProfile != "internet" && cfg.Docker.Builder.EgressProfile != "offline" {
 			return nil, fmt.Errorf("docker.builder.egress_profile must be internet or offline")
 		}
+		if cfg.Docker.Builder.RegistryProxyPort < 1024 || cfg.Docker.Builder.RegistryProxyPort > 65535 {
+			return nil, fmt.Errorf("docker.builder.registry_proxy_port must be between 1024 and 65535")
+		}
 	} else {
 		if cfg.Docker.Socket == "" {
 			cfg.Docker.Socket = "unix:///var/run/docker.sock"
@@ -134,6 +148,8 @@ func Load(path string) (*Config, error) {
 		if len(cfg.Docker.Allowlist) == 0 {
 			cfg.Docker.Allowlist = []string{"*"}
 		}
+		// Images of the internal registry are named 127.0.0.1:5443/<repository> on every node that runs them.
+		cfg.Docker.Builder.RegistryProxyPort = DefaultRegistryProxyPort
 	}
 
 	return cfg, nil

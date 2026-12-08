@@ -208,6 +208,17 @@ func dockerTimeoutProvided(configJSON string) bool {
 func NewDockerPlugin(cfg *config.Config) *DockerPlugin {
 	// Agents' console commands must not reach the Docker socket this daemon is configured with either.
 	sharedexec.AddAgentSandboxMasks(cfg.Docker.Socket)
+	if cfg.Docker.Mode == "builder" {
+		// A Build Worker installed next to another docker-daemon of the host keeps its runtime state in its own state
+		// directory and its registry proxy on its own port (config.Instance).
+		if instance, err := config.CurrentInstance(); err == nil && instance != "" {
+			builderruntime.UseStateDir(cfg.StateDir)
+		}
+		if port := cfg.Docker.Builder.RegistryProxyPort; port != 0 {
+			registryProxyPort = port
+			builderruntime.UseRegistryProxyPort(port)
+		}
+	}
 	return &DockerPlugin{
 		cfg:                 cfg,
 		registrationChanged: make(chan struct{}, 1),
@@ -406,8 +417,11 @@ func (p *DockerPlugin) Init(cfg *lifecycle.BaseConfig, logger *slog.Logger) erro
 	}
 	// ClickHouse Keeper witness containers run on any docker node a set picks.
 	p.startNodeKeeperWitnesses()
-	// Storage connectors created while the daemon ran as another user (root or not) cannot reach this socket.
-	go p.reconcileStorageConnectorGroups(context.Background())
+	// Storage connectors created while the daemon ran as another user (root or not) cannot reach this socket. The
+	// storage profile runs none, and on a host shared with a docker-profile daemon those of that daemon are not its.
+	if !p.cfg.Docker.IsStorageProfile() {
+		go p.reconcileStorageConnectorGroups(context.Background())
+	}
 	if p.cfg.Docker.IsStorageProfile() {
 		p.databaseManager, err = newManagedDatabaseManager(p.cfg, p.client, p.logger)
 		if err != nil {
