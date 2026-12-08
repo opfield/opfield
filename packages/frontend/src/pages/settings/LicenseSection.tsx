@@ -31,13 +31,17 @@ interface LicenseSectionProps {
 
 function planLabel(plan: LicensePlan): string {
   if (plan === "community") return "Community";
+  if (plan === "starter") return "Starter";
   if (plan === "personal") return "Personal";
+  if (plan === "team") return "Team";
   if (plan === "business") return "Business";
   return "Enterprise";
 }
 
 function planIconSrc(plan: LicensePlan): string {
-  return `/license/opfield-${plan}.png`;
+  // Starter and Team have no artwork of their own yet: they show the Personal and Business ones.
+  const art = plan === "starter" ? "personal" : plan === "team" ? "business" : plan;
+  return `/license/opfield-${art}.png`;
 }
 
 function statusLabel(status: LicenseStatus): string {

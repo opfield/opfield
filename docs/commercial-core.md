@@ -9,7 +9,7 @@ license server still issues the v3/v4 entitlement contracts to older Opfield ins
 current installations request v5 and apply only license states signed for their own
 installation and request (see [Signed license states](licensing.md#signed-license-states)).
 Storage connections, external database connections/explorers, and GitLab
-integration require Personal or higher under the current entitlement contract. SMB
+integration require Starter or higher under the current entitlement contract. SMB
 is not a supported storage connector.
 
 The backend owns permission and license enforcement. UI checks explain a denied

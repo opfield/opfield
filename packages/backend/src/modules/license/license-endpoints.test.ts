@@ -256,7 +256,7 @@ describe('LicenseService over several addresses', () => {
     effectivePlan: 'community',
     paidLicenseStatus: 'none',
     graceUntil: null,
-    entitlementsVersion: 5,
+    entitlementsVersion: 6,
     entitlements: LICENSE_PLAN_ENTITLEMENTS.community,
     serverTime: new Date().toISOString(),
   });

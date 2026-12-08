@@ -329,7 +329,7 @@ export function InternalRegistrySection({ nodesList }: InternalRegistrySectionPr
                 label="External access"
                 help="Publishes the internal registry through an Nginx ingress so Docker clients outside Opfield's private transport can pull images over HTTPS."
               />
-              <LicensePlanBadge feature="git-push-to-deploy" label="Business+" />
+              <LicensePlanBadge feature="git-push-to-deploy" label="Starter+" />
             </span>
           }
           description="Internal builds and pulls keep working when this is disabled."

@@ -1,12 +1,16 @@
 import { LEGACY_INFERENCE_FEATURE } from '@/lib/legacy-compat.js';
 export const LICENSE_LEGACY_ENTITLEMENTS_VERSION = 3;
 export const LICENSE_PREVIOUS_ENTITLEMENTS_VERSION = 4;
-export const LICENSE_ENTITLEMENTS_VERSION = 5;
-export const LICENSE_SUPPORTED_ENTITLEMENTS_VERSIONS: readonly number[] = [3, 4, 5];
+export const LICENSE_CLOUD_FIRST_ENTITLEMENTS_VERSION = 5;
+/** Adds the Starter and Team plans; every paid plan deploys on git push. */
+export const LICENSE_ENTITLEMENTS_VERSION = 6;
+export const LICENSE_SUPPORTED_ENTITLEMENTS_VERSIONS: readonly number[] = [3, 4, 5, 6];
 export const LICENSE_OFFLINE_GRACE_DAYS = 100;
 /** Plan-specific grace after expiration or a plan downgrade, before paid entitlements drop. */
-export const LICENSE_PLAN_GRACE_HOURS: Record<'personal' | 'business' | 'enterprise', number> = {
+export const LICENSE_PLAN_GRACE_HOURS: Record<Exclude<LicensePlan, 'community'>, number> = {
+  starter: 24,
   personal: 24,
+  team: 72,
   business: 72,
   enterprise: 168,
 };
@@ -14,7 +18,36 @@ export const LICENSE_PAID_HEARTBEAT_INTERVAL_MS = 15 * 60 * 1000;
 export const LICENSE_COMMUNITY_HEARTBEAT_INTERVAL_MS = 30 * 60 * 1000;
 export const LICENSE_SCHEDULER_INTERVAL_MS = LICENSE_PAID_HEARTBEAT_INTERVAL_MS;
 
-export type LicensePlan = 'community' | 'personal' | 'business' | 'enterprise';
+/**
+ * `personal` is no longer sold: keys bought as Personal keep it, with Starter's features and no user limit. `starter`
+ * and `team` exist from entitlements version 6; before it every plan table lists only the plans of its time.
+ */
+export type LicensePlan = 'community' | 'starter' | 'personal' | 'team' | 'business' | 'enterprise';
+export const LICENSE_PLANS: readonly LicensePlan[] = [
+  'community',
+  'starter',
+  'personal',
+  'team',
+  'business',
+  'enterprise',
+];
+export const LICENSE_PAID_PLANS: readonly Exclude<LicensePlan, 'community'>[] = [
+  'starter',
+  'personal',
+  'team',
+  'business',
+  'enterprise',
+];
+/** Order of the plans, the smallest first. Personal sits above Starter: the same features without the user limit. */
+export const LICENSE_PLAN_RANK: Record<LicensePlan, number> = {
+  community: 0,
+  starter: 1,
+  personal: 2,
+  team: 3,
+  business: 4,
+  enterprise: 5,
+};
+type LicensePlanTable = Partial<Record<LicensePlan, LicenseEntitlements>>;
 export type LicenseRegistrationStatus = 'registered' | 'pending';
 
 export type LicenseStatus =
@@ -218,7 +251,7 @@ export const COMMUNITY_ENTITLEMENTS_V4: LicenseEntitlements = {
   features: [...SHARED_FEATURES],
 };
 
-export const LICENSE_PLAN_ENTITLEMENTS_V4: Record<LicensePlan, LicenseEntitlements> = {
+export const LICENSE_PLAN_ENTITLEMENTS_V4 = {
   community: COMMUNITY_ENTITLEMENTS_V4,
   personal: {
     managedNodes: null,
@@ -249,9 +282,9 @@ export const LICENSE_PLAN_ENTITLEMENTS_V4: Record<LicensePlan, LicenseEntitlemen
       'assisted-migration',
     ],
   },
-};
+} satisfies LicensePlanTable;
 
-export const LICENSE_PLAN_ENTITLEMENTS_V3: Record<LicensePlan, LicenseEntitlements> = {
+export const LICENSE_PLAN_ENTITLEMENTS_V3 = {
   community: COMMUNITY_ENTITLEMENTS_V4,
   personal: {
     managedNodes: null,
@@ -274,7 +307,7 @@ export const LICENSE_PLAN_ENTITLEMENTS_V3: Record<LicensePlan, LicenseEntitlemen
     supportLevel: 'priority-dedicated',
     features: [...ENTERPRISE_FEATURES_V3],
   },
-};
+} satisfies LicensePlanTable;
 
 const PERSONAL_FEATURES_V5 = [
   'storage-connections',
@@ -293,7 +326,7 @@ export const COMMUNITY_ENTITLEMENTS: LicenseEntitlements = {
   features: SHARED_FEATURES.filter((feature) => feature !== 'gitlab'),
 };
 
-export const LICENSE_PLAN_ENTITLEMENTS: Record<LicensePlan, LicenseEntitlements> = {
+export const LICENSE_PLAN_ENTITLEMENTS_V5 = {
   community: COMMUNITY_ENTITLEMENTS,
   personal: {
     ...LICENSE_PLAN_ENTITLEMENTS_V4.personal,
@@ -307,16 +340,32 @@ export const LICENSE_PLAN_ENTITLEMENTS: Record<LicensePlan, LicenseEntitlements>
     ...LICENSE_PLAN_ENTITLEMENTS_V4.enterprise,
     features: [...LICENSE_PLAN_ENTITLEMENTS_V4.enterprise.features, ...PERSONAL_FEATURES_V5],
   },
+} satisfies LicensePlanTable;
+
+const STARTER_FEATURES = [...LICENSE_PLAN_ENTITLEMENTS_V5.personal.features, 'git-push-to-deploy'];
+
+/** Version 6. Business and Enterprise are as in version 5; Community too. */
+export const LICENSE_PLAN_ENTITLEMENTS: Record<LicensePlan, LicenseEntitlements> = {
+  community: COMMUNITY_ENTITLEMENTS,
+  starter: { ...LICENSE_PLAN_ENTITLEMENTS_V5.personal, users: 5, features: [...STARTER_FEATURES] },
+  personal: { ...LICENSE_PLAN_ENTITLEMENTS_V5.personal, features: [...STARTER_FEATURES] },
+  team: {
+    ...LICENSE_PLAN_ENTITLEMENTS_V5.personal,
+    users: 20,
+    features: [...STARTER_FEATURES, 'multi-node-availability', 'structured-logging'],
+  },
+  business: LICENSE_PLAN_ENTITLEMENTS_V5.business,
+  enterprise: LICENSE_PLAN_ENTITLEMENTS_V5.enterprise,
 };
 
-export function licensePlanEntitlementsForVersion(
-  version: number
-): Record<LicensePlan, LicenseEntitlements> | undefined {
+export function licensePlanEntitlementsForVersion(version: number): LicensePlanTable | undefined {
   switch (version) {
     case LICENSE_LEGACY_ENTITLEMENTS_VERSION:
       return LICENSE_PLAN_ENTITLEMENTS_V3;
     case LICENSE_PREVIOUS_ENTITLEMENTS_VERSION:
       return LICENSE_PLAN_ENTITLEMENTS_V4;
+    case LICENSE_CLOUD_FIRST_ENTITLEMENTS_VERSION:
+      return LICENSE_PLAN_ENTITLEMENTS_V5;
     case LICENSE_ENTITLEMENTS_VERSION:
       return LICENSE_PLAN_ENTITLEMENTS;
     default:

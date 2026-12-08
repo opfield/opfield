@@ -10,19 +10,25 @@ import { useUIBootstrapStore } from "@/stores/ui-bootstrap";
 import { entitlementsIncludeFeature } from "@/types/license-features";
 
 const LABELS: Record<PaidLicensePlan, string> = {
+  starter: "Starter",
   personal: "Personal",
+  team: "Team",
   business: "Business",
   enterprise: "Enterprise",
 };
 
 const VARIANTS: Record<PaidLicensePlan, "secondary" | "info" | "default"> = {
+  starter: "default",
   personal: "default",
+  team: "default",
   business: "info",
   enterprise: "default",
 };
 
 const DESCRIPTIONS: Record<PaidLicensePlan, string> = {
-  personal: "This feature requires the Personal plan or higher.",
+  starter: "This feature requires the Starter plan or higher.",
+  personal: "This feature requires the Starter plan or higher.",
+  team: "This feature requires the Team plan or higher.",
   business: "This feature requires the Business plan or higher.",
   enterprise: "This feature requires the Enterprise plan.",
 };

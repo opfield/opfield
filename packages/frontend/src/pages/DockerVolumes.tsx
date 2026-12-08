@@ -303,7 +303,7 @@ export function DockerVolumes({
     selectedNodeCapabilities?.dockerDaemonNonRootV1 === true ||
       advertisedNodeCapabilities.includes("docker_daemon_non_root_v1")
   );
-  // Disk-image volumes follow the plan map (Personal or higher); the option is hidden on lower plans.
+  // Disk-image volumes follow the plan map (Starter or higher); the option is hidden on lower plans.
   const planAllowsDiskImages = usePlanIncludes("disk-image-volumes");
   const parsedCreateCapacityGb = Number(createCapacityGb);
   const createCapacityValid =

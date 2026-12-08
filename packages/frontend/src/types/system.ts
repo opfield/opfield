@@ -64,7 +64,8 @@ export interface OpfieldFeatureConfig {
   inferenceEnabled: boolean;
 }
 
-export type LicensePlan = "community" | "personal" | "business" | "enterprise";
+/** `personal` is the plan of keys sold before Starter: the same features with no user limit. */
+export type LicensePlan = "community" | "starter" | "personal" | "team" | "business" | "enterprise";
 
 export type LicenseRegistrationStatus = "registered" | "pending";
 

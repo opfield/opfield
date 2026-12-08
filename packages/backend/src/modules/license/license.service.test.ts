@@ -102,7 +102,7 @@ const communityState = (): LicenseServerState => ({
   effectivePlan: 'community',
   paidLicenseStatus: 'none',
   graceUntil: null,
-  entitlementsVersion: 5,
+  entitlementsVersion: 6,
   entitlements: LICENSE_PLAN_ENTITLEMENTS.community,
   serverTime: new Date().toISOString(),
 });
@@ -124,7 +124,7 @@ const paidState = (plan: 'personal' | 'business' | 'enterprise' = 'business'): L
       metadata: { order: 'A-1' },
     },
     graceUntil: new Date(expiresAt.getTime() + graceHours * 60 * 60 * 1000).toISOString(),
-    entitlementsVersion: 5,
+    entitlementsVersion: 6,
     entitlements: LICENSE_PLAN_ENTITLEMENTS[plan],
     activation: {
       installationId: '11111111-1111-4111-8111-111111111111',
@@ -268,7 +268,7 @@ describe('LicenseService', () => {
     await service.heartbeat();
     expect(fetcher.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/api/v1/installations/heartbeat']);
     await expect(service.getStatus()).resolves.toMatchObject({ status: 'valid', plan: 'business' });
-    expect(db.rows.get('license:cached_state_v5')).toMatchObject({ entitlementsVersion: 5, status: 'valid' });
+    expect(db.rows.get('license:cached_state_v5')).toMatchObject({ entitlementsVersion: 6, status: 'valid' });
     // An updater rollback to that release finds its cache as it left it.
     expect(db.rows.get('license:cached_state')).toBe(legacy);
 
@@ -457,7 +457,7 @@ describe('LicenseService', () => {
     expect(body).toMatchObject({
       installationName: 'opfield.example.com',
       [LEGACY_LICENSE_VERSION_FIELD]: 'v2.6.12',
-      entitlementsVersion: 5,
+      entitlementsVersion: 6,
     });
     expect(body.installationId).toMatch(/^[0-9a-f-]{36}$/);
     expect(body.registrationNonce.length).toBeGreaterThanOrEqual(32);
@@ -602,7 +602,7 @@ describe('LicenseService', () => {
     expect(JSON.parse(fetcher.mock.calls[1]![1].body)).toEqual({
       installationToken: 'WLT-GWI-INSTALLATION-TOKEN',
       licenseKey: 'WLT-GW-AAAA-BBBB-CCCC-DDDD',
-      entitlementsVersion: 5,
+      entitlementsVersion: 6,
       requestNonce: expect.stringMatching(/^[A-Za-z0-9_-]{32}$/),
       attestationKeyIds: ['gls-test'],
     });
@@ -712,7 +712,7 @@ describe('LicenseService', () => {
     const status = await service.getStatus();
     expect(status).toMatchObject({
       plan: 'community',
-      entitlementsVersion: 5,
+      entitlementsVersion: 6,
       entitlements: COMMUNITY_ENTITLEMENTS,
     });
     expect(db.rows.get('license:cached_state')).toEqual(cached);
@@ -918,7 +918,7 @@ describe('LicenseService', () => {
     expect(fetcher.mock.calls[2]![0]).toContain('/api/v1/licenses/deactivate');
     expect(JSON.parse(fetcher.mock.calls[2]![1].body)).toEqual({
       installationToken: 'WLT-GWI-INSTALLATION-TOKEN',
-      entitlementsVersion: 5,
+      entitlementsVersion: 6,
       requestNonce: expect.stringMatching(/^[A-Za-z0-9_-]{32}$/),
       attestationKeyIds: ['gls-test'],
     });
@@ -957,7 +957,7 @@ describe('LicenseService', () => {
     vi.setSystemTime(new Date('2026-08-16T12:30:00.001Z'));
     await service.heartbeat();
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(fetcher.mock.calls[1]![1].body)).toMatchObject({ entitlementsVersion: 5 });
+    expect(JSON.parse(fetcher.mock.calls[1]![1].body)).toMatchObject({ entitlementsVersion: 6 });
   });
 
   it('retries pending Community registration no more than every 30 minutes', async () => {
@@ -997,7 +997,7 @@ describe('LicenseService', () => {
     const status = await service.checkNow();
 
     expect(fetcher.mock.calls[1]![0]).toContain('/api/v1/licenses/activate');
-    expect(JSON.parse(fetcher.mock.calls[1]![1].body)).toMatchObject({ entitlementsVersion: 5 });
+    expect(JSON.parse(fetcher.mock.calls[1]![1].body)).toMatchObject({ entitlementsVersion: 6 });
     expect(status).toMatchObject({ status: 'valid', plan: 'personal' });
   });
 
@@ -1045,7 +1045,7 @@ describe('LicenseService', () => {
       licenseMetadata: {},
       expiresAt: expiresAt.toISOString(),
       graceUntil: new Date('2026-08-24T12:00:00.000Z').toISOString(),
-      entitlementsVersion: 5,
+      entitlementsVersion: 6,
       entitlements: LICENSE_PLAN_ENTITLEMENTS.business,
       lastCheckedAt: expiresAt.toISOString(),
       lastValidAt: expiresAt.toISOString(),

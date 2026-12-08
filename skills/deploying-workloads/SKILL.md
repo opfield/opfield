@@ -15,7 +15,7 @@ Start with `using-opfield` for connection, discovery, and safety rules. Read `re
 | --- | --- |
 | One ordinary service | Standalone Container (`create_docker_container`, lifecycle tools) |
 | A service that needs health-checked cutover and rollback | Blue/green Deployment (`manage_docker_deployment`, `deploy_docker_deployment`, `switch_docker_deployment_slot`, `rollback_docker_deployment`) |
-| Several services, or a repository that already defines Compose | Compose Project (`manage_docker_compose`, Personal plan or higher; every plan can read label-detected projects) |
+| Several services, or a repository that already defines Compose | Compose Project (`manage_docker_compose`, Starter plan or higher; every plan can read label-detected projects) |
 | A repository to build rather than a published image | A Git source attached to any of the above (`manage_docker_source`, Business or Enterprise for new builds) |
 | The same workload on several Docker Nodes with failover | The above plus `high-availability` |
 
