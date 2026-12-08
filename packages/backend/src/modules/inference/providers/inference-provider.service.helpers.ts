@@ -391,8 +391,11 @@ export function syncFailureStatus(
 
 export function syncSuccessStatus(
   status: InferenceConnectionStatus,
-  quotaStatus: InferenceConnectionStatus
+  quotaStatus: InferenceConnectionStatus,
+  /** The core lists the bound account as usable, for example after a sign-in made in the core itself. */
+  coreAccountSignedIn = false
 ): InferenceConnectionStatus {
+  if (status === 'reauth_required' && coreAccountSignedIn) return quotaStatus;
   return isStrongSyncBlockStatus(status) ? status : quotaStatus;
 }
 
@@ -407,8 +410,6 @@ export function shouldPreserveSyncBarrier(
 }
 
 export const __testOnly = {
-  syncFailureStatus,
-  shouldPreserveSyncBarrier,
   classifyStatus,
   validateBaseUrl,
   latestQuota,

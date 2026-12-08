@@ -3,6 +3,7 @@ import {
   inheritFamilyMetadata,
   shouldPreserveSyncBarrier,
   syncFailureStatus,
+  syncSuccessStatus,
 } from './inference-provider.service.helpers.js';
 import type { DiscoveredInferenceModel } from './inference-provider.types.js';
 
@@ -100,5 +101,20 @@ describe('syncFailureStatus', () => {
     expect(shouldPreserveSyncBarrier('reauth_required', 'reauth_required')).toBe(true);
     expect(shouldPreserveSyncBarrier('cooldown', 'cooldown')).toBe(true);
     expect(shouldPreserveSyncBarrier('healthy', 'stale')).toBe(false);
+  });
+});
+
+describe('syncSuccessStatus', () => {
+  it('returns a parked account to routing once the core lists it as signed in', () => {
+    expect(syncSuccessStatus('reauth_required', 'healthy', true)).toBe('healthy');
+  });
+
+  it('keeps a parked account parked while the core has not confirmed the sign-in', () => {
+    expect(syncSuccessStatus('reauth_required', 'healthy')).toBe('reauth_required');
+  });
+
+  it('never lifts a disabled or cooling connection on sync', () => {
+    expect(syncSuccessStatus('disabled', 'healthy', true)).toBe('disabled');
+    expect(syncSuccessStatus('cooldown', 'healthy', true)).toBe('cooldown');
   });
 });

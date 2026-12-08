@@ -17,7 +17,11 @@ import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import { pruneInferenceQuotaSnapshots, QUOTA_READ_LIMIT } from '@/services/inference-usage-retention.js';
 import { providerApiMonthlySpend } from '../accounting/inference-provider-budget.js';
-import { InferenceCoreAccountReauthError, InferenceCoreClientError } from '../core/inference-core.client.js';
+import {
+  InferenceCoreAccountReauthError,
+  type InferenceCoreClient,
+  InferenceCoreClientError,
+} from '../core/inference-core.client.js';
 import type { InferenceCoreBridgeService } from '../core/inference-core-bridge.service.js';
 import {
   buildCoreProviderConfig,
@@ -77,6 +81,8 @@ const SYNC_RETRY_MS = 60_000;
 const logger = createChildLogger('InferenceProviderService');
 const LAST_GOOD_MS = 30 * 60_000;
 const SYNC_RUNNING_RECOVERY_MS = 2 * SYNC_FRESH_MS;
+
+type CoreOauthAccounts = NonNullable<Awaited<ReturnType<InferenceCoreClient['coreOauthAccountQuotas']>>>;
 
 @injectable()
 export class InferenceProviderService {
@@ -492,6 +498,8 @@ export class InferenceProviderService {
       const client = await this.coreBridge!.requireClient();
       const providerRef = coreProviderRef(connection);
       const definition = this.registry.require(connection.providerId);
+      // Before discovery: with every account of a provider parked, discovery fails first and would hide the verdict.
+      const coreAccount = await this.coreAccountSignIn(client, connection);
       if (definition.liveModels !== undefined && connection.authType !== 'oauth') {
         await client.patchCoreProvider(providerRef, { liveModels: definition.liveModels });
       }
@@ -682,14 +690,20 @@ export class InferenceProviderService {
         .update(inferenceModelSources)
         .set({ sourceType, updatedAt: new Date() })
         .where(eq(inferenceModelSources.connectionId, connectionId));
-      const windows = await this.coreConnectionQuotaWindows(client, connection, parseCoreQuotaReports(quotasBody));
+      const windows = await this.coreConnectionQuotaWindows(
+        client,
+        connection,
+        parseCoreQuotaReports(quotasBody),
+        coreAccount.oauthAccounts
+      );
       await this.persistQuota(connectionId, windows);
       const quotaStatus = classifyStatus(windows, connection.minimumRemainingPercent / 100);
+      const nextStatus = syncSuccessStatus(connection.status, quotaStatus, coreAccount.signedIn === true);
       await this.db
         .update(inferenceProviderConnections)
         .set({
-          status: syncSuccessStatus(connection.status, quotaStatus),
-          healthReason: isStrongSyncBlockStatus(connection.status) ? connection.healthReason : null,
+          status: nextStatus,
+          healthReason: isStrongSyncBlockStatus(nextStatus) ? connection.healthReason : null,
           syncStatus: 'success',
           syncLastError: null,
           lastSyncedAt: new Date(),
@@ -733,14 +747,51 @@ export class InferenceProviderService {
   }
 
   /**
+   * The core's sign-in verdict for the account this connection is bound to. Throws when the core parked it until
+   * it is signed in again; signedIn is true only when the core listed the account as usable.
+   */
+  private async coreAccountSignIn(
+    client: InferenceCoreClient,
+    connection: typeof inferenceProviderConnections.$inferSelect
+  ): Promise<{ signedIn: boolean; oauthAccounts?: CoreOauthAccounts }> {
+    const accountId = connection.metadata[CORE_ACCOUNT_METADATA_KEY];
+    const target = connection.authType === 'oauth' ? coreOAuthTarget(connection.providerId) : null;
+    if (!target || typeof accountId !== 'string' || !accountId) return { signedIn: false };
+    let parked: boolean | null = null;
+    let oauthAccounts: CoreOauthAccounts | undefined;
+    if (target.kind === 'codex-pool') {
+      const row = (await client.listCoreCodexAccounts())?.find(
+        (account): account is { needsReauth?: unknown; health?: unknown } =>
+          Boolean(account) && typeof account === 'object' && (account as { id?: unknown }).id === accountId
+      );
+      if (row) {
+        const health = row.health && typeof row.health === 'object' ? (row.health as { status?: unknown }) : {};
+        parked = row.needsReauth === true || health.status === 'reauth_required';
+      }
+    } else {
+      oauthAccounts = (await client.coreOauthAccountQuotas(target.oauthProvider)) ?? undefined;
+      if (oauthAccounts?.quotas.has(accountId)) parked = oauthAccounts.reauthRequired.has(accountId);
+    }
+    // A failed token refresh leaves the account parked in the core until it is signed in again.
+    // Its last reading can still look healthy, so the core's verdict wins over any cached quota.
+    if (parked) {
+      throw new InferenceCoreAccountReauthError(
+        'The inference core could not refresh this account sign-in. Reconnect the account to resume sync and routing'
+      );
+    }
+    return { signedIn: parked === false, oauthAccounts };
+  }
+
+  /**
    * Quota for one core-managed connection. ChatGPT pool accounts have
    * per-account quota readings; everything else uses the core's aggregate
    * report for the provider entry the connection routes through.
    */
   private async coreConnectionQuotaWindows(
-    client: import('../core/inference-core.client.js').InferenceCoreClient,
+    client: InferenceCoreClient,
     connection: typeof inferenceProviderConnections.$inferSelect,
-    reports: ReturnType<typeof parseCoreQuotaReports>
+    reports: ReturnType<typeof parseCoreQuotaReports>,
+    accounts: CoreOauthAccounts | undefined
   ): Promise<ReturnType<typeof coreQuotaToWindows>> {
     const providerRef = coreProviderRef(connection);
     if (connection.providerId === 'openai' && connection.authType === 'oauth') {
@@ -748,6 +799,8 @@ export class InferenceProviderService {
       if (typeof accountId === 'string' && accountId) {
         const quotas = await client.coreCodexQuota();
         const raw = quotas?.[accountId];
+        // The provider-wide report describes the core's active account only; never stamp it on another one.
+        if (quotas && !(raw && typeof raw === 'object')) return [];
         if (raw && typeof raw === 'object') {
           const quota = raw as Record<string, unknown>;
           return coreQuotaToWindows({
@@ -770,14 +823,6 @@ export class InferenceProviderService {
     if (target?.kind === 'core-oauth' && typeof accountId === 'string' && accountId) {
       // The provider report describes the core's active account only. With several accounts of one provider it
       // would stamp that account's usage on every connection, so each connection reads its own account row.
-      const accounts = await client.coreOauthAccountQuotas(target.oauthProvider);
-      // A failed token refresh leaves the account parked in the core until it is signed in again.
-      // Its last reading can still look healthy, so the core's verdict wins over any cached quota.
-      if (accounts?.reauthRequired.has(accountId)) {
-        throw new InferenceCoreAccountReauthError(
-          'The inference core could not refresh this account sign-in. Reconnect the account to resume sync and routing'
-        );
-      }
       if (accounts && accounts.quotas.size > 0) {
         const ownQuota = accounts.quotas.get(accountId);
         // The core tried and failed to read this account. Its last reading may come back with the
@@ -847,7 +892,7 @@ export class InferenceProviderService {
   }
 
   private async removeCoreConnectionArtifacts(connection: typeof inferenceProviderConnections.$inferSelect) {
-    let client: import('../core/inference-core.client.js').InferenceCoreClient;
+    let client: InferenceCoreClient;
     try {
       client = await this.coreBridge!.requireClient();
     } catch (error) {
