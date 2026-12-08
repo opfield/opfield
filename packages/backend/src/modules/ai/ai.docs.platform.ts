@@ -42,7 +42,7 @@ Never weaken callback, network, or webhook restrictions without explaining the r
 - \`manage_license({ operation: "activate", licenseKey })\` activates a key. Treat the key as a secret and never repeat it in chat.
 - \`manage_license({ operation: "check" })\` refreshes the current state.
 - \`manage_license({ operation: "clear" })\` removes the active key and is destructive.
-- Read the live license status instead of inferring access from visible UI. Disk-image volume creation requires Personal or higher; other protected capabilities are governed by their advertised entitlements and quotas.
+- Read the live license status instead of inferring access from visible UI. Disk-image volume creation requires Starter or higher; other protected capabilities are governed by their advertised entitlements and quotas.
 
 ## Cloud Account Connection
 - \`get_cloud_status\` reads whether this Opfield installation is connected to a cloud account: the account email, portal URL, connected since and the socket state (online, connecting, reconnecting with its last error), or when and why the account disconnected it.

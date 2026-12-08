@@ -19,7 +19,10 @@ import {
   LICENSE_ENTITLEMENTS_VERSION,
   LICENSE_OFFLINE_GRACE_DAYS,
   LICENSE_PAID_HEARTBEAT_INTERVAL_MS,
+  LICENSE_PAID_PLANS,
   LICENSE_PLAN_GRACE_HOURS,
+  LICENSE_PLAN_RANK,
+  LICENSE_PLANS,
   LICENSE_SUPPORTED_ENTITLEMENTS_VERSIONS,
   type LicenseEntitlements,
   type LicensePlan,
@@ -68,7 +71,7 @@ const LICENSE_REQUEST_TIMEOUT_MS = 8_000;
 const LICENSE_FILE_RESPONSE_TIMEOUT_MS = 15_000;
 const LICENSE_FILE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 
-const PLAN_RANK: Record<LicensePlan, number> = { community: 0, personal: 1, business: 2, enterprise: 3 };
+const PLAN_RANK = LICENSE_PLAN_RANK;
 const UNVERIFIED_STATE_MESSAGE = 'License state is not signed by the license server';
 
 interface RegistrationCredential {
@@ -1000,19 +1003,11 @@ export class LicenseService {
     const legacyTier = value.tier;
     const legacyPlan: LicensePlan =
       legacyTier === 'homelab' ? 'personal' : legacyTier === 'enterprise' ? 'enterprise' : 'community';
-    const plan =
-      value.plan === 'community' ||
-      value.plan === 'personal' ||
-      value.plan === 'business' ||
-      value.plan === 'enterprise'
-        ? value.plan
-        : legacyPlan;
-    const paidPlan =
-      value.paidPlan === 'personal' || value.paidPlan === 'business' || value.paidPlan === 'enterprise'
-        ? value.paidPlan
-        : plan === 'personal' || plan === 'business' || plan === 'enterprise'
-          ? plan
-          : null;
+    const isPlan = (candidate: unknown): candidate is LicensePlan => LICENSE_PLANS.includes(candidate as LicensePlan);
+    const isPaidPlan = (candidate: unknown): candidate is Exclude<LicensePlan, 'community'> =>
+      isPlan(candidate) && candidate !== 'community';
+    const plan = isPlan(value.plan) ? value.plan : legacyPlan;
+    const paidPlan = isPaidPlan(value.paidPlan) ? value.paidPlan : isPaidPlan(plan) ? plan : null;
     const status = typeof value.status === 'string' ? (value.status as LicenseStatus) : 'community';
     const fallback = this.communityState(value.registrationStatus === 'registered' ? 'registered' : 'pending');
     return {
@@ -1076,7 +1071,7 @@ export class LicenseService {
   ): asserts value is LicenseServerState {
     if (!value || typeof value !== 'object') this.invalidServerState();
     const state = value as Partial<LicenseServerState>;
-    const plans: LicensePlan[] = ['community', 'personal', 'business', 'enterprise'];
+    const plans = LICENSE_PLANS;
     const statuses = ['none', 'valid', 'expired_grace', 'expired', 'revoked', 'replaced', 'deactivated'];
     if (
       state.registrationStatus !== 'registered' ||
@@ -1102,7 +1097,7 @@ export class LicenseService {
     }
     if (!paid || typeof paid !== 'object') this.invalidServerState();
     if (
-      !['personal', 'business', 'enterprise'].includes(paid.plan) ||
+      !LICENSE_PAID_PLANS.includes(paid.plan) ||
       !['active', 'expired', 'revoked'].includes(paid.status) ||
       typeof paid.id !== 'string' ||
       typeof paid.name !== 'string' ||

@@ -15,9 +15,11 @@ export type PaidLicensePlan = Exclude<LicensePlan, "community">;
 
 export const LICENSE_PLAN_RANK: Record<LicensePlan, number> = {
   community: 0,
-  personal: 1,
-  business: 2,
-  enterprise: 3,
+  starter: 1,
+  personal: 2,
+  team: 3,
+  business: 4,
+  enterprise: 5,
 };
 
 export interface LicensePaywallRequest {
@@ -156,7 +158,13 @@ interface LicenseErrorDetails {
 }
 
 function isPaidPlan(value: unknown): value is PaidLicensePlan {
-  return value === "personal" || value === "business" || value === "enterprise";
+  return (
+    value === "starter" ||
+    value === "personal" ||
+    value === "team" ||
+    value === "business" ||
+    value === "enterprise"
+  );
 }
 
 function isLicensePlan(value: unknown): value is LicensePlan {
@@ -192,7 +200,7 @@ export function handleLicenseError(error: LicenseErrorPayload, capability: strin
     const plan = currentPlan();
     useLicensePaywallStore.getState().open({
       capability,
-      requiredPlan: plan === "community" ? "personal" : plan,
+      requiredPlan: plan === "community" ? "starter" : plan,
       currentPlan: plan,
       ...(plan === "community" ? {} : { reason: "module-unavailable" as const }),
     });
@@ -208,7 +216,7 @@ export function handleLicenseError(error: LicenseErrorPayload, capability: strin
     ? details.requiredPlan
     : feature
       ? LICENSE_FEATURE_PLANS[feature]
-      : "personal";
+      : "starter";
 
   useLicensePaywallStore.getState().open({
     capability,

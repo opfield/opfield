@@ -77,7 +77,7 @@ export function registryAccessSummary(access: TokenRegistryAccess | undefined): 
 
 /**
  * Whether a token can be given internal registry access: `docker login` reaches the registry only
- * through its external endpoint (Settings, Internal registry, external access, Business+). While
+ * through its external endpoint (Settings, Internal registry, external access, Starter+). While
  * that is off the option is hidden and a token's stored access is left as it is.
  */
 export function registryAccessOffered(externalAccessEnabled: boolean | null): boolean {

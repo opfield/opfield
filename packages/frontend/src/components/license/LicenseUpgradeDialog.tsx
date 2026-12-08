@@ -15,7 +15,9 @@ import type { LicensePlan } from "@/types";
 
 const PLAN_LABELS: Record<LicensePlan, string> = {
   community: "Community",
+  starter: "Starter",
   personal: "Personal",
+  team: "Team",
   business: "Business",
   enterprise: "Enterprise",
 };

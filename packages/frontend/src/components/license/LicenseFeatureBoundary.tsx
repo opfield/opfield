@@ -19,7 +19,8 @@ export type LicenseFeatureFrame =
   | { kind: "panel"; title: string; description?: ReactNode; icon?: ReactNode };
 
 const PLAN_NOTICE: Record<(typeof LICENSE_FEATURE_PLANS)[LicenseFeature], string> = {
-  personal: "Available on the Personal plan and higher.",
+  starter: "Available on the Starter plan and higher.",
+  team: "Available on the Team plan and higher.",
   business: "Available on the Business plan and higher.",
   enterprise: "Available on the Enterprise plan.",
 };

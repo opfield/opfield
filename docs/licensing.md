@@ -2,93 +2,98 @@
 
 [Back to README](../README.md)
 
-Opfield is offered in four product plans: Community, Personal, Business, and Enterprise. Plans apply to one Opfield installation. Paid plans do not add per-node, per-user, or per-permission-group charges.
+Opfield is offered in five product plans: Community, Starter, Team, Business, and Enterprise. Plans apply to one Opfield installation. Paid plans do not add per-node or per-permission-group charges; Starter and Team include a set number of users.
+
+Personal is no longer sold. A key bought as Personal keeps working as Personal: it has every Starter feature and no user limit.
 
 The plan limits and feature availability below define the product access granted by each plan.
 
-Opfield source is available under the [PolyForm Perimeter License 1.0.1](../LICENSE.md). It permits use, modification, and redistribution for noncompeting purposes, including ordinary internal business use. A Personal, Business, or Enterprise key unlocks the corresponding paid-plan features and limits for one official Opfield installation under the [Opfield Paid Key Terms 1.4](../COMMERCIAL-LICENSE.md).
+Opfield source is available under the [PolyForm Perimeter License 1.0.1](../LICENSE.md). It permits use, modification, and redistribution for noncompeting purposes, including ordinary internal business use. A Starter, Team, Business, or Enterprise key (or a Personal key sold before Starter) unlocks the corresponding paid-plan features and limits for one official Opfield installation under the [Opfield Paid Key Terms 1.4](../COMMERCIAL-LICENSE.md).
 
 An ordinary paid key does not waive Perimeter's restriction on providing a product marketed as a substitute for Opfield. Competing hosted/SaaS, OEM, white-label, and resale offerings require a separate written agreement with the Licensor. Key expiration follows the plan-specific technical grace period, after which the same installation may keep operating paid-plan resources configured before expiration; renewal is required to create new paid-plan resources or expand into additional paid-only features. Revocation for breach, fraud, chargeback, or refund ends paid-plan access immediately, without grace, and under the Paid Key Terms also ends the right to continue operating paid-plan resources. Opfield itself never stops or deletes running workloads because of a license change; see [Grace periods and entitlement loss](#grace-periods-and-entitlement-loss).
 
 Every official release includes the [Product Continuity Grant](../CONTINUITY-GRANT.md): if Opfield stops being provided (12 consecutive months with no new release while the license service is unavailable, or an end-of-life notice) or the Licensor is dissolved without a successor, the source code of the last release, including the commercial core, becomes available to everyone under the MIT License, and holders of a valid key keep a perpetual, royalty-free right to use and self-host that release and to run it without the license service. The grant itself is the authoritative text.
 
-Entitlements schema version 5 is current. It adds storage connections, external database connections, managed object storage, AI Workspace Plan Mode, Scenarios, and AI sandboxes to every paid plan and moves GitLab integration out of Community. Version 4 kept `pages` on Personal, Business, and Enterprise, added `compose-applications` to every paid plan, and added `git-push-to-deploy` to Business and Enterprise. Opfield still accepts version 3 and version 4 grants, but they do not unlock the features added after them (managed Compose lifecycle and Git source builds for version 3, the version 5 features for both) until the license server reissues version 5 entitlements. Community grants include read-only external Compose discovery through the shared Docker feature but do not include Pages, managed Compose mutations, or GitLab integration.
+Entitlements schema version 6 is current. It adds the Starter and Team plans, gives Git push-to-deploy to every paid plan, and gives multi-node Workload Availability and structured logging to Team; Business and Enterprise are unchanged. An installation older than version 6 is told a Starter or Team key is Personal, with the Personal features of the version it asked for. Version 5 added storage connections, external database connections, managed object storage, AI Workspace Plan Mode, Scenarios, and AI sandboxes to every paid plan and moves GitLab integration out of Community. Version 4 kept `pages` on Personal, Business, and Enterprise, added `compose-applications` to every paid plan, and added `git-push-to-deploy` to Business and Enterprise. Opfield still accepts version 3 and version 4 grants, but they do not unlock the features added after them (managed Compose lifecycle and Git source builds for version 3, the version 5 features for both) until the license server reissues version 5 entitlements. Community grants include read-only external Compose discovery through the shared Docker feature but do not include Pages, managed Compose mutations, or GitLab integration.
 
 ## Plan Positioning
 
 | Plan | Best fit | Scale | Support |
 |---|---|---|---|
 | **Community** | Internal and other noncompeting use of the core platform, including evaluation, modification, and redistribution under PolyForm Perimeter | Up to 25 managed nodes, 3 users, and 1 custom permission group | Community |
-| **Personal** | Installations that need unlimited node/user/group quotas, single-node Compose deployment and lifecycle management, and current workload lifecycle features, without multi-node Workload Availability | Unlimited nodes, users, and custom permission groups | Standard |
-| **Business** | Teams that need multi-node Workload Availability (HA); Git push-to-deploy for containers, deployments, Compose, and Pages; isolated Build Workers; external access to the internal registry; Secure Runtime isolation; structured logging; audit export; and guided onboarding | Unlimited | Priority |
+| **Starter** | One product or a small team: Compose deployment and lifecycle management, managed databases and storage, Pages, and Git push-to-deploy with one build at a time, without multi-node Workload Availability | Unlimited nodes and custom permission groups, 5 users | Standard |
+| **Team** | Teams that need multi-node Workload Availability (HA), databases and ingress on several servers, and structured logging | Unlimited nodes and custom permission groups, 20 users | Standard |
+| **Business** | Teams that need Secure Runtime isolation, build vulnerability scanning, audit export, and guided onboarding on top of Team | Unlimited | Priority |
 | **Enterprise** | Organizations that need Internal PKI, SIEM export, dedicated technical ownership, or assisted migration | Unlimited | Priority + Dedicated |
 
 ## Feature Availability
 
-| Feature | Status | Community | Personal | Business | Enterprise |
-|---|---|:---:|:---:|:---:|:---:|
-| Infrastructure Node Management | Ready | ✅ | ✅ | ✅ | ✅ |
-| Multi-Node Nginx Ingress Management | Ready | ✅ | ✅ | ✅ | ✅ |
-| Docker Container Management — Default Runtime (`runc`) | Ready | ✅ | ✅ | ✅ | ✅ |
-| External Compose Project Discovery, Monitoring, and Logs | Ready | ✅ | ✅ | ✅ | ✅ |
-| Docker ↔ Nginx Secure Links | Ready | ✅ | ✅ | ✅ | ✅ |
-| Private Opfield-Managed Internal Docker Registry | Ready | ✅ | ✅ | ✅ | ✅ |
-| SSL/TLS Certificate Management | Ready | ✅ | ✅ | ✅ | ✅ |
-| Domain and DNS Management | Ready | ✅ | ✅ | ✅ | ✅ |
-| Infrastructure Monitoring | Ready | ✅ | ✅ | ✅ | ✅ |
-| Physical GPU Discovery, Attachment, and Monitoring | Ready | ✅ | ✅ | ✅ | ✅ |
-| Alerts and Webhook Notifications | Ready | ✅ | ✅ | ✅ | ✅ |
-| Authentication, OIDC, and MFA | Ready | ✅ | ✅ | ✅ | ✅ |
-| Folder- and Resource-Scoped Role-Based Access Control | Ready | ✅ | ✅ | ✅ | ✅ |
-| Audit Log | Ready | ✅ | ✅ | ✅ | ✅ |
-| REST API, OAuth, and MCP Automation | Ready | ✅ | ✅ | ✅ | ✅ |
-| General Opfield CLI | Planned, target 2.13 | ✅ | ✅ | ✅ | ✅ |
-| AI Workspace Chat | Ready, opt-in | ✅ | ✅ | ✅ | ✅ |
-| Opfield Inference | Ready, opt-in | ✅ | ✅ | ✅ | ✅ |
-| Automated Installation and Signed Updates | Ready | ✅ | ✅ | ✅ | ✅ |
-| Opfield Configuration Export for Transfer to Another Instance | Ready | ✅ | ✅ | ✅ | ✅ |
-| Managed Nodes | Plan limit | 25 | Unlimited | Unlimited | Unlimited |
-| Users | Plan limit | 3 | Unlimited | Unlimited | Unlimited |
-| Custom Permission Groups | Plan limit | 1 | Unlimited | Unlimited | Unlimited |
-| Support Level | Service level | Community | Standard | Priority | Priority + Dedicated |
-| External Database Connections and Explorers | Ready | — | ✅ | ✅ | ✅ |
-| Storage Connections: S3, R2, MinIO and Other S3-Compatible Services, FTP, FTPS, and SFTP | Ready | — | ✅ | ✅ | ✅ |
-| GitLab Integration | Ready | — | ✅ | ✅ | ✅ |
-| AI Workspace Plan Mode, Scenarios, and AI Sandboxes | Ready, opt-in | — | ✅ | ✅ | ✅ |
-| Container Export and Import | Ready | — | ✅ | ✅ | ✅ |
-| Blue/Green Deployments | Ready | — | ✅ | ✅ | ✅ |
-| Cross-Node Container and Deployment Migration | Ready | — | ✅ | ✅ | ✅ |
-| Managed Single-node Compose Deployment and Lifecycle | Ready | — | ✅ | ✅ | ✅ |
-| Managed Databases with Secure Links | Ready | — | ✅ | ✅ | ✅ |
-| Public Status Pages | Ready, opt-in | — | ✅ | ✅ | ✅ |
-| Pages | Ready | — | ✅ | ✅ | ✅ |
-| Automatic GitLab Container Registry Discovery | Ready | — | ✅ | ✅ | ✅ |
-| Database Backup and Restore for Managed and External Databases | Ready | — | ✅ | ✅ | ✅ |
-| Managed Object Storage (SeaweedFS, Single Node) with Private Bindings and Secure Links | Ready | — | ✅ | ✅ | ✅ |
-| Docker Secure Runtime (`runsc`/gVisor) | Ready | — | — | ✅ | ✅ |
-| Git Repository Push-To-Deploy for Containers, Deployments, Compose, and Pages; Isolated Build Workers | Ready | — | — | ✅ | ✅ |
-| External Docker-Client Access to the Internal Registry | Ready, opt-in | — | — | ✅ | ✅ |
-| Multi-node Workload Availability (Container, Deployment, Compose) | Ready | — | — | ✅ | ✅ |
-| Managed Databases and Storage on Several Servers (Failover, Replicated Pairs) | Ready | — | — | ✅ | ✅ |
-| Ingress Groups: Routes, Pages Routes, and Domains Served by Several Nginx Nodes | Ready | — | — | ✅ | ✅ |
-| Git Build Vulnerability Scanning and Admission Policy | Ready | — | — | ✅ | ✅ |
-| Structured Logging | Ready, opt-in | — | — | ✅ | ✅ |
-| Audit Log Export | Ready | — | — | ✅ | ✅ |
-| Broader Workload Vulnerability and Security Scanning | Planned, target 2.14 | — | — | ✅ | ✅ |
-| Metric Autoscaling | Planned | — | — | ✅ | ✅ |
-| Multiple Instances of One Workload on One Machine | Planned | — | — | ✅ | ✅ |
-| Guided Onboarding and Configuration Review | Plan benefit | — | — | ✅ | ✅ |
-| Internal PKI | Ready | — | — | — | ✅ |
-| SIEM Audit Export | Ready, opt-in | — | — | — | ✅ |
-| OIDC Group Mapping and SCIM Provisioning | Planned | — | — | — | ✅ |
-| Dedicated Technical Contact | Plan benefit | — | — | — | ✅ |
-| Assisted Deployment and Migration | Plan benefit | — | — | — | ✅ |
+| Feature | Status | Community | Starter | Team | Business | Enterprise |
+|---|---|:---:|:---:|:---:|:---:|:---:|
+| Infrastructure Node Management | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Multi-Node Nginx Ingress Management | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Docker Container Management — Default Runtime (`runc`) | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| External Compose Project Discovery, Monitoring, and Logs | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Docker ↔ Nginx Secure Links | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Private Opfield-Managed Internal Docker Registry | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SSL/TLS Certificate Management | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Domain and DNS Management | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Infrastructure Monitoring | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Physical GPU Discovery, Attachment, and Monitoring | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Alerts and Webhook Notifications | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Authentication, OIDC, and MFA | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Folder- and Resource-Scoped Role-Based Access Control | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Audit Log | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| REST API, OAuth, and MCP Automation | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| General Opfield CLI | Planned, target 2.13 | ✅ | ✅ | ✅ | ✅ | ✅ |
+| AI Workspace Chat | Ready, opt-in | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Opfield Inference | Ready, opt-in | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Automated Installation and Signed Updates | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Opfield Configuration Export for Transfer to Another Instance | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Managed Nodes | Plan limit | 25 | Unlimited | Unlimited | Unlimited | Unlimited |
+| Users | Plan limit | 3 | 5 | 20 | Unlimited | Unlimited |
+| Custom Permission Groups | Plan limit | 1 | Unlimited | Unlimited | Unlimited | Unlimited |
+| Support Level | Service level | Community | Standard | Standard | Priority | Priority + Dedicated |
+| External Database Connections and Explorers | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| Storage Connections: S3, R2, MinIO and Other S3-Compatible Services, FTP, FTPS, and SFTP | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| GitLab Integration | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| AI Workspace Plan Mode, Scenarios, and AI Sandboxes | Ready, opt-in | — | ✅ | ✅ | ✅ | ✅ |
+| Container Export and Import | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| Blue/Green Deployments | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| Cross-Node Container and Deployment Migration | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| Managed Single-node Compose Deployment and Lifecycle | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| Managed Databases with Secure Links | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| Public Status Pages | Ready, opt-in | — | ✅ | ✅ | ✅ | ✅ |
+| Pages | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| Automatic GitLab Container Registry Discovery | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| Database Backup and Restore for Managed and External Databases | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| Managed Object Storage (SeaweedFS, Single Node) with Private Bindings and Secure Links | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| Docker Secure Runtime (`runsc`/gVisor) | Ready | — | — | — | ✅ | ✅ |
+| Git Repository Push-To-Deploy for Containers, Deployments, Compose, and Pages; Isolated Build Workers | Ready | — | ✅ | ✅ | ✅ | ✅ |
+| External Docker-Client Access to the Internal Registry | Ready, opt-in | — | ✅ | ✅ | ✅ | ✅ |
+| Multi-node Workload Availability (Container, Deployment, Compose) | Ready | — | — | ✅ | ✅ | ✅ |
+| Managed Databases and Storage on Several Servers (Failover, Replicated Pairs) | Ready | — | — | ✅ | ✅ | ✅ |
+| Ingress Groups: Routes, Pages Routes, and Domains Served by Several Nginx Nodes | Ready | — | — | ✅ | ✅ | ✅ |
+| Git Build Vulnerability Scanning and Admission Policy | Ready | — | — | — | ✅ | ✅ |
+| Structured Logging | Ready, opt-in | — | — | ✅ | ✅ | ✅ |
+| Audit Log Export | Ready | — | — | — | ✅ | ✅ |
+| Broader Workload Vulnerability and Security Scanning | Planned, target 2.14 | — | — | — | ✅ | ✅ |
+| Metric Autoscaling | Planned | — | — | — | ✅ | ✅ |
+| Multiple Instances of One Workload on One Machine | Planned | — | — | — | ✅ | ✅ |
+| Guided Onboarding and Configuration Review | Plan benefit | — | — | — | ✅ | ✅ |
+| Internal PKI | Ready | — | — | — | — | ✅ |
+| SIEM Audit Export | Ready, opt-in | — | — | — | — | ✅ |
+| OIDC Group Mapping and SCIM Provisioning | Planned | — | — | — | — | ✅ |
+| Dedicated Technical Contact | Plan benefit | — | — | — | — | ✅ |
+| Assisted Deployment and Migration | Plan benefit | — | — | — | — | ✅ |
 
 `Planned` rows are not available yet. A checkmark on such a row shows the plan the work is planned for; a target version is a target, not a promise.
 
-Workload Availability (HA) is available for mount-free Containers, Deployments, and whole Compose Projects on Business and Enterprise: 2–32 serving placements in Replicated mode or one serving placement with replacement in Failover mode. Once every node and relay of a workload runs 2.11, failover runs in the data plane (lease mode) and keeps working while Opfield is down; a license change never takes a policy out of lease mode (see [Data-Plane Failover](capabilities.md#data-plane-failover-lease-mode)). Ingress groups, which serve Routes, Pages Routes, and Domains from several nginx nodes, use the same Business and Enterprise entitlement; existing groups keep serving without it (see [Ingress Groups](capabilities.md#ingress-groups)). This is not HA for the Opfield control plane, registry storage, or shared volumes; metric autoscaling and same-node replicas are planned.
+Workload Availability (HA) is available for mount-free Containers, Deployments, and whole Compose Projects on Team, Business, and Enterprise: 2–32 serving placements in Replicated mode or one serving placement with replacement in Failover mode. Once every node and relay of a workload runs 2.11, failover runs in the data plane (lease mode) and keeps working while Opfield is down; a license change never takes a policy out of lease mode (see [Data-Plane Failover](capabilities.md#data-plane-failover-lease-mode)). Ingress groups, which serve Routes, Pages Routes, and Domains from several nginx nodes, use the same Business and Enterprise entitlement; existing groups keep serving without it (see [Ingress Groups](capabilities.md#ingress-groups)). This is not HA for the Opfield control plane, registry storage, or shared volumes; metric autoscaling and same-node replicas are planned.
 
-Runtime enforcement applies only to features marked ready. Community limits are enforced when creating a managed node, non-deleted user, or custom permission group; existing records are never deleted by a plan change. Storage-node enrollment is available on every plan, while creating a managed database requires Personal or higher.
+Starter (and a Personal key) builds one image at a time across the installation: a build started while another runs waits in the queue, whatever the Build Workers' own parallel settings are. Team and above are limited only by those settings.
+
+Runtime enforcement applies only to features marked ready. Community limits are enforced when creating a managed node, non-deleted user, or custom permission group; existing records are never deleted by a plan change. Storage-node enrollment is available on every plan, while creating a managed database requires Starter or higher.
 
 ### Grace periods and entitlement loss
 
@@ -96,7 +101,7 @@ A paid plan can be lost by expiration, by a downgrade to a lower plan, by revoca
 
 | Cause | Grace | Counted from |
 |---|---|---|
-| Expiration | 24 hours on Personal, 3 days on Business, 7 days on Enterprise | `expiresAt` |
+| Expiration | 24 hours on Starter and Personal, 3 days on Team and Business, 7 days on Enterprise | `expiresAt` |
 | License server unreachable | 100 days, never beyond the expiration grace | The last valid signed state |
 | Downgrade to a lower paid plan | The higher plan's grace: 24 hours, 3 days, or 7 days | The last signed state that still reported the higher plan |
 | Revocation, replacement, explicit deactivation, invalid key | None | — |
@@ -127,8 +132,9 @@ AI Workspace includes guided operational Scenarios and Plan Mode. Plan Mode rese
 | Plan | Monthly | Annual |
 |---|---:|---:|
 | Community | $0 | $0 |
-| Personal | $29 | $290 |
-| Business | $189 | $1,890 |
+| Starter | $39 | — |
+| Team | $119 | — |
+| Business | $299 | — |
 | Enterprise | On request | On request |
 
 Contact [support@opfield.dev](mailto:support@opfield.dev) or [Opfield on Telegram](https://t.me/opfield) for Enterprise terms.
@@ -164,8 +170,8 @@ license server is unreachable, a previously valid paid installation uses its las
 100-day technical offline-validation grace period counted from that state's signed issue time. This
 connectivity grace does not extend paid product access beyond a known expiration deadline.
 
-After `expiresAt`, paid product entitlements remain active for 24 hours on Personal, 3 days on
-Business, and 7 days on Enterprise. During this period the server and Opfield report
+After `expiresAt`, paid product entitlements remain active for 24 hours on Starter and Personal, 3 days on
+Team and Business, and 7 days on Enterprise. During this period the server and Opfield report
 `expired_grace`, retain the original paid plan, expose `graceUntil`, and show an authenticated
 critical Dashboard warning. Opfield evaluates the deadline locally for every protected operation;
 at or after `graceUntil` it uses Community entitlements for new protected actions without waiting for another heartbeat. Existing paid resources and runtime modules remain in place and continue operating; Opfield does not reconcile ordinary expiration into service shutdown.
@@ -240,7 +246,7 @@ License**; the server binding is released before the local key is removed.
 
 Licensor-owned Opfield source is publicly available under the [PolyForm Perimeter License 1.0.1](../LICENSE.md). It permits use, modification, derivative works, and distribution for permitted purposes. The excluded purpose is providing to others a product marketed as a substitute for Opfield, regardless of whether that substitute is software, a hosted service, a port, or a free offering.
 
-The [Opfield Paid Key Terms 1.4](../COMMERCIAL-LICENSE.md) govern plan features, limits, grace, and continuity for Personal, Business, and Enterprise keys. A key does not limit rights independently available under Perimeter, and it does not automatically authorize an OEM, white-label, resale, competing hosted, or other substitute product. Those uses require a separate written agreement with the Licensor.
+The [Opfield Paid Key Terms 1.5](../COMMERCIAL-LICENSE.md) govern plan features, limits, grace, and continuity for Starter, Team, Business, and Enterprise keys. Personal keys issued earlier stay under the version they were issued with. A key does not limit rights independently available under Perimeter, and it does not automatically authorize an OEM, white-label, resale, competing hosted, or other substitute product. Those uses require a separate written agreement with the Licensor.
 
 The [Product Continuity Grant](../CONTINUITY-GRANT.md) defines when the source code of the last release, including the commercial core, becomes available under the MIT License, and when key holders keep a perpetual license to that release and may run it without the license service. The license service is the licensing service the Licensor operates at any address he publishes; it counts as available while any of those addresses answers.
 

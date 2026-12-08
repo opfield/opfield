@@ -60,7 +60,7 @@ const planDenial = (method: string) =>
   new ApiRequestError("A higher license plan is required", {
     status: 403,
     code: "LICENSE_ENTITLEMENT_REQUIRED",
-    details: { feature: "pages", requiredPlan: "personal", currentPlan: "community" },
+    details: { feature: "pages", requiredPlan: "starter", currentPlan: "community" },
     method,
   });
 
@@ -82,7 +82,7 @@ describe("toastApiError", () => {
     expect(toast.error).not.toHaveBeenCalled();
     expect(useLicensePaywallStore.getState().request).toMatchObject({
       capability: "Pages",
-      requiredPlan: "personal",
+      requiredPlan: "starter",
     });
   });
 
@@ -140,7 +140,7 @@ describe("plan-gated pages", () => {
       </MemoryRouter>
     );
     expect(screen.getByRole("heading", { name: "Storage" })).toBeInTheDocument();
-    expect(screen.getByText("Available on the Personal plan and higher.")).toBeInTheDocument();
+    expect(screen.getByText("Available on the Starter plan and higher.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "License options" })).toBeInTheDocument();
     expect(screen.queryByText("loaded")).not.toBeInTheDocument();
   });
@@ -244,7 +244,7 @@ describe("Status Page on a plan without status pages", () => {
       </MemoryRouter>
     );
     expect(screen.getByRole("heading", { name: "Status Page" })).toBeInTheDocument();
-    expect(screen.getByText("Available on the Personal plan and higher.")).toBeInTheDocument();
+    expect(screen.getByText("Available on the Starter plan and higher.")).toBeInTheDocument();
     expect(screen.queryByText("editor")).not.toBeInTheDocument();
   });
 });

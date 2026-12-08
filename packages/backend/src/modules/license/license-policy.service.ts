@@ -4,6 +4,9 @@ import type { LicenseService } from './license.service.js';
 import {
   isCanonicalEntitlements,
   LICENSE_ENTITLEMENTS_VERSION,
+  LICENSE_PLAN_BUILD_CONCURRENCY,
+  LICENSE_PLAN_RANK,
+  LICENSE_PLANS,
   LICENSE_SUPPORTED_ENTITLEMENTS_VERSIONS,
   type LicenseEntitlements,
   type LicensePlan,
@@ -26,13 +29,6 @@ function includesFeature(entitlements: LicenseEntitlements, feature: LicenseFeat
 // Statuses reached after a grace period ended. Their entitlements are Community,
 // so current-plan checks fail; existing paid resources use continuity instead.
 const LICENSE_POST_GRACE_STATUSES = new Set<LicenseStatus>(['expired', 'unreachable_grace_expired']);
-
-const LICENSE_PLAN_RANK: Record<LicensePlan, number> = {
-  community: 0,
-  personal: 1,
-  business: 2,
-  enterprise: 3,
-};
 
 export interface SafeLicenseSummary {
   status: LicenseStatus;
@@ -125,6 +121,16 @@ export class LicensePolicyService {
     );
   }
 
+  /**
+   * How many builds may run at once across the installation on the current plan, or null when the plan sets no
+   * limit. The build runner starts no build beyond it; queued builds wait.
+   */
+  async buildConcurrencyLimit(): Promise<number | null> {
+    const status = await this.licenses.getStatus();
+    if (!this.isPolicyStateValid(status)) return null;
+    return LICENSE_PLAN_BUILD_CONCURRENCY[status.plan] ?? null;
+  }
+
   /** Current plan, including every grace period. See the gate classes above. */
   async requireFeature(feature: LicenseFeature): Promise<void> {
     const status = await this.requireValidPolicyState();
@@ -205,7 +211,6 @@ export class LicensePolicyService {
 
   private isPolicyStateValid(status: LicenseStatusView): boolean {
     const entitlements = status.entitlements;
-    const plans: LicensePlan[] = ['community', 'personal', 'business', 'enterprise'];
     const statuses: LicenseStatus[] = [
       'community',
       'valid',
@@ -218,7 +223,7 @@ export class LicensePolicyService {
       'replaced',
       'deactivated',
     ];
-    if (!plans.includes(status.plan) || !statuses.includes(status.status)) return false;
+    if (!LICENSE_PLANS.includes(status.plan) || !statuses.includes(status.status)) return false;
     if (!LICENSE_SUPPORTED_ENTITLEMENTS_VERSIONS.includes(status.entitlementsVersion)) {
       return false;
     }

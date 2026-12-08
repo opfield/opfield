@@ -7,7 +7,7 @@
 
 ## Volumes
 
-- `manage_docker_volume` creates Opfield-managed local volumes only: `storageKind: "regular"`, or `"disk-image"` with `capacityBytes` (Personal plan or higher and a compatible Node).
+- `manage_docker_volume` creates Opfield-managed local volumes only: `storageKind: "regular"`, or `"disk-image"` with `capacityBytes` (Starter plan or higher and a compatible Node).
 - `operation: "resize"` only grows a volume. `operation: "adopt"` brings an eligible legacy local-driver volume under management without copying data.
 - Never propose a host bind mount for a new or changed mount.
 

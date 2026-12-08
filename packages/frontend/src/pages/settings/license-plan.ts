@@ -7,7 +7,14 @@ interface LicensePlanStatus {
   hasKey?: unknown;
 }
 
-const LICENSE_PLANS = new Set<LicensePlan>(["community", "personal", "business", "enterprise"]);
+const LICENSE_PLANS = new Set<LicensePlan>([
+  "community",
+  "starter",
+  "personal",
+  "team",
+  "business",
+  "enterprise",
+]);
 
 export function resolveLicensePlan(status: LicensePlanStatus): LicensePlan {
   if (typeof status.plan === "string" && LICENSE_PLANS.has(status.plan as LicensePlan)) {

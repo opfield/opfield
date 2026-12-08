@@ -213,7 +213,7 @@ export function PagesSettingsSection() {
           title={
             <span className="inline-flex items-center gap-2">
               <span>Pages</span>
-              <LicensePlanBadge feature="pages" label="Personal+" />
+              <LicensePlanBadge feature="pages" label="Starter+" />
             </span>
           }
           description="Loading wildcard deployment preview settings…"
@@ -225,7 +225,7 @@ export function PagesSettingsSection() {
             title={
               <span className="inline-flex items-center gap-2">
                 <span>Pages</span>
-                <LicensePlanBadge feature="pages" label="Personal+" />
+                <LicensePlanBadge feature="pages" label="Starter+" />
               </span>
             }
             description="Each immutable Deployment gets one hostname label under this wildcard Domain."

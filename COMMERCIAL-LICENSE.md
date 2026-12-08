@@ -1,6 +1,6 @@
-# Opfield Paid Key Terms 1.4
+# Opfield Paid Key Terms 1.5
 
-These terms govern Personal, Business, and Enterprise Opfield license keys issued by the **Licensor**. They supplement, and do not modify, the [PolyForm Perimeter License 1.0.1](LICENSE.md).
+These terms govern Starter, Team, Business, and Enterprise Opfield license keys issued by the **Licensor**. They supplement, and do not modify, the [PolyForm Perimeter License 1.0.1](LICENSE.md).
 
 The **Licensor** is Wiolett Systems S.R.L., a limited liability company registered in the Republic of Moldova (IDNO 1026023170738, legal@wiolett.net). References to the Licensor include any later successor to the relevant rights.
 
@@ -10,7 +10,7 @@ Every release includes the [Product Continuity Grant](CONTINUITY-GRANT.md): if O
 
 ## Acceptance
 
-This version applies to Personal, Business, and Enterprise Opfield license keys first issued under it. Previously issued keys remain governed by the terms under which they were issued. By activating or using the key, you accept these terms. If you act on behalf of an organization, you represent that you have authority to accept these terms for that organization.
+This version applies to Starter, Team, Business, and Enterprise Opfield license keys first issued under it. Previously issued keys remain governed by the terms under which they were issued. By activating or using the key, you accept these terms. If you act on behalf of an organization, you represent that you have authority to accept these terms for that organization.
 
 ## Paid-plan access
 

@@ -4,6 +4,7 @@ import {
   LICENSE_PLAN_ENTITLEMENTS,
   LICENSE_PLAN_ENTITLEMENTS_V3,
   LICENSE_PLAN_ENTITLEMENTS_V4,
+  LICENSE_PLAN_ENTITLEMENTS_V5,
   type LicenseStatusView,
 } from './license.types.js';
 import { LicensePolicyService } from './license-policy.service.js';
@@ -21,7 +22,7 @@ const baseStatus = (): LicenseStatusView => ({
   installationId: 'installation-id',
   installationName: 'opfield.example.com',
   expiresAt: null,
-  entitlementsVersion: 5,
+  entitlementsVersion: 6,
   entitlements: LICENSE_PLAN_ENTITLEMENTS.community,
   lastCheckedAt: null,
   lastValidAt: null,
@@ -214,7 +215,7 @@ describe('LicensePolicyService', () => {
     expect(LICENSE_PLAN_ENTITLEMENTS.enterprise.features).toContain('compose-applications');
   });
 
-  it('includes Git push-to-deploy in Business and Enterprise v4 entitlements only', async () => {
+  it('includes Git push-to-deploy in every paid plan from v6, and from Business before it', async () => {
     const business = baseStatus();
     business.plan = 'business';
     business.status = 'valid';
@@ -223,11 +224,33 @@ describe('LicensePolicyService', () => {
 
     await expect(policy.requireFeature('git-push-to-deploy')).resolves.toBeUndefined();
     expect(LICENSE_PLAN_ENTITLEMENTS.community.features).not.toContain('git-push-to-deploy');
-    expect(LICENSE_PLAN_ENTITLEMENTS.personal.features).not.toContain('git-push-to-deploy');
+    for (const plan of ['starter', 'personal', 'team'] as const) {
+      expect(LICENSE_PLAN_ENTITLEMENTS[plan].features).toContain('git-push-to-deploy');
+    }
+    expect(LICENSE_PLAN_ENTITLEMENTS_V5.personal.features).not.toContain('git-push-to-deploy');
+    expect(LICENSE_PLAN_ENTITLEMENTS_V5.business.features).toContain('git-push-to-deploy');
     expect(LICENSE_PLAN_ENTITLEMENTS.business.features).toContain('git-push-to-deploy');
     expect(LICENSE_PLAN_ENTITLEMENTS.enterprise.features).toContain('git-push-to-deploy');
     expect(LICENSE_PLAN_ENTITLEMENTS_V3.business.features).not.toContain('git-push-to-deploy');
     expect(LICENSE_PLAN_ENTITLEMENTS_V3.enterprise.features).not.toContain('git-push-to-deploy');
+  });
+
+  it('builds one at a time on Starter and on a Personal key, without a limit on Team and above', async () => {
+    const limitOf = async (plan: 'community' | 'starter' | 'personal' | 'team' | 'business' | 'enterprise') => {
+      const status = baseStatus();
+      status.plan = plan;
+      status.status = plan === 'community' ? 'community' : 'valid';
+      status.paidLicenseStatus = plan === 'community' ? 'none' : 'valid';
+      status.entitlements = LICENSE_PLAN_ENTITLEMENTS[plan];
+      return new LicensePolicyService({ getStatus: vi.fn(async () => status) } as never).buildConcurrencyLimit();
+    };
+
+    expect(await limitOf('starter')).toBe(1);
+    expect(await limitOf('personal')).toBe(1);
+    expect(await limitOf('team')).toBeNull();
+    expect(await limitOf('business')).toBeNull();
+    expect(await limitOf('enterprise')).toBeNull();
+    expect(await limitOf('community')).toBeNull();
   });
 
   it('keeps legacy paid features available from a canonical v3 cache while denying Compose', async () => {
@@ -300,14 +323,14 @@ describe('LicensePolicyService', () => {
     'ai-scenarios',
     'ai-sandboxes',
     'container-links',
-  ] as const)('requires Personal for the new %s feature in v5', async (feature) => {
+  ] as const)('requires a paid plan for the %s feature', async (feature) => {
     const community = new LicensePolicyService({ getStatus: vi.fn(async () => baseStatus()) } as never);
     await expect(community.hasFeature(feature)).resolves.toBe(false);
     await expect(community.requireFeature(feature)).rejects.toMatchObject({
       code: 'LICENSE_ENTITLEMENT_REQUIRED',
-      details: { feature, requiredPlan: 'personal' },
+      details: { feature, requiredPlan: 'starter' },
     });
-    for (const plan of ['personal', 'business', 'enterprise'] as const) {
+    for (const plan of ['starter', 'personal', 'team', 'business', 'enterprise'] as const) {
       const status: LicenseStatusView = {
         ...baseStatus(),
         plan,
@@ -359,7 +382,7 @@ describe('LicensePolicyService', () => {
     expect(summary).not.toHaveProperty('licenseMetadata');
     expect(summary).not.toHaveProperty('keyLast4');
     expect(summary).not.toHaveProperty('installationId');
-    expect(summary).toMatchObject({ plan: 'community', entitlementsVersion: 5 });
+    expect(summary).toMatchObject({ plan: 'community', entitlementsVersion: 6 });
   });
 });
 

@@ -38,7 +38,7 @@ const state = (): LicenseServerState => ({
   effectivePlan: 'community',
   paidLicenseStatus: 'none',
   graceUntil: null,
-  entitlementsVersion: 5,
+  entitlementsVersion: 6,
   entitlements: LICENSE_PLAN_ENTITLEMENTS.community,
   serverTime: new Date().toISOString(),
 });
@@ -65,7 +65,7 @@ describe('LicenseAttestationVerifier', () => {
       ...payload.state.entitlements,
       features: payload.state.entitlements.features.map(canonicalLicenseFeature),
     }).toEqual(LICENSE_PLAN_ENTITLEMENTS.community);
-    expect(isCanonicalEntitlements('community', payload.state.entitlements)).toBe(true);
+    expect(isCanonicalEntitlements('community', payload.state.entitlements, 5)).toBe(true);
   });
 
   it('pins an Ed25519 production key for every key ID', () => {
