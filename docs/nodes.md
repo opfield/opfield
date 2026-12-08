@@ -23,6 +23,29 @@ Existing `databases` nodes are shown as Storage nodes and are compatible with th
 
 Every node counts toward the plan's managed-node limit, whatever its type and including nodes still pending enrollment. Community allows 25 managed nodes; paid plans have no plan quota. The limit is checked when a node is created, so existing nodes above it keep working.
 
+## Several Roles On One Host
+
+One server can hold several nodes. The nginx, monitoring and relay daemons are separate programs and always could run next to a Docker node. The three `docker-daemon` roles (Docker, Storage, Build Worker) can share a host as well: create a node of each type in Opfield and run each node's setup command on the host, one after another. A host runs at most one node of each role.
+
+Each role is its own `docker-daemon` instance with its own enrollment, configuration, state, service and binary, so each one updates, rolls back and restarts on its own:
+
+| | First `docker-daemon` role on the host | Every further role (`docker`, `storage` or `builder`) |
+|---|---|---|
+| Configuration | `/etc/docker-daemon/config.yaml` | `/etc/docker-daemon-<role>/config.yaml` |
+| State | `/var/lib/docker-daemon` | `/var/lib/docker-daemon-<role>` |
+| Service | `docker-daemon` | `docker-daemon-<role>` |
+| Binary | `/usr/local/bin/docker-daemon` | `/usr/local/bin/docker-daemon-<role>` |
+
+The installer picks the instance from `--mode`: a role that is already installed is updated in place, the first role on a host gets the plain `docker-daemon` names, and any further role gets the names with its role. Nodes installed before this keep their paths and need no reinstall; adding a role never touches the instances already there. A further role needs a `docker-daemon` release that supports instances, and the installer stops before enrollment when the release it would install does not.
+
+What changes when roles share a host:
+
+- **Docker and Storage** use the same Docker Engine. The Docker node does not list, and cannot control, the containers of managed databases, object storage and their backup and copy jobs; the Storage node leaves images it does not use to the Docker node's own [image cleanup](operations.md#docker-image-cleanup). The default storage root of a Storage role added to a host is `/var/lib/docker-daemon-storage/databases`.
+- **Build Worker.** Its registry proxy listens on `127.0.0.1:5444` (`docker.builder.registry_proxy_port`), because the Docker node's proxy owns `127.0.0.1:5443`. Its egress rules are also entered from Docker's `DOCKER-USER` chain, so build steps cannot reach the containers, databases or published ports of the same host. It still has no Docker Engine socket.
+- **Lease watchdog.** The host has one [lease watchdog](#lease-watchdog), shared by its Docker and Storage roles.
+- **Trust.** The roles of one host share its kernel, disks and, for Docker and Storage, its Docker Engine: a host is one trust boundary, whatever the node permissions in Opfield say. Builds run code from a repository, so keep the Build Worker on a host of its own when it builds repositories you do not control.
+- **Resources.** Size the host for everything on it. A build uses the CPU, memory and disk of its Build Worker profile next to the containers and databases of the same host.
+
 ## Host Resource Sizing
 
 Opfield daemons have a small resource footprint compared with the services they manage, so they do not have separate CPU, memory, or disk requirements. Size each host for its operating system and actual workload:
@@ -89,7 +112,7 @@ start_pre() {
 
 No change to the Proxmox container configuration is needed for this.
 
-A Build Worker uses the same Docker installer with `--mode builder`.
+A Build Worker uses the same Docker installer with `--mode builder`. It can share a host with a Docker or Storage node; see [Several Roles On One Host](#several-roles-on-one-host).
 
 **Build Worker priority.** Queued builds go to Build Workers in the order they appear in the Nodes list. The first online worker takes builds until all its parallel slots (Build Worker settings, parallelism) are busy, then the next one does, and so on. To make a worker preferred, drag it higher in the list; to keep one as overflow only, drag it to the bottom. The list order is:
 - top-level folders by their position;
@@ -188,7 +211,7 @@ The GPU must appear as attachable on the node before it can be selected. A devic
 
 ## Lease Watchdog
 
-Docker Availability runs failover in the data plane once a policy is in lease mode (see [Data-Plane Failover](capabilities.md#data-plane-failover-lease-mode)). There, a node that loses its lease must stop its copy of the workload even if the Docker daemon or `dockerd` hangs. The lease watchdog enforces that: `opfield-lease-watchdog` is a separate service on every general Docker node (installer mode `docker`; Build Workers and Storage nodes do not need it).
+Docker Availability runs failover in the data plane once a policy is in lease mode (see [Data-Plane Failover](capabilities.md#data-plane-failover-lease-mode)). There, a node that loses its lease must stop its copy of the workload even if the Docker daemon or `dockerd` hangs. The lease watchdog enforces that: `opfield-lease-watchdog` is a separate service on every general Docker node (installer mode `docker`; Build Workers and Storage nodes do not need it, and a host with several roles has one watchdog for all of them).
 
 - **What it does.** The Docker daemon writes a deadline record for every lease-mode container to a tmpfs directory, `/run/opfield-lease-watchdog`. The watchdog checks those records four times a second and, once a container's lease deadline has passed, kills every process in that container's cgroup without going through the Docker daemon or `dockerd`. It keeps doing so on every pass, so a late start of that container dies too. It stops only containers that have such a record, opens no network listener, and runs as root because it must kill container processes of any user.
 - **Heartbeat.** The watchdog writes a heartbeat every second. A Docker daemon whose watchdog heartbeat is older than 3 seconds does not acquire a lease or start a lease-mode container; when it is older than 10 seconds the daemon treats the watchdog as gone, stops its lease-mode copies, releases their slots, and reports the node as `watchdog_missing`.
@@ -211,7 +234,7 @@ Common daemon setup options:
 | `--host <host>` / `--port <port>` | Alternative to `--opfield` when specifying the Opfield address in separate parts. |
 | `--version <tag>` | Install a specific daemon version (default: the latest stable daemon release, but never older than the installed daemon; see below). |
 | `--user <username>` | Run nginx, Docker, or monitoring daemons as a specific user (see [Running Daemons Without Root](#running-daemons-without-root)). Storage nodes (including legacy database nodes) accept only `--user root`. |
-| `--mode <profile>` | Docker installer only: `docker` (default), `builder`, or `storage`; `databases` is accepted as a legacy alias of the Storage profile. |
+| `--mode <profile>` | Docker installer only: `docker` (default), `builder`, or `storage`; `databases` is accepted as a legacy alias of the Storage profile. On a host that already runs another `docker-daemon` role, the role is installed as its own instance (see [Several Roles On One Host](#several-roles-on-one-host)). |
 | `--builder-egress <profile>` | Docker installer with `--mode builder` only: `internet` (default) permits public dependency downloads while blocking metadata, private, and control-plane ranges; `offline` disables build-step egress. |
 | `--secure-runtime` | Docker installer, `docker` profile only: install [Secure Runtime](#setup-and-compatibility) on an existing install too, and fail when it cannot. A fresh install sets it up anyway. |
 | `--nginx-mode <mode>` / `--skip-nginx` | Nginx installer only: `managed` or `integrate` (see [Nginx Node Modes](#nginx-node-modes)); `--skip-nginx` reuses an installed nginx 1.30.6 or newer. |
@@ -402,7 +425,7 @@ log_format: "json"
 
 In `integrate` mode, the `stub_status_url` may use a local alternate port such as `http://127.0.0.1:8081/nginx_status`.
 
-The Docker daemon reads `/etc/docker-daemon/config.yaml`. Its optional `docker.secure_links.subnet_pool` sets the address range of new secure-link networks (database, storage, and container links):
+The Docker daemon reads `/etc/docker-daemon/config.yaml` (`/etc/docker-daemon-<role>/config.yaml` for a role added to a host that already ran another one, see [Several Roles On One Host](#several-roles-on-one-host)). Its optional `docker.secure_links.subnet_pool` sets the address range of new secure-link networks (database, storage, and container links):
 
 ```yaml
 docker:
@@ -451,7 +474,7 @@ Daemons remove what their own work leaves on the node, with no setting and on ex
 
 - **Every daemon:** temporary binaries of an update or launcher copy that a crash or power loss interrupted (older than an hour, next to the daemon binary and in the launcher state directory). A daemon download larger than 512 MiB is stopped. A partial file of a node **Files** upload (`.opfield-upload-<id>.tmp`) that nobody wrote to for an hour is removed from the directories the daemon wrote such files to; Opfield also cancels an upload whose session expired (30 minutes without a chunk).
 - **nginx nodes,** once an hour: Pages uploads nobody finished for 6 hours, an upload of a Deployment once a newer upload of it starts, and an upload whose release could not be stored; extraction and certificate stages left by a crash; Pages runtime-configuration versions other than the active one and the one before it (each Pages publication added one before 2.12.3); certificate versions that are neither current, the most recent other one, written within the last hour, nor named by a config (each renewal added one); denial pages of revoked previews older than 30 days, when the managed default HTTPS server is installed; and proxy caches of routes the node no longer serves, also inside nginx's private `/tmp` when its service has `PrivateTmp`. Pages leaves 10 % of the node's filesystem free (at most 4 GiB): a release that would go below it is refused, and Opfield retries it later.
-- **Build Workers:** image scans unpack into the build's own directory, which the build's disk limit counts and the build removes, and the vulnerability database lives in `/var/lib/docker-daemon/builder/grype-db` with only its current schema. Shortly after start and every six hours while no build runs, the worker removes job, secret and Pages build directories a crash left, scanner temp directories in `/tmp` older than an hour, and its BuildKit cache and image store.
+- **Build Workers:** image scans unpack into the build's own directory, which the build's disk limit counts and the build removes, and the vulnerability database lives in `builder/grype-db` under the daemon's state directory (`/var/lib/docker-daemon`, or `/var/lib/docker-daemon-builder` on a host shared with another role) with only its current schema. Shortly after start and every six hours while no build runs, the worker removes job, secret and Pages build directories a crash left, scanner temp directories in `/tmp` older than an hour, and its BuildKit cache and image store.
 
 Opfield also removes, every hour, Pages releases an ingress node still stores for Deployments that were deleted. The certificate and private key of a deleted certificate, or of one no route on the node uses any more, leave the node 24 hours after that (a grace period, so a route moved back keeps it): Opfield removes them every hour, a few minutes after it starts, and when the node reconnects, and keeps retrying while the node is offline. Certificates of deleted routes that earlier releases left on nodes are removed by the same pass after the update.
 
@@ -538,7 +561,7 @@ For a Storage node, use the installer rather than preparing filesystems manually
 sudo ./scripts/setup-daemon.sh --type storage
 ```
 
-It rejects a host that cannot complete the same fixed-size storage lifecycle used at runtime: preallocate and format an ext4 image, attach a free loop device, mount and write it, grow the image and filesystem, then unmount and detach it. It also verifies the local Docker Engine before enrollment. Failed probes clean their temporary mount, loop attachment, and image before the installer exits. The Storage profile then uses fixed-size preallocated ext4 images under `/var/lib/docker-daemon/databases` by default (or the configured external mount), so each managed database, object storage volume, and backup workspace has a hard storage limit without reformatting the VM disk.
+It rejects a host that cannot complete the same fixed-size storage lifecycle used at runtime: preallocate and format an ext4 image, attach a free loop device, mount and write it, grow the image and filesystem, then unmount and detach it. It also verifies the local Docker Engine before enrollment. Failed probes clean their temporary mount, loop attachment, and image before the installer exits. The Storage profile then uses fixed-size preallocated ext4 images under `/var/lib/docker-daemon/databases` by default (`/var/lib/docker-daemon-storage/databases` when the Storage role was added to a host that already ran another `docker-daemon` role; or the configured external mount), so each managed database, object storage volume, and backup workspace has a hard storage limit without reformatting the VM disk.
 
 VM and bare-metal hosts normally expose the required loop and mount capabilities directly. An LXC Storage node is supported only when its outer host explicitly passes `/dev/loop-control` plus a loop-device pool and permits loop block devices and mounts. The installer detects an ordinary LXC guest without those capabilities and stops before enrollment with that remediation; it never falls back to an unbounded Docker volume. Each managed database, object storage member and running backup holds one loop device while it exists (as does each disk-image volume on a Docker node), so size the passed pool for all of them: when it is exhausted, a create fails with "node has no free loop device", and the daemon releases devices left by deleted instances on its own.
 

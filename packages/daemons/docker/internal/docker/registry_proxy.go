@@ -38,9 +38,15 @@ import (
 const (
 	registryRelayOwnerKind = "registry_secure_link"
 	registryProxyAddress   = "127.0.0.1"
-	registryProxyPort      = 5443
 	registryProxyServer    = "127.0.0.1"
+	// registryProxyControlPort is the port Opfield names in every registry binding.
+	registryProxyControlPort = 5443
 )
+
+// registryProxyPort is the loopback port the proxy listens on: 5443, which the image names of the internal registry
+// carry, except for a Build Worker configured with another one (docker.builder.registry_proxy_port) because a
+// docker-profile daemon of the same host owns 5443. A Build Worker names the proxy only to its own BuildKit.
+var registryProxyPort = registryProxyControlPort
 
 var registryRepositoryPattern = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$`)
 
@@ -124,7 +130,7 @@ func (m *dockerRegistryProxyManager) sync(command *pb.SyncDockerRegistryBindings
 		if input == nil || !proxySecureLinkIDPattern.MatchString(input.BindingId) || input.RelayOwnerKind != registryRelayOwnerKind || input.RelayOwnerId != input.BindingId {
 			return registryProxyStatus{}, errors.New("invalid registry relay binding identity")
 		}
-		if input.LocalAddress != registryProxyAddress || input.LocalPort != registryProxyPort {
+		if input.LocalAddress != registryProxyAddress || input.LocalPort != registryProxyControlPort {
 			return registryProxyStatus{}, errors.New("registry proxy endpoint is immutable")
 		}
 		if !registryRepositoryPattern.MatchString(input.Repository) {

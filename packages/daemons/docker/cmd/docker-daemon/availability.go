@@ -116,7 +116,7 @@ func runAvailabilityCommand(args []string, stdout, stderr io.Writer) int {
 func availabilityControlSocket() (string, error) {
 	path := os.Getenv("DOCKER_DAEMON_CONFIG")
 	if path == "" {
-		path = "/etc/docker-daemon/config.yaml"
+		path = currentInstance().ConfigPath()
 	}
 	cfg, err := config.Load(path)
 	if err != nil {

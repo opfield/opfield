@@ -10,6 +10,8 @@ import (
 	"github.com/moby/moby/api/types/container"
 	imagetypes "github.com/moby/moby/api/types/image"
 	mobyclient "github.com/moby/moby/client"
+
+	"github.com/opfield/opfield/docker-daemon/internal/config"
 )
 
 // A database or storage node runs only Opfield's engines, and Opfield cannot
@@ -49,6 +51,11 @@ func (p *DockerPlugin) runStorageImageSweep(ctx context.Context) {
 }
 
 func (p *DockerPlugin) sweepStorageImages(ctx context.Context, sweep *storageImageSweep, now time.Time) {
+	// With a docker-profile daemon on the same host the engine also holds the images of user workloads, which
+	// Opfield cleans up through that node (the kept image of a container, a deployment's rollback slot).
+	if instance, err := config.CurrentInstance(); err != nil || config.SharesEngineWithDockerProfile(instance) {
+		return
+	}
 	images, err := p.client.cli.ImageList(ctx, mobyclient.ImageListOptions{All: true})
 	if err != nil {
 		p.logger.Debug("unused image sweep skipped: image list failed", "error", err)

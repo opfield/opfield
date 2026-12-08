@@ -1004,14 +1004,17 @@ func launcherStateDirFromEnvironment(executable string) string {
 	if value := strings.TrimSpace(launcherEnv(LauncherStateDirEnv, legacyLauncherStateDirEnv)); value != "" {
 		return value
 	}
-	switch filepath.Base(executable) {
-	case "docker-daemon":
+	switch base := filepath.Base(executable); {
+	case base == "docker-daemon":
 		return "/var/lib/docker-daemon"
-	case "nginx-daemon":
+	case strings.HasPrefix(base, "docker-daemon-"):
+		// A further docker-daemon of the host, named after its role.
+		return "/var/lib/" + base
+	case base == "nginx-daemon":
 		return "/var/lib/nginx-daemon"
-	case "monitoring-daemon":
+	case base == "monitoring-daemon":
 		return "/var/lib/monitoring-daemon"
-	case "relay-supervisor":
+	case base == "relay-supervisor":
 		// legacy-name: legacycompat.StateRoot-relay-supervisor until the relay supervisor moved it — remove once every node reports none
 		return hostrename.Resolve(hostrename.Pair{Old: legacycompat.StateRoot + "-relay-supervisor", New: "/var/lib/opfield-relay"})
 	default:

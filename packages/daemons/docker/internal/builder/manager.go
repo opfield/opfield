@@ -484,7 +484,7 @@ func (m *Manager) run(ctx context.Context, command *pb.DockerBuildCommand) {
 	}
 	m.status(command, "building")
 	metadataPath := filepath.Join(jobDir, "build-metadata.json")
-	imageRef := "127.0.0.1:5443/" + command.GetOutputRepository() + ":" + command.GetOutputTag()
+	imageRef := RegistryProxyHost + "/" + command.GetOutputRepository() + ":" + command.GetOutputTag()
 	build := m.build
 	if command.GetOutputKind() == "pages_archive" {
 		build = m.buildPages

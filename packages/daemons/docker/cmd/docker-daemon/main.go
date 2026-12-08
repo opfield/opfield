@@ -66,9 +66,10 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	instance := currentInstance()
 	if err := lifecycle.BootstrapLauncher(lifecycle.LauncherSpec{
 		DaemonType: "docker",
-		StateDir:   "/var/lib/docker-daemon",
+		StateDir:   instance.StateDir(),
 		ChildArgs:  os.Args[1:],
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: launcher unavailable; continuing in direct mode: %v\n", err)
@@ -76,7 +77,7 @@ func main() {
 	// Default: run the daemon
 	configPath := os.Getenv("DOCKER_DAEMON_CONFIG")
 	if configPath == "" {
-		configPath = "/etc/docker-daemon/config.yaml"
+		configPath = instance.ConfigPath()
 	}
 
 	logger := setupLogger("info", "json")
@@ -89,7 +90,7 @@ func main() {
 		os.Exit(1)
 	}
 	logger = setupLogger(cfg.LogLevel, cfg.LogFormat)
-	logger.Info("starting docker-daemon", "version", Version, "config", configPath)
+	logger.Info("starting docker-daemon", "version", Version, "config", configPath, "instance", string(instance))
 
 	plugin := docker.NewDockerPlugin(cfg)
 
@@ -128,7 +129,7 @@ func main() {
 func runMountVolumeImages(args []string) int {
 	flags := flag.NewFlagSet("mount-volume-images", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
-	stateDir := flags.String("state-dir", "/var/lib/docker-daemon", "daemon state directory")
+	stateDir := flags.String("state-dir", currentInstance().StateDir(), "daemon state directory")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -147,7 +148,7 @@ func runMountVolumeImages(args []string) int {
 func runHoldLinkListeners(args []string) int {
 	flags := flag.NewFlagSet("hold-link-listeners", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
-	stateDir := flags.String("state-dir", "/var/lib/docker-daemon", "daemon state directory")
+	stateDir := flags.String("state-dir", currentInstance().StateDir(), "daemon state directory")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -258,7 +259,7 @@ func setupLogger(level, format string) *slog.Logger {
 
 func runInstall() {
 	if len(os.Args) < 4 {
-		fmt.Fprintf(os.Stderr, "Usage: docker-daemon install --opfield <address> --opfield-cert-sha256 <sha256:hex> [--mode builder] [--docker-socket <host>]\n  %s\n", lifecycle.InstallTokenUsage)
+		fmt.Fprintf(os.Stderr, "Usage: docker-daemon install --opfield <address> --opfield-cert-sha256 <sha256:hex> [--mode builder] [--docker-socket <host>]\n  %s\n  %s names a further docker-daemon of the host (docker, storage, or builder); it has its own configuration, state and service.\n", lifecycle.InstallTokenUsage, config.InstanceEnv)
 		os.Exit(1)
 	}
 
@@ -297,8 +298,9 @@ func runInstall() {
 		os.Exit(1)
 	}
 
-	configDir := "/etc/docker-daemon"
-	configPath := configDir + "/config.yaml"
+	instance := currentInstance()
+	configDir := instance.ConfigDir()
+	configPath := instance.ConfigPath()
 	if mode != "builder" && dockerSocket == "" {
 		dockerSocket = detectDockerSocket()
 	}
@@ -317,21 +319,21 @@ func runInstall() {
 		dockerConfig = "  mode: \"builder\"\n"
 	}
 	configContent := fmt.Sprintf(`opfield:
-  address: "%s"
-  token: "%s"
-  cert_sha256: "%s"
+  address: "%[1]s"
+  token: "%[2]s"
+  cert_sha256: "%[3]s"
 
 tls:
-  ca_cert: "/etc/docker-daemon/certs/ca.pem"
-  client_cert: "/etc/docker-daemon/certs/node.pem"
-  client_key: "/etc/docker-daemon/certs/node-key.pem"
+  ca_cert: "%[4]s/certs/ca.pem"
+  client_cert: "%[4]s/certs/node.pem"
+  client_key: "%[4]s/certs/node-key.pem"
 
-state_dir: "/var/lib/docker-daemon"
+state_dir: "%[5]s"
 log_level: "info"
 log_format: "json"
 
 docker:
-%s`, address, token, certSHA256, dockerConfig)
+%[6]s`, address, token, certSHA256, configDir, instance.StateDir(), dockerConfig)
 
 	if err := os.WriteFile(configPath, []byte(configContent), 0600); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to write config: %v\n", err)
@@ -341,14 +343,14 @@ docker:
 	fmt.Printf("Config written to %s\n", configPath)
 
 	// Create systemd service unit
-	serviceContent := dockerDaemonSystemdUnitForMode(mode)
-	servicePath := "/etc/systemd/system/docker-daemon.service"
+	serviceContent := dockerDaemonSystemdUnitForMode(instance, mode)
+	servicePath := "/etc/systemd/system/" + instance.ServiceName()
 	if err := os.WriteFile(servicePath, []byte(serviceContent), 0644); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to write systemd unit: %v\n", err)
-		fmt.Println("You can start the daemon manually: docker-daemon run")
+		fmt.Printf("You can start the daemon manually: %s run\n", instance.BinaryPath())
 	} else {
 		fmt.Printf("Systemd service written to %s\n", servicePath)
-		fmt.Println("Enable and start: systemctl enable --now docker-daemon")
+		fmt.Printf("Enable and start: systemctl enable --now %s\n", instance.Name())
 	}
 }
 
@@ -364,22 +366,36 @@ func detectDockerSocket() string {
 }
 
 func dockerDaemonSystemdUnit() string {
-	return dockerDaemonSystemdUnitForMode("")
+	return dockerDaemonSystemdUnitForMode("", "")
 }
 
-func dockerDaemonSystemdUnitForMode(mode string) string {
+func dockerDaemonSystemdUnitForMode(instance config.Instance, mode string) string {
 	if mode == "builder" {
-		return dockerDaemonSystemdUnitForDockerUnit("")
+		return dockerDaemonSystemdUnitForDockerUnit(instance, "")
 	}
-	return dockerDaemonSystemdUnitForDockerUnit(detectDockerSystemdUnit())
+	return dockerDaemonSystemdUnitForDockerUnit(instance, detectDockerSystemdUnit())
 }
 
-func dockerDaemonSystemdUnitForDockerUnit(unit string) string {
+// currentInstance is the instance this process runs as; an unknown name ends the process.
+func currentInstance() config.Instance {
+	instance, err := config.CurrentInstance()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	return instance
+}
+
+func dockerDaemonSystemdUnitForDockerUnit(instance config.Instance, unit string) string {
 	after := "network-online.target"
 	wants := "network-online.target"
 	if unit != "" {
 		after += " " + unit
 		wants += " " + unit
+	}
+	environment := "Environment=DOCKER_DAEMON_CONFIG=" + instance.ConfigPath()
+	if instance != "" {
+		environment += "\nEnvironment=" + config.InstanceEnv + "=" + string(instance)
 	}
 	return fmt.Sprintf(`[Unit]
 Description=Opfield Docker Daemon
@@ -388,17 +404,17 @@ Wants=%s
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/docker-daemon run
+ExecStart=%s run
 Restart=always
 RestartSec=5
-Environment=DOCKER_DAEMON_CONFIG=/etc/docker-daemon/config.yaml
+%s
 # Link sockets outlive a daemon restart in the file descriptor store.
 FileDescriptorStoreMax=4096
 NotifyAccess=main
 
 [Install]
 WantedBy=multi-user.target
-`, after, wants)
+`, after, wants, instance.BinaryPath(), environment)
 }
 
 func detectDockerSystemdUnit() string {
