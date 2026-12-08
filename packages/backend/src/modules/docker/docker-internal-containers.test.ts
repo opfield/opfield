@@ -13,7 +13,10 @@ describe('Opfield internal containers', () => {
     const user = { Id: 'u', Labels: {} };
     const containers = [
       user,
-      { Id: 'pg', Labels: { 'net.opfield.managed-database.id': 'db1', 'net.opfield.managed-database.type': 'postgres' } },
+      {
+        Id: 'pg',
+        Labels: { 'net.opfield.managed-database.id': 'db1', 'net.opfield.managed-database.type': 'postgres' },
+      },
       { Id: 's3', Labels: { 'net.opfield.managed-storage.id': 'st1' } },
       { Id: 'helper', Labels: { 'net.opfield.availability.helper': '1' } },
       { Id: 'copy', Labels: { 'net.opfield.managed': 'storage-copy-runner' } },
