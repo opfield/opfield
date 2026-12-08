@@ -1665,6 +1665,9 @@ LOG_ALLOW=(
   '^daemon\(base\): .*"msg":"(migration transfer stream disconnected|session ended, reconnecting)"'
   '^daemon\(base\): .*"msg":"relay endpoint registration disconnected".*endpoint policy was revoked'
   '^daemon\(base\): .*"msg":"proxy secure-link streams failing".*resume rejected'
+  # Opfield restarts in the rollback and the second update; a candidate daemon's transfer stream finds its port closed
+  # until the app listens again.
+  '^daemon: .*"msg":"migration transfer stream disconnected".*dial tcp [^"]*:9443: connect: connection refused'
 )
 
 workload_script() {
@@ -2020,6 +2023,8 @@ kill_cut_check() {
     skip "${label}: cut mid-response reaches the client as an error" "the kill of ${unit} did not cut the request ($(stat -c %s "${base}.out") bytes, still receiving)"
   fi
   stop_background "kill-${label}"
+  # Opfield shows the node online until it notices the lost session; let it notice before waiting for the node.
+  sleep 10
   wait_for 180 "${unit} back online" node_online "$node"
   check "${label}: node back online after the kill" "$(node_status "$node")" node_online "$node"
   wait_for 120 "route ${SECURE_LINK_DOMAIN}" sl_ok
@@ -2862,6 +2867,9 @@ main() {
   : >"$WORK/results.txt"
   write_helpers
   snapshot_host
+  # A base with the Opfield layout installs there. In the earlier directory it would start its own host move two
+  # minutes after it started and refuse the update of step 2 while it moves.
+  if version_at_least "$BASE" "$FIRST_OPFIELD_LAYOUT"; then INSTALL_DIR="$OPFIELD_DIR"; fi
   PROJECT="$(basename "$INSTALL_DIR")"
   echo "$PROJECT" >"$WORK/project"
   trap on_exit EXIT
