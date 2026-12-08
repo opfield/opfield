@@ -37,6 +37,16 @@ describe('poolBurnMultiplier', () => {
     expect(poolBurnMultiplier(accounts, [reading('a', 0.9), reading('b', 0)], now)).toBeCloseTo(2);
   });
 
+  it('keeps an exhausted window counted until its reset after the account stopped syncing', () => {
+    expect(poolBurnMultiplier(accounts, [reading('a', 0.9), reading('b', 0, { expired: true })], now)).toBeCloseTo(2);
+  });
+
+  it('ignores a model window of the same reading that has already reset', () => {
+    const reset = { ...reading('a', 0), modelBucket: 'fable', resetAt: new Date(now.getTime() - 60_000) };
+    const pool = [{ ...accounts[0], modelIds: ['fable'] }];
+    expect(poolBurnMultiplier(pool, [reading('a', 0.9), reset], now)).toBe(1);
+  });
+
   it('stays at the ceiling when no account has a current reading', () => {
     expect(
       poolBurnMultiplier(accounts, [reading('a', 0.9, { expired: true }), reading('b', 0.7, { expired: true })], now)

@@ -5,6 +5,8 @@ import { type InferenceCoreHealthIdentity, inferenceCoreHealthIdentitySchema } f
 const logger = createChildLogger('InferenceCoreClient');
 
 const REQUEST_TIMEOUT_MS = 5_000;
+/** Account listings probe every pool account's quota on a cold cache. */
+const ACCOUNT_LIST_TIMEOUT_MS = 30_000;
 
 /** Provider row as the core's management API reports it (no secrets). */
 export interface CoreProviderRow {
@@ -301,7 +303,12 @@ export class InferenceCoreClient {
     /** Accounts the core will not use until they are signed in again. */
     reauthRequired: Set<string>;
   } | null> {
-    const response = await this.request('GET', `/api/oauth/accounts?provider=${encodeURIComponent(provider)}&quota=1`);
+    const response = await this.request(
+      'GET',
+      `/api/oauth/accounts?provider=${encodeURIComponent(provider)}&quota=1`,
+      undefined,
+      ACCOUNT_LIST_TIMEOUT_MS
+    );
     if (!response || response.status !== 200 || !response.body || typeof response.body !== 'object') return null;
     const body = response.body as { activeAccountId?: unknown; accounts?: unknown };
     const quotas = new Map<string, unknown>();
@@ -408,9 +415,9 @@ export class InferenceCoreClient {
 
   /** ChatGPT pool accounts as the core reports them (emails are masked upstream). */
   async listCoreCodexAccounts(): Promise<unknown[] | null> {
-    const response = await this.request('GET', '/api/codex-auth/accounts');
+    const response = await this.request('GET', '/api/codex-auth/accounts', undefined, ACCOUNT_LIST_TIMEOUT_MS);
     if (!response || response.status !== 200) return null;
-    const accounts = (response.body as { accounts?: unknown }).accounts;
+    const accounts = (response.body as { accounts?: unknown } | null)?.accounts;
     return Array.isArray(accounts) ? accounts : null;
   }
 

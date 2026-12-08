@@ -725,7 +725,8 @@ export class InferenceProviderService {
         hasQuotaHistory: quotaState.hasQuotaHistory,
         hasCurrentQuotaExhaustion: quotaState.hasCurrentQuotaExhaustion,
         hasHardUnknownReason: connection.status === 'unavailable' && connection.healthReason !== null,
-        accountReauth: error instanceof InferenceCoreAccountReauthError,
+        // A reconnect that finished while this sync ran set pending; the parked verdict it read is older.
+        accountReauth: error instanceof InferenceCoreAccountReauthError && connection.status !== 'pending',
       });
       await this.db
         .update(inferenceProviderConnections)
@@ -774,6 +775,9 @@ export class InferenceProviderService {
     }
     // A failed token refresh leaves the account parked in the core until it is signed in again.
     // Its last reading can still look healthy, so the core's verdict wins over any cached quota.
+    if (parked === null) {
+      logger.warn('The inference core did not report this connection account sign-in', { connectionId: connection.id });
+    }
     if (parked) {
       throw new InferenceCoreAccountReauthError(
         'The inference core could not refresh this account sign-in. Reconnect the account to resume sync and routing'
@@ -800,7 +804,7 @@ export class InferenceProviderService {
         const quotas = await client.coreCodexQuota();
         const raw = quotas?.[accountId];
         // The provider-wide report describes the core's active account only; never stamp it on another one.
-        if (quotas && !(raw && typeof raw === 'object')) return [];
+        if (!(raw && typeof raw === 'object')) return [];
         if (raw && typeof raw === 'object') {
           const quota = raw as Record<string, unknown>;
           return coreQuotaToWindows({
@@ -823,24 +827,24 @@ export class InferenceProviderService {
     if (target?.kind === 'core-oauth' && typeof accountId === 'string' && accountId) {
       // The provider report describes the core's active account only. With several accounts of one provider it
       // would stamp that account's usage on every connection, so each connection reads its own account row.
-      if (accounts && accounts.quotas.size > 0) {
-        const ownQuota = accounts.quotas.get(accountId);
-        // The core tried and failed to read this account. Its last reading may come back with the
-        // failure; storing an old one would put it on screen and in routing as if it were current.
-        const failure = accounts.failures.get(accountId);
-        if (failure && !isRecentCoreQuotaReading(ownQuota)) {
-          throw new InferenceCoreClientError(`The inference core could not read this account's quota (${failure})`);
-        }
-        const [own] = parseCoreQuotaReports({
-          reports: [{ provider: providerRef, quota: ownQuota }],
-        });
-        if (own) return coreQuotaToWindows(own);
-        if (failure) {
-          throw new InferenceCoreClientError(`The inference core could not read this account's quota (${failure})`);
-        }
-        const describesThisAccount = accounts.quotas.size === 1 || accounts.activeAccountId === accountId;
-        if (!describesThisAccount) return [];
+      // Without the core's row for this account nothing describes it; the provider report may be another account.
+      if (!accounts?.quotas.has(accountId)) return [];
+      const ownQuota = accounts.quotas.get(accountId);
+      // The core tried and failed to read this account. Its last reading may come back with the
+      // failure; storing an old one would put it on screen and in routing as if it were current.
+      const failure = accounts.failures.get(accountId);
+      if (failure && !isRecentCoreQuotaReading(ownQuota)) {
+        throw new InferenceCoreClientError(`The inference core could not read this account's quota (${failure})`);
       }
+      const [own] = parseCoreQuotaReports({
+        reports: [{ provider: providerRef, quota: ownQuota }],
+      });
+      if (own) return coreQuotaToWindows(own);
+      if (failure) {
+        throw new InferenceCoreClientError(`The inference core could not read this account's quota (${failure})`);
+      }
+      const describesThisAccount = accounts.quotas.size === 1 || accounts.activeAccountId === accountId;
+      if (!describesThisAccount) return [];
     }
     return report ? coreQuotaToWindows(report) : [];
   }

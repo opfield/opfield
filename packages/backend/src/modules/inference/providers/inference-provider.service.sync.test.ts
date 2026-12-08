@@ -6,13 +6,19 @@ import { InferenceProviderService } from './inference-provider.service.js';
 
 type Row = Record<string, unknown>;
 
-/** Sync of one core-managed account against a core whose discovery fails, as it does with every account parked. */
-function harness(providerId: 'anthropic' | 'openai', core: { parked: boolean }) {
+/**
+ * Sync of one core-managed account. By default the core's discovery fails, as it does with every account parked.
+ */
+function harness(
+  providerId: 'anthropic' | 'openai',
+  core: { parked: boolean; discovery?: boolean },
+  status = 'healthy'
+) {
   let row: Row = {
     id: 'conn-1',
     providerId,
     authType: 'oauth',
-    status: 'healthy',
+    status,
     healthReason: null,
     lastSyncedAt: new Date(Date.now() - 3_600_000),
     minimumRemainingPercent: 1,
@@ -39,8 +45,15 @@ function harness(providerId: 'anthropic' | 'openai', core: { parked: boolean }) 
       reauthRequired: new Set(core.parked ? ['acc-1'] : []),
     })),
     coreProviderLiveModels: vi.fn(async () => {
+      if (core.discovery) return [];
       throw new InferenceCoreClientError('Core provider test failed');
     }),
+    listCoreProviders: vi.fn(async () => [{ name: providerId }]),
+    listCoreModels: vi.fn(async () => ({})),
+    coreProviderQuotas: vi.fn(async () => ({
+      reports: [{ provider: providerId, quota: { fiveHourPercent: 10 } }],
+    })),
+    coreCodexQuota: vi.fn(async () => ({})),
   };
   const service = new InferenceProviderService(
     db as never,
@@ -50,7 +63,10 @@ function harness(providerId: 'anthropic' | 'openai', core: { parked: boolean }) 
     { requireClient: async () => client } as never
   );
   vi.spyOn(service, 'getConnection').mockImplementation(async () => row as never);
-  return { service, client, row: () => row };
+  const internals = service as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  vi.spyOn(internals, 'persistModels').mockResolvedValue(undefined);
+  const persistQuota = vi.spyOn(internals, 'persistQuota').mockResolvedValue(undefined);
+  return { service, client, persistQuota, row: () => row };
 }
 
 describe('core connection sync', () => {
@@ -67,5 +83,24 @@ describe('core connection sync', () => {
     await service.syncConnection('conn-1', true);
     expect(row().status).toBe('stale');
     expect(row().syncLastError).toBe('Core provider test failed');
+  });
+
+  it('does not park an account whose reconnect finished while the sync ran', async () => {
+    const { service, row } = harness('anthropic', { parked: true }, 'pending');
+    await service.syncConnection('conn-1', true);
+    expect(row().status).not.toBe('reauth_required');
+  });
+
+  it('returns a parked account to routing once the core lists it as signed in', async () => {
+    const { service, row } = harness('anthropic', { parked: false, discovery: true }, 'reauth_required');
+    await service.syncConnection('conn-1', true);
+    expect(row().status).toBe('healthy');
+    expect(row().healthReason).toBeNull();
+  });
+
+  it('never gives a ChatGPT account the active account quota when the core has no reading of its own', async () => {
+    const { service, persistQuota } = harness('openai', { parked: false, discovery: true });
+    await service.syncConnection('conn-1', true);
+    expect(persistQuota).toHaveBeenCalledWith('conn-1', []);
   });
 });
