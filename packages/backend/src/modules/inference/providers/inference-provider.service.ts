@@ -12,13 +12,12 @@ import {
   inferenceProviderSettings,
   inferenceQuotaSnapshots,
 } from '@/db/schema/index.js';
-import type { InferenceConnectionStatus } from '@/db/schema/inference-providers.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import { pruneInferenceQuotaSnapshots, QUOTA_READ_LIMIT } from '@/services/inference-usage-retention.js';
 import { providerApiMonthlySpend } from '../accounting/inference-provider-budget.js';
-import { InferenceCoreClientError } from '../core/inference-core.client.js';
+import { InferenceCoreAccountReauthError, InferenceCoreClientError } from '../core/inference-core.client.js';
 import type { InferenceCoreBridgeService } from '../core/inference-core-bridge.service.js';
 import {
   buildCoreProviderConfig,
@@ -53,6 +52,7 @@ import {
   type InferenceModelMetadataSource,
   inheritFamilyMetadata,
   isRecentCoreQuotaReading,
+  isStrongSyncBlockStatus,
   latestQuota,
   latestValidQuota,
   nextRoutingOrder,
@@ -60,6 +60,9 @@ import {
   serializeConnection,
   serializeModel,
   serializeQuota,
+  shouldPreserveSyncBarrier,
+  syncFailureStatus,
+  syncSuccessStatus,
   validateBaseUrl,
 } from './inference-provider.service.helpers.js';
 import type {
@@ -708,6 +711,7 @@ export class InferenceProviderService {
         hasQuotaHistory: quotaState.hasQuotaHistory,
         hasCurrentQuotaExhaustion: quotaState.hasCurrentQuotaExhaustion,
         hasHardUnknownReason: connection.status === 'unavailable' && connection.healthReason !== null,
+        accountReauth: error instanceof InferenceCoreAccountReauthError,
       });
       await this.db
         .update(inferenceProviderConnections)
@@ -770,7 +774,7 @@ export class InferenceProviderService {
       // A failed token refresh leaves the account parked in the core until it is signed in again.
       // Its last reading can still look healthy, so the core's verdict wins over any cached quota.
       if (accounts?.reauthRequired.has(accountId)) {
-        throw new InferenceCoreClientError(
+        throw new InferenceCoreAccountReauthError(
           'The inference core could not refresh this account sign-in. Reconnect the account to resume sync and routing'
         );
       }
@@ -1108,41 +1112,6 @@ function sameMetadataValue(left: unknown, right: unknown): boolean {
     return left.length === right.length && left.every((value) => right.includes(value));
   }
   return left === right;
-}
-
-function isStrongSyncBlockStatus(status: InferenceConnectionStatus): boolean {
-  return ['disabled', 'reauth_required', 'cooldown'].includes(status);
-}
-
-function syncFailureStatus(
-  status: InferenceConnectionStatus,
-  input: {
-    hasLastSyncedAt: boolean;
-    hasQuotaHistory: boolean;
-    hasCurrentQuotaExhaustion: boolean;
-    hasHardUnknownReason: boolean;
-  }
-): InferenceConnectionStatus {
-  if (isStrongSyncBlockStatus(status)) return status;
-  if (status === 'unavailable') {
-    if (input.hasCurrentQuotaExhaustion || input.hasHardUnknownReason || !input.hasQuotaHistory) return status;
-    return 'stale';
-  }
-  return input.hasLastSyncedAt || input.hasQuotaHistory ? 'stale' : 'unavailable';
-}
-
-function syncSuccessStatus(
-  status: InferenceConnectionStatus,
-  quotaStatus: InferenceConnectionStatus
-): InferenceConnectionStatus {
-  return isStrongSyncBlockStatus(status) ? status : quotaStatus;
-}
-
-function shouldPreserveSyncBarrier(
-  previousStatus: InferenceConnectionStatus,
-  nextStatus: InferenceConnectionStatus
-): boolean {
-  return isStrongSyncBlockStatus(previousStatus) || (previousStatus === 'unavailable' && nextStatus === 'unavailable');
 }
 
 /** Core management rejections surface their message; transport failures stay generic. */

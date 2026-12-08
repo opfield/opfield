@@ -53,6 +53,14 @@ export class InferenceCoreClientError extends Error {
   }
 }
 
+/** The core parked this account until it is signed in again. */
+export class InferenceCoreAccountReauthError extends InferenceCoreClientError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InferenceCoreAccountReauthError';
+  }
+}
+
 /**
  * Private client for the managed core container. Talks to the container's
  * network alias on the installer-managed Compose network only; the core never
