@@ -206,6 +206,10 @@ export function HostingResourcesTab({
     operation: HostingOperation;
   } | null>(null);
   const displayedRetry = useRetainedDialogValue(retryTarget, Boolean(retryTarget));
+  // Without a Guest Agent the retry needs an SSH connection, unless the failed attempt kept Opfield's install key.
+  const retryNeedsSsh =
+    !displayedRetry?.resource.capabilities.bootstrap.available &&
+    displayedRetry?.operation.result?.installKeyRetained !== true;
   const [retrySsh, setRetrySsh] = useState("");
   const [sshOptions, setSshOptions] = useState<Array<{ value: string; label: string }>>([]);
   // The retry target whose SSH connections have loaded; the dialog opens with them.
@@ -409,7 +413,9 @@ export function HostingResourcesTab({
           ["create", "install"].includes(currentOperation.action) &&
           hasScope(`hosting:resources:recover:${resource.id}`) &&
           hasScope(`nodes:manage:${currentOperation.nodeId}`) &&
-          (resource.capabilities.bootstrap.available || hasScope("integrations:ssh:use"));
+          (resource.capabilities.bootstrap.available ||
+            currentOperation.result?.installKeyRetained === true ||
+            hasScope("integrations:ssh:use"));
         return (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -586,8 +592,11 @@ export function HostingResourcesTab({
           <DialogDescription>
             Install the daemon again on {displayedRetry?.resource.name}. The existing node and VM
             are reused; no new VM is ordered.
+            {displayedRetry?.operation.result?.installKeyRetained === true &&
+              !displayedRetry.resource.capabilities.bootstrap.available &&
+              " Opfield connects with the install key it put on this VM."}
           </DialogDescription>
-          {!displayedRetry?.resource.capabilities.bootstrap.available && (
+          {retryNeedsSsh && (
             <SettingsControlRow
               title="Trusted SSH connection"
               description="Choose a connection to this VM."
@@ -607,10 +616,7 @@ export function HostingResourcesTab({
             </Button>
             <Button
               pending={pending === `${displayedRetry?.resource.id}:install`}
-              disabled={
-                Boolean(pending) ||
-                (!displayedRetry?.resource.capabilities.bootstrap.available && !retrySsh)
-              }
+              disabled={Boolean(pending) || (retryNeedsSsh && !retrySsh)}
               onClick={() => void retryInstall()}
             >
               Retry installation

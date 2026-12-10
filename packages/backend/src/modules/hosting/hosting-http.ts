@@ -411,8 +411,8 @@ export class HostingHttpClient implements HostingHttp {
                 status === 403 &&
                 this.connection.provider === 'digitalocean' &&
                 method === 'POST' &&
-                url.pathname === '/v2/droplets'
-                  ? 'DigitalOcean denied VM creation (HTTP 403). Check droplet:create and tag:create on the API token, and the team role permissions.'
+                (url.pathname === '/v2/droplets' || url.pathname === '/v2/account/keys')
+                  ? 'DigitalOcean denied VM creation (HTTP 403). Check droplet:create, tag:create and the ssh_key scopes on the API token, and the team role permissions.'
                   : responseErrorMessage(status);
               const fail = (detail = message) =>
                 reject(new HostingProviderError(status, method !== 'GET' && status >= 500, detail));

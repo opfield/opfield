@@ -303,7 +303,7 @@ export interface HostingProviderAdapter {
    * label) to the current form. Metadata only, never recreates. Returns whether anything was written.
    */
   rewriteLegacyMarker?(resource: HostingResourceSnapshot): Promise<boolean>;
-  /** Providers without user data: delete the one-time SSH install key registered for `marker`. Idempotent. */
+  /** Delete the one-time SSH install key registered in the provider account for `marker`. Idempotent. */
   releaseInstallKey?(marker: string): Promise<{ deleted: number }>;
   action(
     resource: HostingResourceSnapshot,

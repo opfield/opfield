@@ -497,6 +497,11 @@ export class HostkeyHostingAdapter implements HostingProviderAdapter {
     };
   }
 
+  /** HOSTKEY takes the install key with the order itself and registers no account key: nothing to delete. */
+  async releaseInstallKey(_marker: string): Promise<{ deleted: number }> {
+    return { deleted: 0 };
+  }
+
   async action(resource: HostingResourceSnapshot, input: HostingActionRequest): Promise<HostingProviderOperation> {
     if (input.action === 'resize' || input.action === 'recover')
       throw new AppError(

@@ -253,6 +253,8 @@ const hostingRoutes = [
     path: '/operations/{id}/retry-install',
     tags: [TAG],
     summary: 'Retry the node installation of a hosting operation',
+    description:
+      'Installs again on the same VM and pending node of a failed create or install operation; nothing is ordered. Without a Guest Agent channel it needs `sshConnectorId`, unless the failed operation has `result.installKeyRetained`: Opfield then connects with the install key it put on the VM when ordering it.',
     request: { params: IdParams, ...jsonBody(RetryInstallSchema) },
     responses: accepted('The operation'),
   }),

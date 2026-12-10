@@ -27,8 +27,8 @@ import type { User } from '@/types.js';
 import { type HostingProvisionInput, HostingProvisionSchema } from './hosting.schemas.js';
 import {
   buildHostingBootstrap,
-  hostingInstallFailureMessage,
-  parseHostingInstallResult,
+  CLOUD_INIT_INSTALL_TIMEOUT_MS,
+  cloudInitInstallVerdict,
   validateHostingOpfieldAddress,
 } from './hosting-bootstrap.js';
 import type { HostingConnectorRow, HostingConnectorsService } from './hosting-connectors.service.js';
@@ -62,8 +62,10 @@ import {
 import {
   createSshInstallKey,
   HostingSshInstaller,
+  type InstallResultRead,
   initialSshInstallState,
   installFailure,
+  retryInstallTransport,
   rotateSshInstallToken,
   SSH_INSTALL_TOKEN_TTL_MS,
   type SshInstallKey,
@@ -73,6 +75,23 @@ import { allocateProxmoxPool } from './proxmox-allocation.js';
 import { reserveProxmoxQuota } from './proxmox-quota.js';
 
 type BootstrapPayload = { script: string; create: HostingCreateRequest; ssh?: SshInstallKey };
+/** All a failed installation keeps of its bootstrap: the install key that is still on its server. */
+type RetainedInstallKey = { ssh: SshInstallKey };
+
+/**
+ * Providers that put a public key on the server they create. Every VM ordered there gets a one-time Opfield install key:
+ * CloudBlast installs over it; on the others, which run the installer from user data, Opfield reads the installer's
+ * result over it, and a failed installation keeps it so Retry installation can run without other access to the VM.
+ */
+const INSTALL_KEY_PROVIDERS = ['cloudblast', 'digitalocean', 'hetzner', 'hostkey'] as const;
+/** Providers that run the bootstrap themselves at first boot (cloud-init user data, a post-install hook). */
+const USER_DATA_PROVIDERS = ['digitalocean', 'hetzner', 'hostkey'] as const;
+function includesProvider(list: readonly string[], provider: string): boolean {
+  return list.includes(provider);
+}
+function isInstallerRunning(read: InstallResultRead | null): boolean {
+  return Boolean(read?.reachable && read.running);
+}
 const BOOTSTRAP_TTL_MS = 60 * 60 * 1000;
 const CREDIT_REJECTED_MESSAGE =
   'HOSTKEY rejected account credit payment. Pay this order invoice in HOSTKEY; Opfield will continue automatically once it is paid. No replacement VM will be ordered.';
@@ -134,7 +153,17 @@ export class HostingProvisioningService {
     >,
     private readonly snapshots?: ResourceSnapshotStore
   ) {
-    this.sshInstall = new HostingSshInstaller({ operations, ssh, audit });
+    this.sshInstall = new HostingSshInstaller({
+      operations,
+      ssh,
+      audit,
+      retainKey: (row) => {
+        const key = row.encryptedBootstrap ? this.payload(row).ssh : undefined;
+        if (!key) return null;
+        const retained: RetainedInstallKey = { ssh: key };
+        return JSON.stringify(this.crypto.encryptString(JSON.stringify(retained)));
+      },
+    });
   }
   private readonly sshInstall: HostingSshInstaller;
 
@@ -335,16 +364,23 @@ export class HostingProvisioningService {
             ipConfig = `ip=${allocation.ipAddress}/${prefix},gw=${profile.gateway}`;
           }
         }
-        // Providers without user data install over SSH with a one-time key and a short-lived token.
+        // Every VM ordered from a provider that takes a public key gets the operation's one-time install key.
         const sshKey =
-          connector.provider === 'cloudblast' && !existing ? createSshInstallKey(`gw-${operationId}`) : undefined;
-        const created = sshKey
-          ? await this.nodeService.create(nodeInput, user.id, tx, { enrollmentTokenTtlMs: SSH_INSTALL_TOKEN_TTL_MS })
-          : await this.nodeService.create(nodeInput, user.id, tx);
+          includesProvider(INSTALL_KEY_PROVIDERS, connector.provider) && !existing
+            ? createSshInstallKey(`gw-${operationId}`)
+            : undefined;
+        // CloudBlast has no user data: it installs over SSH later, with a short-lived token rotated at dispatch.
+        const created =
+          connector.provider === 'cloudblast' && sshKey
+            ? await this.nodeService.create(nodeInput, user.id, tx, { enrollmentTokenTtlMs: SSH_INSTALL_TOKEN_TTL_MS })
+            : await this.nodeService.create(nodeInput, user.id, tx);
+        const userData = !existing && includesProvider(USER_DATA_PROVIDERS, connector.provider);
         const script = buildHostingBootstrap({
-          // CloudBlast's SSH comes up while cloud-init still runs apt; Proxmox guests seeded from image storage
-          // are installed after the fact.
-          waitForCloudInit: connector.provider === 'proxmox' ? !proxmoxProfile?.imageStorage : true,
+          // Proxmox guests seeded from image storage are installed by cloud-init; a cloned legacy template is installed
+          // after the fact and waits for cloud-init first. Cloud-init runs user data itself and must never be waited for.
+          waitForCloudInit: connector.provider === 'proxmox' ? !proxmoxProfile?.imageStorage : !userData,
+          deliveredAsUserData: userData,
+          ...(userData && sshKey ? { installKeyToRemove: sshKey.publicKey } : {}),
           role: acceptedRequest.role,
           opfieldAddress,
           token: created.enrollmentToken,
@@ -353,8 +389,9 @@ export class HostingProvisioningService {
           relayServicePort,
           requireCleanHost: !existing,
           operationMarker: `gw-${operationId}`,
-          // Cloud-init runs this installer unobserved; Opfield reads its result through the guest agent.
-          reportResult: connector.provider === 'proxmox' && !existing && Boolean(proxmoxProfile?.imageStorage),
+          // Cloud-init runs this installer unobserved; Opfield reads its result through the guest agent or the install key.
+          reportResult:
+            userData || (connector.provider === 'proxmox' && !existing && Boolean(proxmoxProfile?.imageStorage)),
           installers,
         });
         const payload: BootstrapPayload = {
@@ -412,6 +449,18 @@ export class HostingProvisioningService {
     return JSON.parse(this.crypto.decryptString(JSON.parse(row.encryptedBootstrap))) as BootstrapPayload;
   }
 
+  /** The install key a failed operation kept because it is still on the server; undefined when there is none. */
+  private retainedInstallKey(row: HostingOperationRow): SshInstallKey | undefined {
+    if (row.phase !== 'failed' || !row.encryptedBootstrap || row.result?.installKeyRetained !== true) return undefined;
+    return (JSON.parse(this.crypto.decryptString(JSON.parse(row.encryptedBootstrap))) as RetainedInstallKey).ssh;
+  }
+
+  /** The operation installs over its own install key: CloudBlast creation, or a retry that uses a kept install key. */
+  private installsOverKey(row: HostingOperationRow, connector: HostingConnectorRow): boolean {
+    if (row.action === 'create') return connector.provider === 'cloudblast';
+    return row.result?.installTransport === 'install-key' && Boolean(sshInstallState(row));
+  }
+
   async retryInstall(id: string, input: { idempotencyKey: string; sshConnectorId?: string }, user: User) {
     await this.operations.get(id, user);
     const [original] = await this.db.select().from(hostingOperations).where(eq(hostingOperations.id, id));
@@ -463,12 +512,15 @@ export class HostingProvisioningService {
         'HOSTING_RESOURCE_IDENTITY_CONFLICT',
         'The original installation resource is no longer available'
       );
-    if (!resource.snapshot.capabilities.bootstrap.available && !input.sshConnectorId)
-      throw new AppError(
-        409,
-        'HOSTING_INSTALL_TRANSPORT_REQUIRED',
-        'Select a trusted SSH connection for this existing VM'
-      );
+    // A VM Opfield ordered keeps the install key of its failed installation: the retry uses it when nothing else is
+    // chosen, and in any case removes it from the server once the installer succeeds.
+    const installKey = this.retainedInstallKey(original);
+    const viaInstallKey =
+      retryInstallTransport({
+        guestAgent: resource.snapshot.capabilities.bootstrap.available,
+        sshConnectorId: input.sshConnectorId,
+        installKeyRetained: Boolean(installKey),
+      }) === 'install-key';
     if (resource.snapshot.powerState !== 'running')
       throw new AppError(409, 'HOSTING_VM_STOPPED', 'Start the existing VM before retrying its installation');
     if (input.sshConnectorId) assertHostingScope(user.scopes, 'integrations:ssh:use');
@@ -518,14 +570,42 @@ export class HostingProvisioningService {
           relayServicePort: previous.role === 'relay' ? previous.relayServicePort : undefined,
           operationMarker: marker,
           expectedOperationMarker: marker,
+          ...(installKey ? { installKeyToRemove: installKey.publicKey } : {}),
           installers,
         });
-        const payload: BootstrapPayload = { script, create: { ...previous, marker, userData: script } };
+        const payload: BootstrapPayload = {
+          script,
+          create: { ...previous, marker, userData: script },
+          ...(installKey ? { ssh: installKey } : {}),
+        };
+        // The key moves to this attempt: a failure keeps it here, a success removes it from the server.
+        if (installKey)
+          await tx
+            .update(hostingOperations)
+            .set({ encryptedBootstrap: null, updatedAt: new Date() })
+            .where(eq(hostingOperations.id, original.id));
+        const pinned = sshInstallState(original);
         return {
           nodeId: pending.id,
           encryptedBootstrap: JSON.stringify(this.crypto.encryptString(JSON.stringify(payload))),
           bootstrapExpiresAt: new Date(Date.now() + BOOTSTRAP_TTL_MS),
-          result: { retryOf: original.id, bootstrapMarker: marker },
+          result: {
+            retryOf: original.id,
+            bootstrapMarker: marker,
+            ...(installKey
+              ? {
+                  ...(viaInstallKey ? { installTransport: 'install-key' } : {}),
+                  // The provider account key went with the original operation; the server's host key stays pinned.
+                  sshInstall: {
+                    ...initialSshInstallState(),
+                    providerKey: 'deleted',
+                    ...(pinned?.address && pinned.hostFingerprint
+                      ? { address: pinned.address, hostFingerprint: pinned.hostFingerprint, pinnedAt: pinned.pinnedAt }
+                      : {}),
+                  },
+                }
+              : {}),
+          },
         };
       }
     );
@@ -839,7 +919,10 @@ export class HostingProvisioningService {
             ? { code: 'HOSTING_RELAY_PORT_UNREACHABLE', message: row.errorMessage ?? 'The relay port does not answer' }
             : {
                 code: 'HOSTING_BOOTSTRAP_EXPIRED',
-                message: 'Installation expired; retry installation on this VM without ordering a replacement',
+                message:
+                  row.phase === 'installing' && isInstallerRunning(this.sshInstall.lastResultRead(row.id))
+                    ? 'The node installer was still running on the VM when the one-hour installation deadline passed. Retry installation on this VM without ordering a replacement.'
+                    : 'The node did not enroll within the one-hour installation deadline. Retry installation on this VM without ordering a replacement.',
               }
         );
         return;
@@ -1310,20 +1393,37 @@ export class HostingProvisioningService {
           await this.operations.update(row, { phase: 'enrolling' });
           return;
         }
-        // An installer that failed ends the operation with its own error; one that never reports ends at the
-        // bootstrap deadline (bootstrapExpiresAt, checked above on every pass).
-        const content = adapter.installResult ? await adapter.installResult(resource) : null;
-        const result = content ? parseHostingInstallResult(content) : null;
-        if (result && result.marker === `gw-${row.id}` && result.exitCode !== 0) {
+        const installingSince = Number(row.result?.installingSince);
+        if (!Number.isFinite(installingSince) || installingSince <= 0) {
+          await this.operations.update(row, { result: { ...row.result, installingSince: Date.now() } });
+          return;
+        }
+        // The installer's result is read through the guest agent, or over the install key the VM was ordered with.
+        // A failed installer ends the operation with its own error at once; see cloudInitInstallVerdict for the rest.
+        const deadline = installingSince + CLOUD_INIT_INSTALL_TIMEOUT_MS;
+        let content: string | null = null;
+        let read: InstallResultRead | null = null;
+        const key = this.payload(row).ssh;
+        if (adapter.installResult) content = await adapter.installResult(resource);
+        else if (key) {
+          // The verdict at the timeout needs a read made after it.
+          ({ row, read } = await this.sshInstall.readResult(row, resource, key, Date.now() >= deadline ? deadline : 0));
+          if (read?.reachable) content = read.content;
+        }
+        const verdict = cloudInitInstallVerdict({
+          marker: `gw-${row.id}`,
+          installingSince,
+          now: Date.now(),
+          content,
+          read: read ?? (key ? this.sshInstall.lastResultRead(row.id) : null),
+        });
+        if (verdict) {
           if (row.nodeId)
             await this.db
               .update(nodes)
               .set({ enrollmentTokenHash: null, enrollmentTokenSelector: null })
               .where(and(eq(nodes.id, row.nodeId), eq(nodes.status, 'pending')));
-          await this.sshInstall.finish(adapter, row, 'failed', undefined, {
-            code: 'HOSTING_INSTALL_FAILED',
-            message: hostingInstallFailureMessage(result),
-          });
+          await this.sshInstall.finish(adapter, row, 'failed', undefined, verdict);
         }
         return;
       }
@@ -1338,8 +1438,7 @@ export class HostingProvisioningService {
       // token expired, fails so it can be retried by hand.
       if (
         row.dispatchStartedAt &&
-        connector.provider === 'cloudblast' &&
-        row.action === 'create' &&
+        this.installsOverKey(row, connector) &&
         !this.sshInstall.isInFlight(row.id) &&
         !(await this.enrollmentObserved(row))
       ) {
@@ -1372,11 +1471,12 @@ export class HostingProvisioningService {
         dispatchStartedAt: null,
         errorCode: null,
         errorMessage: null,
+        result: { ...row.result, installingSince: Date.now() },
       });
       return;
     }
     if (resource.powerState !== 'running') return;
-    if (connector.provider === 'cloudblast' && row.action === 'create') {
+    if (this.installsOverKey(row, connector)) {
       const payload = this.payload(row);
       if (!payload.ssh)
         throw new AppError(409, 'HOSTING_INSTALL_TRANSPORT_REQUIRED', 'The one-time SSH install key is unavailable');
@@ -1460,13 +1560,18 @@ export class HostingProvisioningService {
     }
   }
 
-  /** Built at SSH dispatch time so the embedded token is fresh (30 min) instead of the reservation token. */
+  /**
+   * Built at SSH dispatch time so the embedded token is fresh (30 min) instead of the reservation token. A retry
+   * installs on the server its original operation marked, not on a clean one.
+   */
   private async sshInstallScript(row: HostingOperationRow, connector: HostingConnectorRow): Promise<string> {
     const input = acceptedProvisionInput(row.request);
     const opfieldAddress = (await this.nodeService.getOpfieldEnrollmentTargets()).public.address;
     if (!opfieldAddress)
       throw new AppError(409, 'HOSTING_OPFIELD_NOT_READY', 'Configure a reachable Opfield enrollment endpoint');
     validateHostingOpfieldAddress(opfieldAddress, connector.provider === 'proxmox');
+    const retryMarker =
+      row.action === 'install' && typeof row.result?.bootstrapMarker === 'string' ? row.result.bootstrapMarker : null;
     return buildHostingBootstrap({
       // SSH comes up while cloud-init still runs apt on the new server.
       waitForCloudInit: true,
@@ -1476,8 +1581,9 @@ export class HostingProvisioningService {
       token: await rotateSshInstallToken(this.db, row.nodeId!),
       relayAddress: input.role === 'relay' ? input.relayAddress : undefined,
       relayServicePort: input.role === 'relay' ? input.relayServicePort : undefined,
-      requireCleanHost: true,
-      operationMarker: `gw-${row.id}`,
+      ...(retryMarker
+        ? { operationMarker: retryMarker, expectedOperationMarker: retryMarker }
+        : { requireCleanHost: true, operationMarker: `gw-${row.id}` }),
       installers: await resolveHostingInstallers(input.role),
     });
   }

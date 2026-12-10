@@ -452,14 +452,16 @@ export class HostingOperationsService {
     phase: 'ready' | 'failed',
     result?: Record<string, unknown>,
     error?: { code: string; message: string },
-    finalize?: (tx: DrizzleTransaction, updated: HostingOperationRow) => Promise<void>
+    finalize?: (tx: DrizzleTransaction, updated: HostingOperationRow) => Promise<void>,
+    /** What a failed installation keeps of its encrypted bootstrap: only its install key, for Retry installation. */
+    retainedBootstrap: string | null = null
   ) {
     const patch: OperationPatch = {
       phase,
       result: result ? { ...row.result, ...result } : row.result,
       errorCode: error?.code ?? null,
       errorMessage: error?.message ?? null,
-      encryptedBootstrap: null,
+      encryptedBootstrap: phase === 'failed' ? retainedBootstrap : null,
       bootstrapExpiresAt: null,
       completedAt: new Date(),
       leaseExpiresAt: new Date(Date.now() + HOSTING_OPERATION_LEASE_MS),

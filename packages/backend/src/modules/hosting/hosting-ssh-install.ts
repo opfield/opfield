@@ -9,6 +9,12 @@ import type { AuditService } from '@/modules/audit/audit.service.js';
 import type { ExternalSshService } from '@/modules/integrations/external-ssh.service.js';
 import { isSshOperationCancelled } from '@/modules/integrations/external-ssh-transport.js';
 import { createNodeEnrollmentToken, nodeEnrollmentTokenExpiresAt } from '@/modules/nodes/node-enrollment-token.js';
+import {
+  HOSTING_INSTALL_LOCK_FILE,
+  HOSTING_INSTALL_RESULT_FILE,
+  INSTALL_KEY_REMOVED as KEY_REMOVED,
+  sshKeyRemovalCommand,
+} from './hosting-bootstrap.js';
 import type { HostingOperationRow, HostingOperationsService } from './hosting-operations.service.js';
 import type { HostingProviderAdapter, HostingResourceSnapshot } from './hosting-provider.types.js';
 
@@ -17,7 +23,6 @@ export const SSH_INSTALL_TOKEN_TTL_MS = 30 * 60 * 1000;
 const SSH_USER = 'root';
 const MAX_PROVIDER_KEY_ATTEMPTS = 20;
 const MAX_GUEST_KEY_ATTEMPTS = 3;
-const KEY_REMOVED = 'OPFIELD_INSTALL_KEY_REMOVED';
 
 /** Private key lives only in the operation's encrypted bootstrap payload, which finish() clears. */
 export type SshInstallKey = { privateKey: string; publicKey: string };
@@ -89,22 +94,25 @@ function lastDiagnosticLine(diagnostics: string): string {
   return line.length > 300 ? `${line.slice(0, 300)}…` : line;
 }
 
+export { sshKeyRemovalCommand };
+
+/**
+ * How a retried installation reaches its VM: the provider's guest agent, else the chosen SSH connection, else the
+ * install key the failed attempt kept on the VM. Without any of them the retry is refused before anything is reserved.
+ */
+export function retryInstallTransport(input: {
+  guestAgent: boolean;
+  sshConnectorId?: string;
+  installKeyRetained: boolean;
+}): 'guest-agent' | 'ssh-connector' | 'install-key' {
+  if (input.guestAgent) return 'guest-agent';
+  if (input.sshConnectorId) return 'ssh-connector';
+  if (input.installKeyRetained) return 'install-key';
+  throw new AppError(409, 'HOSTING_INSTALL_TRANSPORT_REQUIRED', 'Select a trusted SSH connection for this existing VM');
+}
+
 export function initialSshInstallState(): SshInstallState {
   return { providerKey: 'pending', providerKeyAttempts: 0, guestKey: 'pending', guestKeyAttempts: 0 };
-}
-function keyBlob(publicKey: string): string {
-  const blob = publicKey.trim().split(/\s+/)[1] ?? '';
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(blob)) throw new AppError(500, 'HOSTING_SSH_KEY_INVALID', 'Invalid install key');
-  return blob;
-}
-/** Removes exactly this one-time key and prints a sentinel only when it is gone. */
-export function sshKeyRemovalCommand(publicKey: string): string {
-  const blob = keyBlob(publicKey);
-  return [
-    'f="$HOME/.ssh/authorized_keys"',
-    `if [ -f "$f" ]; then grep -vF '${blob}' "$f" > "$f.opfield" ; cat "$f.opfield" > "$f"; rm -f "$f.opfield"; fi`,
-    `if [ ! -f "$f" ] || ! grep -qF '${blob}' "$f"; then echo ${KEY_REMOVED}; fi`,
-  ].join('\n');
 }
 /** The installer runs from a private temp file (it carries the enrollment token), never from stdin. */
 export function sshInstallCommand(script: string, publicKey: string): string {
@@ -147,7 +155,40 @@ type Deps = {
   operations: Pick<HostingOperationsService, 'update' | 'dispatch' | 'finish'>;
   ssh: Pick<ExternalSshService, 'readHostKeyForHosting' | 'executeWithKeyForHosting'>;
   audit: Pick<AuditService, 'log'>;
+  /**
+   * The operation's install key, encrypted on its own, for a failed operation to keep: the key is still on the server,
+   * and Retry installation uses it instead of a separate SSH connection. Null when the operation has no install key.
+   */
+  retainKey?: (row: HostingOperationRow) => string | null;
 };
+
+/** What a read of the guest's installation state over the install key found. */
+export type InstallResultRead =
+  /** `keyRefused`: the server answered and refused the install key (the installer removes it once it succeeded). */
+  | { reachable: false; reason: string; keyRefused?: boolean }
+  | { reachable: true; content: string | null; running: boolean };
+
+const INSTALLER_RUNNING = 'OPFIELD_INSTALLER_RUNNING';
+/** A cloud-init installation is read over SSH at most this often. */
+export const INSTALL_RESULT_READ_INTERVAL_MS = 30_000;
+
+/** Prints the result file, then a sentinel while a bootstrap still holds the installation lock. Reads only. */
+export function installResultReadCommand(): string {
+  return [
+    `cat ${HOSTING_INSTALL_RESULT_FILE} 2>/dev/null || true`,
+    `if [ -e ${HOSTING_INSTALL_LOCK_FILE} ] && command -v flock >/dev/null 2>&1 && ! flock -n ${HOSTING_INSTALL_LOCK_FILE} true; then echo ${INSTALLER_RUNNING}; fi`,
+  ].join('\n');
+}
+
+export function parseInstallResultRead(stdout: string): { content: string | null; running: boolean } {
+  const lines = stdout.split('\n');
+  const running = lines.some((line) => line.trim() === INSTALLER_RUNNING);
+  const content = lines
+    .filter((line) => line.trim() !== INSTALLER_RUNNING)
+    .join('\n')
+    .trim();
+  return { content: content || null, running };
+}
 
 /**
  * Installs Opfield on a server created without user data: SSH as root with the operation's one-time key,
@@ -156,6 +197,8 @@ type Deps = {
 export class HostingSshInstaller {
   /** Operations whose SSH session runs in this process; a dispatched one missing here lost its session. */
   private readonly inFlight = new Set<string>();
+  /** When each operation's guest was last read for an installation result, so a tick every few seconds stays cheap. */
+  private readonly resultReads = new Map<string, { at: number; read: InstallResultRead }>();
 
   constructor(private readonly deps: Deps) {}
 
@@ -183,6 +226,92 @@ export class HostingSshInstaller {
     });
   }
 
+  /**
+   * The server's public address with its SSH host key, trusted on first use and pinned in the operation; a later
+   * different address stops the operation. `waiting` says what the server does not offer yet.
+   */
+  private async pin(
+    row: HostingOperationRow,
+    resource: HostingResourceSnapshot
+  ): Promise<{ row: HostingOperationRow } | { waiting: string }> {
+    const state = sshInstallState(row) ?? initialSshInstallState();
+    const direct = resource.addresses.filter((address) => address.direct).map((address) => address.ip);
+    const address = direct.find((ip) => !ip.includes(':')) ?? direct[0];
+    if (!address) return { waiting: 'Waiting for the new server to receive a public address' };
+    if (state.address && normalizeIp(state.address) !== normalizeIp(address))
+      throw new AppError(
+        409,
+        'HOSTING_SSH_TARGET_CHANGED',
+        'The server address changed after its SSH host key was pinned; no installer was sent'
+      );
+    if (state.hostFingerprint) return { row: state.address ? row : await this.save(row, { ...state, address }) };
+    let hostFingerprint: string;
+    try {
+      hostFingerprint = await this.deps.ssh.readHostKeyForHosting(address);
+    } catch (error) {
+      if (error instanceof AppError && error.statusCode === 403) throw error;
+      return { waiting: 'Waiting for SSH on the new server' };
+    }
+    row = await this.save(row, { ...state, address, hostFingerprint, pinnedAt: new Date().toISOString() });
+    await this.audit(row, 'hosting.install.ssh_host_key_pinned', { address, hostFingerprint });
+    return { row };
+  }
+
+  /**
+   * Reads, over the operation's install key, the result a cloud-init bootstrap left on the server and whether one is
+   * still running. Sends nothing that changes the server. At most once per INSTALL_RESULT_READ_INTERVAL_MS per
+   * operation, unless the last read is older than `freshAfter` (a deadline that needs a read made after it); an
+   * unreachable server is a read result, not an error. A changed host key still stops the operation.
+   */
+  async readResult(
+    row: HostingOperationRow,
+    resource: HostingResourceSnapshot,
+    key: SshInstallKey,
+    freshAfter = 0
+  ): Promise<{ row: HostingOperationRow; read: InstallResultRead | null }> {
+    const last = this.resultReads.get(row.id);
+    if (last && last.at >= freshAfter && Date.now() - last.at < INSTALL_RESULT_READ_INTERVAL_MS)
+      return { row, read: null };
+    let read: InstallResultRead;
+    let pinned: { row: HostingOperationRow } | { waiting: string };
+    try {
+      pinned = await this.pin(row, resource);
+    } catch (error) {
+      if (!(error instanceof AppError) || error.code === 'HOSTING_SSH_TARGET_CHANGED') throw error;
+      // Egress policy refusing the address: nothing to read, and nothing that ends the installation by itself.
+      pinned = { waiting: error.message };
+    }
+    if ('waiting' in pinned) read = { reachable: false, reason: pinned.waiting };
+    else {
+      row = pinned.row;
+      const state = sshInstallState(row)!;
+      try {
+        const output = await this.deps.ssh.executeWithKeyForHosting({
+          address: state.address!,
+          username: SSH_USER,
+          privateKey: key.privateKey,
+          hostFingerprint: state.hostFingerprint!,
+          prepare: async () => installResultReadCommand(),
+        });
+        read = { reachable: true, ...parseInstallResultRead(output.stdout) };
+      } catch (error) {
+        if (error instanceof AppError && error.code === 'HOSTING_SSH_HOST_KEY_MISMATCH') throw error;
+        read = {
+          reachable: false,
+          reason: error instanceof AppError ? error.message : 'Opfield could not connect to the server over SSH',
+          ...(error instanceof AppError && error.code === 'SSH_AUTHENTICATION_FAILED' ? { keyRefused: true } : {}),
+        };
+      }
+    }
+    this.resultReads.set(row.id, { at: Date.now(), read });
+    return { row, read };
+  }
+
+  /** The last result read of an operation, if any. */
+  lastResultRead(operationId: string): InstallResultRead | null {
+    return this.resultReads.get(operationId)?.read ?? null;
+  }
+
   /** One installation tick on a running server. Anything before `prepare` provably sent nothing. */
   async install(
     row: HostingOperationRow,
@@ -192,28 +321,11 @@ export class HostingSshInstaller {
     adapter: HostingProviderAdapter,
     signal?: AbortSignal
   ): Promise<HostingOperationRow> {
-    let state = sshInstallState(row) ?? initialSshInstallState();
-    const direct = resource.addresses.filter((address) => address.direct).map((address) => address.ip);
-    const address = direct.find((ip) => !ip.includes(':')) ?? direct[0];
-    if (!address) return this.wait(row, 'Waiting for the new server to receive a public address');
-    if (state.address && normalizeIp(state.address) !== normalizeIp(address))
-      throw new AppError(
-        409,
-        'HOSTING_SSH_TARGET_CHANGED',
-        'The server address changed after its SSH host key was pinned; no installer was sent'
-      );
-    if (!state.hostFingerprint) {
-      let hostFingerprint: string;
-      try {
-        hostFingerprint = await this.deps.ssh.readHostKeyForHosting(address);
-      } catch (error) {
-        if (error instanceof AppError && error.statusCode === 403) throw error;
-        return this.wait(row, 'Waiting for SSH on the new server');
-      }
-      state = { ...state, address, hostFingerprint, pinnedAt: new Date().toISOString() };
-      row = await this.save(row, state);
-      await this.audit(row, 'hosting.install.ssh_host_key_pinned', { address, hostFingerprint });
-    }
+    const pinned = await this.pin(row, resource);
+    if ('waiting' in pinned) return this.wait(row, pinned.waiting);
+    row = pinned.row;
+    let state = sshInstallState(row)!;
+    const address = state.address!;
     let output: { exitCode: number | null; stdout: string; stderr?: string };
     this.inFlight.add(row.id);
     try {
@@ -246,6 +358,18 @@ export class HostingSshInstaller {
         return row;
       }
       const code = error instanceof AppError ? error.code : '';
+      // A retry reaches a server that has run for a while: a refused install key was removed from it, and waiting
+      // for it would only end at the installation deadline.
+      if (
+        (error as { sent?: boolean }).sent === false &&
+        code === 'SSH_AUTHENTICATION_FAILED' &&
+        row.action === 'install'
+      )
+        return this.finish(adapter, row, 'failed', undefined, {
+          code: 'HOSTING_INSTALL_KEY_REFUSED',
+          message:
+            "The server no longer accepts Opfield's install key (it was removed from root's authorized_keys). Retry installation with a trusted SSH connection to this VM.",
+        });
       if ((error as { sent?: boolean }).sent === false && code !== 'HOSTING_SSH_HOST_KEY_MISMATCH')
         return this.wait(
           row,
@@ -334,17 +458,22 @@ export class HostingSshInstaller {
     result?: Record<string, unknown>,
     error?: { code: string; message: string }
   ) {
+    this.resultReads.delete(row.id);
     if (sshInstallState(row) && sshInstallState(row)!.providerKey !== 'deleted' && adapter)
       row = await this.releaseProviderKey(row, adapter);
     const state = sshInstallState(row);
+    // A failed installation keeps its install key while the server may still hold it, for Retry installation.
+    const retained =
+      phase === 'failed' && state && state.guestKey !== 'removed' ? (this.deps.retainKey?.(row) ?? null) : null;
+    const outcome = retained ? { ...result, installKeyRetained: true } : result;
     if (!state || state.providerKey === 'deleted' || state.providerKeyAttempts >= MAX_PROVIDER_KEY_ATTEMPTS)
-      return this.deps.operations.finish(row, phase, result, error);
+      return this.deps.operations.finish(row, phase, outcome, error, undefined, retained);
     return this.save(
       row,
-      { ...state, deferred: { phase, result, error } },
+      { ...state, deferred: { phase, result: outcome, error } },
       {
         phase: 'unknown',
-        encryptedBootstrap: null,
+        encryptedBootstrap: retained,
         errorCode: 'HOSTING_SSH_KEY_CLEANUP_PENDING',
         errorMessage: 'Waiting to delete the one-time SSH install key from the provider account',
       }
@@ -366,7 +495,14 @@ export class HostingSshInstaller {
       if (current.providerKey !== 'deleted' && current.providerKeyAttempts < MAX_PROVIDER_KEY_ATTEMPTS)
         return { row, done: true };
       const { deferred: _deferred, ...recorded } = current;
-      await this.deps.operations.finish(row, outcome.phase, { ...outcome.result, sshInstall: recorded }, outcome.error);
+      await this.deps.operations.finish(
+        row,
+        outcome.phase,
+        { ...outcome.result, sshInstall: recorded },
+        outcome.error,
+        undefined,
+        outcome.result?.installKeyRetained ? row.encryptedBootstrap : null
+      );
       return { row, done: true };
     }
     if (state.exitCode !== undefined && state.providerKey !== 'deleted')

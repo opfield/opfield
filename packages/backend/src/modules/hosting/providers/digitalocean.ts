@@ -37,8 +37,12 @@ const MARKER_PATTERN = /^gw-[0-9a-f-]{36}$/;
 const TOKEN_INFO_PATH = '/v1/oauth/token/info';
 const INVENTORY_SCOPES = ['account:read', 'droplet:read'];
 const CATALOG_SCOPES = ['regions:read', 'sizes:read', 'image:read'];
+// ssh_key: every droplet Opfield orders gets the operation's one-time install key, registered under the marker.
 const CREATE_SCOPES = [
   'droplet:create',
+  'ssh_key:create',
+  'ssh_key:read',
+  'ssh_key:delete',
   'tag:create',
   'droplet:read',
   'tag:read',
@@ -563,24 +567,71 @@ export class DigitalOceanHostingAdapter implements HostingProviderAdapter {
   async validateCreate(): Promise<void> {
     requireCapability(scopeCapability(await this.scopes(true), CREATE_SCOPES));
   }
+  /** Install keys are named by the operation marker, so a lost response never registers a second key. */
+  private async installKeys(marker: string): Promise<string[]> {
+    const keys = await this.listPage('/v2/account/keys', 'ssh_keys', (value) => {
+      const object = record(value);
+      return { id: id(object.id), name: optionalString(object.name) };
+    });
+    return keys.filter((key) => key.name === marker).map((key) => key.id);
+  }
   async create(request: HostingCreateRequest): Promise<HostingProviderOperation> {
     await this.validateCreate();
     const image = input(request.image);
     const numericImage = /^\d+$/.test(image) ? Number(image) : null;
     if (numericImage !== null && (!Number.isSafeInteger(numericImage) || numericImage < 1)) return invalid();
+    const marker = input(request.marker);
+    if (!MARKER_PATTERN.test(marker)) return invalid();
+    // The install key goes in as an account key: DigitalOcean then e-mails no root password, and Opfield can reach the
+    // droplet to read a failed installer's result and to retry it.
+    let keyId: string | undefined;
+    if (request.sshPublicKey !== undefined) {
+      const publicKey = input(request.sshPublicKey);
+      keyId = (await this.installKeys(marker))[0];
+      if (!keyId) {
+        const created = await this.request<unknown>('/v2/account/keys', {
+          method: 'POST',
+          body: { name: marker, public_key: publicKey },
+        });
+        keyId = mutationResponse(() => id(record(record(created).ssh_key).id));
+      }
+    }
     const body = {
       name: input(request.name),
       region: input(request.location),
       size: input(request.size),
       image: numericImage ?? image,
       user_data: text(request.userData),
-      tags: [input(request.marker)],
+      tags: [marker],
+      ...(keyId ? { ssh_keys: [/^\d+$/.test(keyId) ? Number(keyId) : keyId] } : {}),
     };
-    const payload = await this.request<unknown>('/v2/droplets', { method: 'POST', body });
+    let payload: unknown;
+    try {
+      payload = await this.request<unknown>('/v2/droplets', { method: 'POST', body });
+    } catch (error) {
+      // A definite rejection created nothing: do not leave the one-time key registered.
+      if (keyId && error instanceof HostingProviderError && !error.outcomeUnknown)
+        await this.releaseInstallKey(marker).catch(() => undefined);
+      throw error;
+    }
     return mutationResponse(() => {
       const root = record(payload);
       return { id: null, resourceId: parseDroplet(root.droplet).id, status: 'succeeded' };
     });
+  }
+  /** Idempotent: deletes every account key registered for this operation marker. The droplet keeps its copy. */
+  async releaseInstallKey(marker: string): Promise<{ deleted: number }> {
+    if (!MARKER_PATTERN.test(marker)) return invalid();
+    const keys = await this.installKeys(marker);
+    for (const keyId of keys) {
+      try {
+        await this.request<unknown>(`/v2/account/keys/${encodeURIComponent(keyId)}`, { method: 'DELETE' });
+      } catch (error) {
+        if (!(error instanceof HostingProviderError) || error.outcomeUnknown || error.providerStatus !== 404)
+          throw error;
+      }
+    }
+    return { deleted: keys.length };
   }
   async action(resource: HostingResourceSnapshot, request: HostingActionRequest): Promise<HostingProviderOperation> {
     const resourceId = input(resource.remoteId);

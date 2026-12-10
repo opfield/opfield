@@ -299,6 +299,8 @@ export interface HostingOperation {
     resourceId?: string;
     snapshotEntityId?: string;
     providerDeleted?: boolean;
+    /** A failed installation kept Opfield's install key on the VM: Retry installation needs no SSH connection. */
+    installKeyRetained?: boolean;
   } | null;
 }
 export interface HostingProvisionInput {

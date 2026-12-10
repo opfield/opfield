@@ -472,16 +472,49 @@ export class HetznerHostingAdapter implements HostingProviderAdapter {
     await this.request<unknown>(path, { method: 'PUT', body: { labels: { ...labels, [MARKER_LABEL]: legacy } } });
     return true;
   }
+  /** Install keys are named by the operation marker (names are unique per project), so a retry finds its key. */
+  private async installKeys(marker: string): Promise<string[]> {
+    const keys = await this.listPage('/v1/ssh_keys', 'ssh_keys', (value) => {
+      const object = record(value);
+      return { id: id(object.id), name: optionalString(object.name) };
+    });
+    return keys.filter((key) => key.name === marker).map((key) => key.id);
+  }
   async create(request: HostingCreateRequest): Promise<HostingProviderOperation> {
+    const marker = input(request.marker);
+    if (!/^gw-[0-9a-f-]{36}$/.test(marker)) return invalid();
+    // The install key goes in as a project key: Hetzner then e-mails no root password, and Opfield can reach the server
+    // to read a failed installer's result and to retry it.
+    let keyId: string | undefined;
+    if (request.sshPublicKey !== undefined) {
+      const publicKey = input(request.sshPublicKey);
+      keyId = (await this.installKeys(marker))[0];
+      if (!keyId) {
+        const created = await this.request<unknown>('/v1/ssh_keys', {
+          method: 'POST',
+          body: { name: marker, public_key: publicKey },
+        });
+        keyId = mutationResponse(() => id(record(record(created).ssh_key).id));
+      }
+    }
     const body = {
       name: input(request.name),
       location: input(request.location),
       server_type: input(request.size),
       image: input(request.image),
       user_data: text(request.userData),
-      labels: { [MARKER_LABEL]: input(request.marker) },
+      labels: { [MARKER_LABEL]: marker },
+      ...(keyId ? { ssh_keys: [/^\d+$/.test(keyId) ? Number(keyId) : keyId] } : {}),
     };
-    const payload = await this.request<unknown>('/v1/servers', { method: 'POST', body });
+    let payload: unknown;
+    try {
+      payload = await this.request<unknown>('/v1/servers', { method: 'POST', body });
+    } catch (error) {
+      // A definite rejection created nothing: do not leave the one-time key registered.
+      if (keyId && error instanceof HostingProviderError && !error.outcomeUnknown)
+        await this.releaseInstallKey(marker).catch(() => undefined);
+      throw error;
+    }
     return mutationResponse(() => {
       const root = record(payload);
       const server = parseServer(root.server);
@@ -489,6 +522,20 @@ export class HetznerHostingAdapter implements HostingProviderAdapter {
         ? { id: null, resourceId: server.id, status: 'succeeded' }
         : operation(parseAction(root.action), server.id);
     });
+  }
+  /** Idempotent: deletes every project key registered for this operation marker. The server keeps its copy. */
+  async releaseInstallKey(marker: string): Promise<{ deleted: number }> {
+    if (!/^gw-[0-9a-f-]{36}$/.test(marker)) return invalid();
+    const keys = await this.installKeys(marker);
+    for (const keyId of keys) {
+      try {
+        await this.request<unknown>(`/v1/ssh_keys/${encodeURIComponent(keyId)}`, { method: 'DELETE' });
+      } catch (error) {
+        if (!(error instanceof HostingProviderError) || error.outcomeUnknown || error.providerStatus !== 404)
+          throw error;
+      }
+    }
+    return { deleted: keys.length };
   }
   async action(resource: HostingResourceSnapshot, request: HostingActionRequest): Promise<HostingProviderOperation> {
     const resourceId = input(resource.remoteId);

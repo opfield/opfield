@@ -96,7 +96,7 @@ const inputSchema = {
       'provision: install the node on this existing unbound VM (an id from adoption_candidates resources) instead of ordering one.'
     ),
     sshConnectorId: text(
-      'provision with existingResourceId, operation_retry_install: trusted external SSH connector to the VM when it has no Guest Agent channel (needs integrations:ssh:use).'
+      'provision with existingResourceId, operation_retry_install: trusted external SSH connector to the VM when it has no Guest Agent channel (needs integrations:ssh:use). Not needed to retry an operation whose result has installKeyRetained: Opfield uses the install key it put on the VM.'
     ),
     action: {
       type: 'string',

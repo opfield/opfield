@@ -9,10 +9,35 @@ import {
   hostingRoleInstallerFiles,
 } from './hosting-installers.js';
 import type { HostingRole } from './hosting-provider.types.js';
+import type { InstallResultRead } from './hosting-ssh-install.js';
 
-/** Written by a reportResult bootstrap when it ends; read through the guest agent (root-only, 0600). */
+/** Written by a reportResult bootstrap when it ends; read through the guest agent or the install key (root-only, 0600). */
 export const HOSTING_INSTALL_RESULT_FILE = '/var/lib/opfield/hosting-install.result';
 const HOSTING_INSTALL_LOG_FILE = '/var/lib/opfield/hosting-install.log';
+/** Held by a running bootstrap (and its installer) for its whole run. */
+export const HOSTING_INSTALL_LOCK_FILE = '/var/lib/opfield/hosting-install.lock';
+const HOSTING_INSTALL_LOCK_FD = 9;
+/** Printed by sshKeyRemovalCommand only once the key is gone. */
+export const INSTALL_KEY_REMOVED = 'OPFIELD_INSTALL_KEY_REMOVED';
+
+function keyBlob(publicKey: string): string {
+  const blob = publicKey.trim().split(/\s+/)[1] ?? '';
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(blob)) throw new AppError(500, 'HOSTING_SSH_KEY_INVALID', 'Invalid install key');
+  return blob;
+}
+
+/**
+ * Removes exactly this one-time key from the user's authorized_keys and prints a sentinel only when it is gone.
+ * `home` is for scripts that run without a login environment (cloud-init user data may have no HOME).
+ */
+export function sshKeyRemovalCommand(publicKey: string, home?: string): string {
+  const blob = keyBlob(publicKey);
+  return [
+    home ? `f=${shellArgument(`${home}/.ssh/authorized_keys`)}` : 'f="$HOME/.ssh/authorized_keys"',
+    `if [ -f "$f" ]; then grep -vF '${blob}' "$f" > "$f.opfield" ; cat "$f.opfield" > "$f"; rm -f "$f.opfield"; fi`,
+    `if [ ! -f "$f" ] || ! grep -qF '${blob}' "$f"; then echo ${INSTALL_KEY_REMOVED}; fi`,
+  ].join('\n');
+}
 
 export interface HostingInstallResult {
   marker: string;
@@ -46,6 +71,50 @@ export function hostingInstallFailureMessage(result: HostingInstallResult): stri
   return `The node installer failed on the VM (exit ${result.exitCode})${detail ? `: ${detail}` : ''}. Fix the cause, then retry installation on this VM.`;
 }
 
+/** How long a cloud-init installation may run after the VM started before Opfield judges it from what it can see. */
+export const CLOUD_INIT_INSTALL_TIMEOUT_MS = 30 * 60 * 1000;
+
+/**
+ * What a cloud-init installation that has not enrolled has come to: null while it may still finish, or the error that
+ * ends its operation. A failed installer ends it at once. After CLOUD_INIT_INSTALL_TIMEOUT_MS it ends unless the
+ * installer is seen still running, which waits for the installation deadline. Without any read of the server (a
+ * guest agent provider whose result is not there yet) it also waits for the deadline.
+ */
+export function cloudInitInstallVerdict(input: {
+  marker: string;
+  installingSince: number;
+  now: number;
+  /** The result file, as read from the guest. */
+  content: string | null;
+  /** The read over the install key, when the provider has one. */
+  read: InstallResultRead | null;
+}): { code: string; message: string } | null {
+  const parsed = input.content ? parseHostingInstallResult(input.content) : null;
+  const result = parsed?.marker === input.marker ? parsed : null;
+  if (result && result.exitCode !== 0)
+    return { code: 'HOSTING_INSTALL_FAILED', message: hostingInstallFailureMessage(result) };
+  if (input.now - input.installingSince < CLOUD_INIT_INSTALL_TIMEOUT_MS) return null;
+  const minutes = Math.round(CLOUD_INIT_INSTALL_TIMEOUT_MS / 60_000);
+  // The installer removes the install key only after it succeeded, so a refused key also means it finished.
+  if (result || (input.read && !input.read.reachable && input.read.keyRefused))
+    return {
+      code: 'HOSTING_ENROLLMENT_TIMEOUT',
+      message: `The node installer finished on the VM, but the node did not connect to Opfield within ${minutes} minutes. Check that the VM can reach Opfield's enrollment address, then retry installation on this VM.`,
+    };
+  if (!input.read) return null;
+  if (input.read.reachable) {
+    if (input.read.running) return null;
+    return {
+      code: 'HOSTING_INSTALL_NOT_STARTED',
+      message: `The VM has run for ${minutes} minutes without completing the node installer it was created with, and left no installer result. Check that the image runs cloud-init user data, then retry installation on this VM.`,
+    };
+  }
+  return {
+    code: 'HOSTING_INSTALL_TIMEOUT',
+    message: `The node did not enroll within ${minutes} minutes of the VM starting, and Opfield could not read the installer result over SSH: ${input.read.reason.replace(/[.\s]+$/, '')}. Check the VM console, then retry installation on this VM.`,
+  };
+}
+
 export function shellArgument(value: string): string {
   if (value.includes('\0') || /[\r\n]/.test(value))
     throw new AppError(400, 'HOSTING_BOOTSTRAP_INVALID', 'Invalid bootstrap argument');
@@ -63,10 +132,21 @@ export function buildHostingBootstrap(input: {
   requireCleanHost?: boolean;
   operationMarker?: string;
   expectedOperationMarker?: string;
+  /** Opfield runs the script later (SSH, guest agent): first wait until cloud-init and boot-time package runs end. */
   waitForCloudInit?: boolean;
   /**
+   * The provider runs the script at first boot (user data, a post-install hook). Cloud-init waits for its user data,
+   * so the script must never wait for cloud-init; it only waits for boot-time package runs to release their locks.
+   */
+  deliveredAsUserData?: boolean;
+  /**
+   * The public half of the operation's install key, which the provider put on the server: removed from root's
+   * authorized_keys once the installer succeeds, kept after a failure so Opfield can read the result and retry.
+   */
+  installKeyToRemove?: string;
+  /**
    * Cloud-init runs the installer and nobody waits for it: write its exit status and last output lines to
-   * HOSTING_INSTALL_RESULT_FILE, which Opfield reads through the guest agent, so a failed installation ends at once with
+   * HOSTING_INSTALL_RESULT_FILE, which Opfield reads through the guest agent or over the install key, so a failed installation ends at once with
    * the installer's error instead of at the bootstrap deadline. Requires operationMarker.
    */
   reportResult?: boolean;
@@ -145,31 +225,19 @@ trap 'report_install_result $?' EXIT
 exec 2>>${HOSTING_INSTALL_LOG_FILE}
 `
     : '';
+  if (input.installKeyToRemove) keyBlob(input.installKeyToRemove);
+  const wait =
+    input.waitForCloudInit || input.deliveredAsUserData
+      ? hostingBootWaitScript({ cloudInit: Boolean(input.waitForCloudInit && !input.deliveredAsUserData) })
+      : '';
   return `#!/bin/bash
 set -eu
 umask 077
 mkdir -p /var/lib/opfield
 # The lock also fences a timed-out installer that is still running inside the guest.
-exec 9>/var/lib/opfield/hosting-install.lock
-flock -n 9 || { echo 'An Opfield hosting installer is already running' >&2; exit 44; }
-${report}${
-  input.waitForCloudInit
-    ? `# QGA and SSH come up before cloud-init finishes package/network setup. Never race its package manager.
-if command -v cloud-init >/dev/null 2>&1; then
-  timeout 600 cloud-init status --wait >/dev/null 2>&1 || { echo 'Cloud-init did not finish successfully' >&2; exit 46; }
-fi
-# Boot-time package runs (apt-daily, unattended-upgrades) hold the package locks for a while after cloud-init.
-# unattended-upgrade-shutdown idles for the whole uptime and holds no lock, so only the upgrade run itself counts.
-if command -v pidof >/dev/null 2>&1; then
-  waited=0
-  while pidof apt apt-get dpkg yum dnf apk >/dev/null 2>&1 || pgrep -f '/usr/bin/unattended-upgrade( |$)' >/dev/null 2>&1; do
-    [ "$waited" -ge 600 ] && { echo 'A package manager on the server kept running for 10 minutes' >&2; exit 48; }
-    sleep 5
-    waited=$((waited + 5))
-  done
-fi`
-    : ''
-}
+exec ${HOSTING_INSTALL_LOCK_FD}>${HOSTING_INSTALL_LOCK_FILE}
+flock -n ${HOSTING_INSTALL_LOCK_FD} || { echo 'An Opfield hosting installer is already running' >&2; exit 44; }
+${report}${wait}
 ${
   input.expectedOperationMarker
     ? `# legacy-name: markers in the legacy state root of an installation attempt before 2.12.1 — remove once every node reports none
@@ -216,7 +284,58 @@ ${
     ? `OPFIELD_NODE_TOKEN=${shellArgument(input.token)} bash "$installer" ${args.map(shellArgument).join(' ')} 2>&1 | tee -a ${HOSTING_INSTALL_LOG_FILE}`
     : `OPFIELD_NODE_TOKEN=${shellArgument(input.token)} bash "$installer" ${args.map(shellArgument).join(' ')}`
 }
-`;
+${
+  input.installKeyToRemove
+    ? `# The installer succeeded (set -e): Opfield's install key leaves the server. After a failure it stays for the retry.
+${installKeyRemovalScript(input.installKeyToRemove)}
+`
+    : ''
+}`;
+}
+
+/** Removes the install key from root's authorized_keys inside a `set -e` script, never failing it. */
+export function installKeyRemovalScript(publicKey: string, home = '/root'): string {
+  return `(
+set +e
+${sshKeyRemovalCommand(publicKey, home)}
+) >/dev/null 2>&1 || true`;
+}
+
+/**
+ * Waits before an installer touches the package manager. With `cloudInit`, first until cloud-init has finished, unless
+ * cloud-init itself runs this script: it would wait for its own user data and time out (exit 46) without installing.
+ * Cloud-init that finished with errors has finished: a failed first installation leaves it in `error`, and a retry on
+ * the same server must still run. Then until boot-time package runs release their locks.
+ */
+export function hostingBootWaitScript(options: { cloudInit: boolean }): string {
+  const cloudInit = options.cloudInit
+    ? `# QGA and SSH come up before cloud-init finishes package/network setup. Never race its package manager.
+under_cloud_init() {
+  local pid=$$ cmd
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+    cmd=$(tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+    case "$cmd" in *cloud-init*) return 0 ;; esac
+    pid=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null || true)
+  done
+  return 1
+}
+if command -v cloud-init >/dev/null 2>&1 && ! under_cloud_init; then
+  cloud_init_status=0
+  timeout 600 cloud-init status --wait >/dev/null 2>&1 || cloud_init_status=$?
+  if [ "$cloud_init_status" -eq 124 ]; then echo 'Cloud-init did not finish within 10 minutes' >&2; exit 46; fi
+fi
+`
+    : '';
+  return `${cloudInit}# Boot-time package runs (apt-daily, unattended-upgrades) hold the package locks for a while after cloud-init.
+# unattended-upgrade-shutdown idles for the whole uptime and holds no lock, so only the upgrade run itself counts.
+if command -v pidof >/dev/null 2>&1; then
+  waited=0
+  while pidof apt apt-get dpkg yum dnf apk >/dev/null 2>&1 || pgrep -f '/usr/bin/unattended-upgrade( |$)' >/dev/null 2>&1; do
+    [ "$waited" -ge 600 ] && { echo 'A package manager on the server kept running for 10 minutes' >&2; exit 48; }
+    sleep 5
+    waited=$((waited + 5))
+  done
+fi`;
 }
 
 export function validateHostingOpfieldAddress(value: string, allowPrivate: boolean): void {
