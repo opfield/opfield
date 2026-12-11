@@ -3,6 +3,7 @@ import type {
   inferenceProviderConnections,
   inferenceQuotaSnapshots,
 } from '@/db/schema/index.js';
+import type { InferenceConnectionStatus } from '@/db/schema/inference-providers.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { InferenceCoreClientError } from '../core/inference-core.client.js';
 import { InferenceProtocolError } from '../protocol/inference-protocol.error.js';
@@ -359,6 +360,52 @@ export function isReauthError(error: unknown): boolean {
   return (
     (error instanceof InferenceProtocolError && error.status === 401) ||
     (error instanceof AppError && error.statusCode === 401)
+  );
+}
+
+export function isStrongSyncBlockStatus(status: InferenceConnectionStatus): boolean {
+  return ['disabled', 'reauth_required', 'cooldown'].includes(status);
+}
+
+export function syncFailureStatus(
+  status: InferenceConnectionStatus,
+  input: {
+    hasLastSyncedAt: boolean;
+    hasQuotaHistory: boolean;
+    hasCurrentQuotaExhaustion: boolean;
+    hasHardUnknownReason: boolean;
+    /** The core parked the account until it is signed in again. */
+    accountReauth?: boolean;
+  }
+): InferenceConnectionStatus {
+  if (status === 'disabled') return status;
+  // Only a reconnect clears this, so the account leaves routing and the pool price until then.
+  if (input.accountReauth) return 'reauth_required';
+  if (isStrongSyncBlockStatus(status)) return status;
+  if (status === 'unavailable') {
+    if (input.hasCurrentQuotaExhaustion || input.hasHardUnknownReason || !input.hasQuotaHistory) return status;
+    return 'stale';
+  }
+  return input.hasLastSyncedAt || input.hasQuotaHistory ? 'stale' : 'unavailable';
+}
+
+export function syncSuccessStatus(
+  status: InferenceConnectionStatus,
+  quotaStatus: InferenceConnectionStatus,
+  /** The core lists the bound account as usable, for example after a sign-in made in the core itself. */
+  coreAccountSignedIn = false
+): InferenceConnectionStatus {
+  if (status === 'reauth_required' && coreAccountSignedIn) return quotaStatus;
+  return isStrongSyncBlockStatus(status) ? status : quotaStatus;
+}
+
+export function shouldPreserveSyncBarrier(
+  previousStatus: InferenceConnectionStatus,
+  nextStatus: InferenceConnectionStatus
+): boolean {
+  return (
+    (isStrongSyncBlockStatus(previousStatus) && previousStatus === nextStatus) ||
+    (previousStatus === 'unavailable' && nextStatus === 'unavailable')
   );
 }
 

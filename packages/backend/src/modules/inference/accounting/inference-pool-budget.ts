@@ -119,16 +119,19 @@ export function poolBurnMultiplier(accounts: PoolAccount[], rows: PoolQuota[], n
   );
   const windows = [...dimensions].map((dimension) => {
     const duration = quotaWindowDuration(dimension);
-    const members = uniqueAccounts.flatMap((account) => {
+    const pooled = uniqueAccounts.flatMap((account) => {
       const accountRows = byAccount.get(account.connectionId) ?? [];
       // Collapse simultaneous bucket constraints before pooling, so duplicate
       // source aliases/buckets never give one account extra weight.
-      const candidates = accountRows.filter((row) => row.dimension === dimension);
-      if (candidates.length === 0 && accountRows.length > 0) return [];
+      const dimensionRows = accountRows.filter((row) => row.dimension === dimension);
+      if (dimensionRows.length === 0 && accountRows.length > 0) return [];
+      // An expired reading says nothing about the account now (a broken sync, a parked account). Counting it as
+      // empty would raise the price of every healthy account in the pool, so it only counts when nothing is current,
+      // unless it shows the window exhausted until a later reset: that capacity is really gone.
+      const current = dimensionRows.filter((row) => !readingExpired(row, now) || stillExhausted(row, now));
+      const candidates = current.length > 0 ? current : dimensionRows;
       const remaining = (row: PoolQuota) =>
-        row.validUntil.getTime() <= now.getTime() ||
-        (row.resetAt !== null && row.resetAt.getTime() <= now.getTime()) ||
-        row.remainingFraction === null
+        readingExpired(row, now) || row.remainingFraction === null
           ? 0
           : Math.max(0, Math.min(1, Number(row.remainingFraction)));
       // Simultaneous global/model constraints can reset at different times.
@@ -142,6 +145,7 @@ export function poolBurnMultiplier(accounts: PoolAccount[], rows: PoolQuota[], n
         candidates.length > 0 && sameBucket && capacities.every((value) => Number.isFinite(value) && value > 0);
       return [
         {
+          current: current.length > 0,
           providerId: account.providerId,
           bucket: sameBucket ? (candidates[0]?.modelBucket ?? null) : null,
           capacity: comparable ? Math.min(...capacities) : 0,
@@ -150,6 +154,8 @@ export function poolBurnMultiplier(accounts: PoolAccount[], rows: PoolQuota[], n
         },
       ];
     });
+    const currentMembers = pooled.filter((member) => member.current);
+    const members = currentMembers.length > 0 ? currentMembers : pooled;
     // Absolute quotas are comparable only within the same provider/bucket and
     // when every member reports a capacity. Otherwise one account is one share.
     const weighted = members.every(
@@ -176,4 +182,18 @@ export function poolBurnMultiplier(accounts: PoolAccount[], rows: PoolQuota[], n
     };
   });
   return dynamicBurnMultiplier(windows, now);
+}
+
+function readingExpired(row: PoolQuota, now: Date): boolean {
+  return row.validUntil.getTime() <= now.getTime() || (row.resetAt !== null && row.resetAt.getTime() <= now.getTime());
+}
+
+/** An exhausted window stays exhausted until its reset, even when the account stopped syncing. */
+function stillExhausted(row: PoolQuota, now: Date): boolean {
+  return (
+    row.remainingFraction !== null &&
+    Number(row.remainingFraction) <= 0 &&
+    row.resetAt !== null &&
+    row.resetAt.getTime() > now.getTime()
+  );
 }

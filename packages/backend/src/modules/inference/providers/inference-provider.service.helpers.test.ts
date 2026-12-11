@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { inheritFamilyMetadata } from './inference-provider.service.helpers.js';
+import {
+  inheritFamilyMetadata,
+  shouldPreserveSyncBarrier,
+  syncFailureStatus,
+  syncSuccessStatus,
+} from './inference-provider.service.helpers.js';
 import type { DiscoveredInferenceModel } from './inference-provider.types.js';
 
 function model(id: string, overrides: Partial<DiscoveredInferenceModel> = {}): DiscoveredInferenceModel {
@@ -65,5 +70,51 @@ describe('inheritFamilyMetadata', () => {
     const [, nextMajor, otherFamily] = inheritFamilyMetadata(models);
     expect(nextMajor).toBe(models[1]);
     expect(otherFamily).toBe(models[2]);
+  });
+});
+
+describe('syncFailureStatus', () => {
+  const history = {
+    hasLastSyncedAt: true,
+    hasQuotaHistory: true,
+    hasCurrentQuotaExhaustion: false,
+    hasHardUnknownReason: false,
+  };
+
+  it('parks an account the core needs signed in again, so it leaves routing and the pool price', () => {
+    for (const status of ['healthy', 'stale', 'unavailable', 'cooldown', 'reauth_required'] as const) {
+      expect(syncFailureStatus(status, { ...history, accountReauth: true })).toBe('reauth_required');
+    }
+  });
+
+  it('keeps a disabled connection disabled', () => {
+    expect(syncFailureStatus('disabled', { ...history, accountReauth: true })).toBe('disabled');
+  });
+
+  it('keeps an ordinary sync failure stale', () => {
+    expect(syncFailureStatus('healthy', history)).toBe('stale');
+    expect(syncFailureStatus('cooldown', history)).toBe('cooldown');
+  });
+
+  it('replaces the previous reason only when the status changes to reconnect', () => {
+    expect(shouldPreserveSyncBarrier('cooldown', 'reauth_required')).toBe(false);
+    expect(shouldPreserveSyncBarrier('reauth_required', 'reauth_required')).toBe(true);
+    expect(shouldPreserveSyncBarrier('cooldown', 'cooldown')).toBe(true);
+    expect(shouldPreserveSyncBarrier('healthy', 'stale')).toBe(false);
+  });
+});
+
+describe('syncSuccessStatus', () => {
+  it('returns a parked account to routing once the core lists it as signed in', () => {
+    expect(syncSuccessStatus('reauth_required', 'healthy', true)).toBe('healthy');
+  });
+
+  it('keeps a parked account parked while the core has not confirmed the sign-in', () => {
+    expect(syncSuccessStatus('reauth_required', 'healthy')).toBe('reauth_required');
+  });
+
+  it('never lifts a disabled or cooling connection on sync', () => {
+    expect(syncSuccessStatus('disabled', 'healthy', true)).toBe('disabled');
+    expect(syncSuccessStatus('cooldown', 'healthy', true)).toBe('cooldown');
   });
 });
