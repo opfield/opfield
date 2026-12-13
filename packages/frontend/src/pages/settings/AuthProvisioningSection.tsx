@@ -927,6 +927,65 @@ export function AuthProvisioningSection({
               }
             />
           </SettingsControlRow>
+          {settings.oidc?.opfieldAccount || settings.oidc?.detachedOpfieldAccount ? (
+            <SettingsControlRow
+              title="Second factor"
+              description="Groups that require a second factor admit only a sign-in with one at the Opfield account."
+              help="The Opfield account states in its ID token whether the person used a second factor (an authenticator app or a passkey). Members of groups with Require second factor are refused without it and asked to sign in again with one."
+            >
+              <span className="text-sm text-muted-foreground">Checked by Opfield</span>
+            </SettingsControlRow>
+          ) : (
+            <>
+              <SettingsControlRow
+                title="Second factor acr values"
+                description="Space-separated acr values that prove a second factor."
+                help="For groups with Require second factor, the provider's ID token must carry one of these acr values (or one of the amr values below). Opfield also asks the provider for these values when a sign-in was refused for a missing second factor."
+              >
+                <Input
+                  value={oidcDraft.secondFactorAcrValues}
+                  placeholder="urn:example:acr:mfa"
+                  disabled={!canEditIdentityTrust || isSavingOidc}
+                  onChange={(event) =>
+                    setOidcDraft((current) => ({
+                      ...current,
+                      secondFactorAcrValues: event.target.value,
+                    }))
+                  }
+                />
+              </SettingsControlRow>
+              <SettingsControlRow
+                title="Second factor amr values"
+                description="Space-separated amr values that prove a second factor."
+                help="For groups with Require second factor, the ID token's amr claim must hold one of these values (for example mfa), unless its acr value already proves it."
+              >
+                <Input
+                  value={oidcDraft.secondFactorAmrValues}
+                  placeholder="mfa"
+                  disabled={!canEditIdentityTrust || isSavingOidc}
+                  onChange={(event) =>
+                    setOidcDraft((current) => ({
+                      ...current,
+                      secondFactorAmrValues: event.target.value,
+                    }))
+                  }
+                />
+              </SettingsControlRow>
+              <SettingsControlRow
+                title="Trust the provider's sign-in for a required second factor"
+                description="Admit members of groups with Require second factor without proof in the ID token."
+                help="Off: a sign-in whose ID token proves no second factor (by the values above) is refused for members of groups with Require second factor. On: the provider's sign-in is accepted as it is, so enforce a second factor at the provider. Off for a new provider; on for a provider saved by an earlier release."
+              >
+                <Switch
+                  checked={oidcDraft.trustProviderSecondFactor}
+                  disabled={!canEditIdentityTrust || isSavingOidc}
+                  onChange={(checked) =>
+                    setOidcDraft((current) => ({ ...current, trustProviderSecondFactor: checked }))
+                  }
+                />
+              </SettingsControlRow>
+            </>
+          )}
         </div>
       </PanelShell>
 

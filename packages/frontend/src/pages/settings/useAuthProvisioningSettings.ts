@@ -108,6 +108,9 @@ const DEFAULT_OIDC_DRAFT = {
   redirectUri: "",
   scopes: "openid email profile",
   displayName: "",
+  secondFactorAcrValues: "",
+  secondFactorAmrValues: "",
+  trustProviderSecondFactor: false,
 };
 const DEFAULT_LOGGING_DRAFT = {
   mode: "disabled" as "disabled" | "local" | "external",
@@ -172,7 +175,15 @@ function oidcDraftFrom(settings: AuthProvisioningSettings | null | undefined) {
     redirectUri: settings.oidc?.redirectUri ?? "",
     scopes: settings.oidc?.scopes ?? "openid email profile",
     displayName: settings.oidc?.displayName ?? "",
+    secondFactorAcrValues: (settings.oidc?.secondFactorAcrValues ?? []).join(" "),
+    secondFactorAmrValues: (settings.oidc?.secondFactorAmrValues ?? []).join(" "),
+    trustProviderSecondFactor: settings.oidc?.trustProviderSecondFactor ?? false,
   };
+}
+
+/** Space-separated acr or amr values as the list the API takes. */
+function secondFactorValues(value: string): string[] {
+  return value.split(/\s+/).filter(Boolean);
 }
 
 function loggingDraftFrom(settings: AuthProvisioningSettings | null | undefined) {
@@ -493,6 +504,9 @@ export function useAuthProvisioningSettings(canEdit: boolean) {
           redirectUri: oidcDraft.redirectUri.trim(),
           scopes: oidcDraft.scopes.trim(),
           displayName: oidcDraft.displayName.trim() || null,
+          secondFactorAcrValues: secondFactorValues(oidcDraft.secondFactorAcrValues),
+          secondFactorAmrValues: secondFactorValues(oidcDraft.secondFactorAmrValues),
+          trustProviderSecondFactor: oidcDraft.trustProviderSecondFactor,
         },
       });
       applySettings(withDefaultGeneralSettings(updated)!);
@@ -1081,7 +1095,12 @@ export function useAuthProvisioningSettings(canEdit: boolean) {
         oidcDraft.clientSecret.length > 0 ||
         oidcDraft.redirectUri.trim() !== (settings.oidc?.redirectUri ?? "") ||
         oidcDraft.scopes.trim() !== (settings.oidc?.scopes ?? "openid email profile") ||
-        oidcDraft.displayName.trim() !== (settings.oidc?.displayName ?? ""))
+        oidcDraft.displayName.trim() !== (settings.oidc?.displayName ?? "") ||
+        secondFactorValues(oidcDraft.secondFactorAcrValues).join(" ") !==
+          (settings.oidc?.secondFactorAcrValues ?? []).join(" ") ||
+        secondFactorValues(oidcDraft.secondFactorAmrValues).join(" ") !==
+          (settings.oidc?.secondFactorAmrValues ?? []).join(" ") ||
+        oidcDraft.trustProviderSecondFactor !== (settings.oidc?.trustProviderSecondFactor ?? false))
   );
   const loggingHasChanges = Boolean(
     settings &&

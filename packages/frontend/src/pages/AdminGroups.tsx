@@ -815,7 +815,7 @@ function AdminGroupsContent({
             />
             <SwitchCard
               label="Require two-factor authentication"
-              description="Applies only to Opfield email-based sign-in. OIDC MFA stays managed by the identity provider."
+              description="Password and email-code sign-in needs an authenticator app or passkey here. OIDC sign-in needs a second factor proven by the provider (see Settings > Authentication)."
               checked={formRequire2fa}
               disabled={groupDialogReadOnly}
               onCheckedChange={setFormRequire2fa}

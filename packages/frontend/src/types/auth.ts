@@ -147,6 +147,14 @@ export interface AuthProvisioningSettings {
     displayName?: string | null;
     /** The provider is the Opfield account the managed installation was provisioned with. */
     opfieldAccount?: boolean;
+    /** An Opfield account provider kept after the cloud link ended or moved. */
+    detachedOpfieldAccount?: string | null;
+    /** acr values of the ID token that prove a second factor (groups that require one). */
+    secondFactorAcrValues?: string[];
+    /** amr values of the ID token that prove a second factor. */
+    secondFactorAmrValues?: string[];
+    /** A sign-in through the provider is accepted without that proof (never for the Opfield account). */
+    trustProviderSecondFactor?: boolean;
   };
   logging?: {
     mode: "disabled" | "local" | "external";

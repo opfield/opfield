@@ -5,6 +5,18 @@ import { Button } from "@/components/ui/button";
 import { resolveAuthReturnTo } from "@/lib/auth-return-to";
 
 let currentUserRequest: Promise<void> | null = null;
+
+/** Sign-in errors the server names by code, with the text shown for them. */
+const CALLBACK_ERROR_MESSAGES = new Map<string, { title: string; message: string }>([
+  [
+    "second_factor_required",
+    {
+      title: "Second factor required",
+      message:
+        "Your group in Opfield requires a second factor, and your sign-in provider did not confirm one. Sign in again and use an authenticator app or a passkey at the provider. If you have none, add one in your account at the provider first.",
+    },
+  ],
+]);
 const redirectToOpfield = (path: string) => window.location.replace(path);
 
 function loadCurrentUserOnce() {
@@ -62,11 +74,14 @@ export function AuthCallback({
   }, [searchParams, onAuthenticated, returnTo]);
 
   if (error) {
+    const known = CALLBACK_ERROR_MESSAGES.get(error);
     return (
       <div className="flex min-h-screen items-center justify-center bg-background px-4">
         <div className="flex flex-col items-center gap-4 max-w-sm text-center">
-          <h2 className="text-lg font-semibold text-foreground">Authentication Failed</h2>
-          <p className="text-sm text-muted-foreground">{error}</p>
+          <h2 className="text-lg font-semibold text-foreground">
+            {known?.title ?? "Authentication Failed"}
+          </h2>
+          <p className="text-sm text-muted-foreground">{known?.message ?? error}</p>
           <Button variant="outline" className="mt-2" onClick={() => navigate("/login")}>
             Back to login
           </Button>

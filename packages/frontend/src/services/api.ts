@@ -767,6 +767,9 @@ class ApiClient extends withAppsApi(
       redirectUri: string;
       scopes?: string;
       displayName?: string | null;
+      secondFactorAcrValues?: string[];
+      secondFactorAmrValues?: string[];
+      trustProviderSecondFactor?: boolean;
     };
     /** remove: removes the OIDC provider; opfield_account: Use Opfield account for sign-in; cancel_opfield_account. */
     oidcProviderAction?: "remove" | "opfield_account" | "cancel_opfield_account";
