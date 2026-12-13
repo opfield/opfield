@@ -126,40 +126,14 @@ jobs:
       - name: Set up builder
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
 
+      # main-<sha> and the runner's tree tag count only with the digests a push run of Image on main recorded for this
+      # commit (image.yml): a build dispatched from another ref can move a tag but leaves no such record.
       - name: Wait for the commit's images
         id: images
         env:
           SHA: ${{ steps.commit.outputs.sha }}
           RUNNER_TREE: ${{ steps.commit.outputs.runner_tree }}
-        run: |
-          digest_of() {
-            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' 2>/dev/null | jq -er '.digest'
-          }
-          base="${OPFIELD_IMAGE}:main-${SHA}"
-          runner="${OPFIELD_IMAGE}/backup-runner:tree-${RUNNER_TREE}"
-          for attempt in $(seq 1 120); do
-            if base_digest=$(digest_of "$base") && runner_digest=$(digest_of "$runner"); then
-              echo "base=${OPFIELD_IMAGE}@${base_digest}" >> "$GITHUB_OUTPUT"
-              echo "runner=${OPFIELD_IMAGE}/backup-runner@${runner_digest}" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            failed=$(
-              gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/image.yml/runs?head_sha=${SHA}&per_page=20" \
-                --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion != "success")] | length'
-            )
-            ongoing=$(
-              gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/image.yml/runs?head_sha=${SHA}&per_page=20" \
-                --jq '[.workflow_runs[] | select(.status != "completed" or .conclusion == "success")] | length'
-            )
-            if [[ "$failed" != 0 && "$ongoing" == 0 ]]; then
-              echo "::error::Workflow Image failed for ${SHA}; rerun it, then this release" >&2
-              exit 1
-            fi
-            echo "Waiting for ${base} and ${runner} (${attempt})"
-            sleep 10
-          done
-          echo "::error::Images for ${SHA} did not appear within 20 minutes" >&2
-          exit 1
+        run: scripts/release/wait-for-images.sh "$SHA" "$RUNNER_TREE" >> "$GITHUB_OUTPUT"
 
       # Only the version tags: :latest follows once the release is complete.
       - name: Stamp and push the release image

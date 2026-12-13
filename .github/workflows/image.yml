@@ -72,6 +72,27 @@ jobs:
             --metadata-file "${RUNNER_TEMP}/image.metadata.json" \
             --push .
 
+      # A release promotes main-<sha> only when its digest is named by such a record of a push run on main
+      # (release.yml): a build dispatched from another ref can move the tag but not leave this record.
+      - name: Record the build digest
+        id: record
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "${RUNNER_TEMP}/image.metadata.json")
+          mkdir -p "${RUNNER_TEMP}/record"
+          printf '%s\n' "$digest" > "${RUNNER_TEMP}/record/digest"
+          echo "name=opfield-image-${digest#sha256:}" >> "$GITHUB_OUTPUT"
+
+      - name: Store the build digest record
+        if: ${{ steps.record.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ steps.record.outputs.name }}
+          path: ${{ runner.temp }}/record/digest
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
       - name: Install cosign and syft
         if: ${{ env.SIGN_IMAGES == 'true' }}
         run: scripts/release/supply-chain.sh install
@@ -137,6 +158,29 @@ jobs:
             --tag "${OPFIELD_IMAGE}/backup-runner:tree-${TREE}" \
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --push packages/daemons/backup-runner
+
+      # The release bundles the runner digest only when a push run on main for its commit names it (see the Opfield
+      # image record above).
+      - name: Record the runner digest
+        id: record
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          TREE: ${{ steps.tree.outputs.hash }}
+        run: |
+          digest=$(docker buildx imagetools inspect "${OPFIELD_IMAGE}/backup-runner:tree-${TREE}" --format '{{json .Manifest}}' | jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))')
+          mkdir -p "${RUNNER_TEMP}/record"
+          printf '%s\n' "$digest" > "${RUNNER_TEMP}/record/digest"
+          echo "name=backup-runner-${digest#sha256:}" >> "$GITHUB_OUTPUT"
+
+      - name: Store the runner digest record
+        if: ${{ steps.record.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ steps.record.outputs.name }}
+          path: ${{ runner.temp }}/record/digest
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
 
       # Also for an existing build, so the first run with SIGN_IMAGES=true signs the build releases pin.
       - name: Install cosign and syft
