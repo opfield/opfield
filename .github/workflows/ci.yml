@@ -46,7 +46,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.24.4'
+          go-version: '1.26.12'
           cache-dependency-path: |
             packages/daemons/go.work.sum
             packages/relay/go.sum
@@ -99,7 +99,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.24.4'
+          go-version: '1.26.12'
           cache-dependency-path: |
             packages/daemons/go.work.sum
             packages/relay/go.sum
@@ -195,6 +195,36 @@ jobs:
             }
             console.log(`${report.numPassedTests} database tests ran`);
           ' "$RUNNER_TEMP/database-tests.json"
+
+  # Known vulnerabilities reachable from the daemons and the relay, in their modules and the Go release they build with.
+  govulncheck:
+    name: Go vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: |
+            packages/daemons/go.work.sum
+            packages/relay/go.sum
+
+      - name: Scan every Go module
+        run: |
+          ./scripts/sync-update-trust-anchor.sh
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          failed=0
+          for module in packages/daemons/shared packages/daemons/docker packages/daemons/nginx packages/daemons/relay \
+            packages/daemons/monitoring packages/daemons/lease-watchdog packages/daemons/secure-link-connector packages/relay; do
+            echo "::group::${module}"
+            (cd "$module" && "$(go env GOPATH)/bin/govulncheck" ./...) || { failed=1; echo "::error::${module} has reachable vulnerabilities"; }
+            echo "::endgroup::"
+          done
+          exit "$failed"
 
   # The private core checks run in its own repository, so their logs stay private; this job
   # dispatches them against this exact commit and fails when they fail.

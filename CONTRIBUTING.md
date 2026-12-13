@@ -17,7 +17,7 @@ Do not report a suspected vulnerability in a public issue or pull request. Follo
 
 ## Building and testing
 
-Opfield is an Nx and pnpm monorepo: TypeScript app packages (backend, frontend, status page, SDKs) and Go packages (node daemons and the relay). You need Node.js 24 or later, pnpm 9 or later, Go 1.24.4 or later, Docker, and `protoc`.
+Opfield is an Nx and pnpm monorepo: TypeScript app packages (backend, frontend, status page, SDKs) and Go packages (node daemons and the relay). You need Node.js 24 or later, pnpm 9 or later, Go 1.26 or later, Docker, and `protoc`.
 
 ```bash
 pnpm install

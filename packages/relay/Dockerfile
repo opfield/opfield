@@ -1,4 +1,4 @@
-FROM docker.io/library/golang:1.24@sha256:d2d2bc1c84f7e60d7d2438a3836ae7d0c847f4888464e7ec9ba3a1339a1ee804 AS build
+FROM docker.io/library/golang:1.26.12@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
 ARG RELAY_BUILD_VERSION=dev
 WORKDIR /src
 COPY packages/daemons/shared ./packages/daemons/shared

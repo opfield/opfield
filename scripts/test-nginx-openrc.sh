@@ -9,7 +9,7 @@ docker run --rm \
   --workdir /workspace/packages/daemons \
   --env OPFIELD_OPENRC_CONTAINER_TEST=1 \
   --env CGO_ENABLED=0 \
-  golang:1.24.4-alpine3.22@sha256:68932fa6d4d4059845c8f40ad7e654e626f3ebd3706eef7846f319293ab5cb7a sh -ec '
+  golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef sh -ec '
     apk add --no-cache nginx openrc bash >/dev/null
     mkdir -p /run/openrc
     touch /run/openrc/softlevel

@@ -110,7 +110,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.24.4'
+          go-version: '1.26.12'
           cache-dependency-path: packages/daemons/go.work.sum
 
       - name: Log in to GHCR
@@ -378,7 +378,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.24.4'
+          go-version: '1.26.12'
           cache-dependency-path: |
             packages/daemons/go.work.sum
             packages/relay/go.sum
