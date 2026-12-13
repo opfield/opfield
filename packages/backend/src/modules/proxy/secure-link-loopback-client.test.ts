@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { secureLinkLoopbackClientAddress, withSecureLinkLoopbackClientBind } from './secure-link-loopback.js';
+import {
+  LOOPBACK_CLIENT_MARKER,
+  secureLinkLoopbackClientAddress,
+  withSecureLinkLoopbackClientBind,
+} from './secure-link-loopback.js';
 
 const KEY = 'a'.repeat(64);
 const ROUTE = '11111111-1111-4111-8111-111111111111';
@@ -57,6 +61,37 @@ describe('Secure Link loopback client address', () => {
     expect(bound.match(/_bind 127\.1\.2\.3;/g)).toHaveLength(3);
     expect(bound).toContain('        proxy_pass http://mixed;\n    }');
     expect(bound).toContain('        proxy_bind 127.9.9.9;\n        proxy_pass http://opfield_secure_link_a;\n    }');
+    // Some passes to the endpoint go without the bind: the daemon keeps the uid check for it.
+    expect(bound).not.toContain(LOOPBACK_CLIENT_MARKER);
+  });
+
+  const ENDPOINT = new Map([['127.64.0.1:17613', '127.1.2.3']]);
+  const UPSTREAM = 'upstream opfield_secure_link_a {\n    server 127.64.0.1:17613;\n}\n';
+
+  it('marks an endpoint whose every pass in the config binds the client address', () => {
+    const config = `${UPSTREAM}server {\n    location / {\n        proxy_pass http://opfield_secure_link_a;\n    }\n    location /api/ {\n        proxy_pass http://opfield_secure_link_a/api/;\n    }\n}`;
+    const bound = withSecureLinkLoopbackClientBind(config, ENDPOINT);
+    expect(bound.startsWith(`${LOOPBACK_CLIENT_MARKER} 127.64.0.1:17613 127.1.2.3\n`)).toBe(true);
+    expect(bound.match(/proxy_bind 127\.1\.2\.3;/g)).toHaveLength(2);
+  });
+
+  it.each([
+    ['a pass inside if', 'location / {\n        if ($arg_x) { proxy_pass http://opfield_secure_link_a; }\n    }'],
+    [
+      'a pass inside limit_except',
+      'location / {\n        limit_except GET { proxy_pass http://opfield_secure_link_a; }\n    }',
+    ],
+    [
+      'a location with its own bind',
+      'location / {\n        proxy_bind 127.9.9.9;\n        proxy_pass http://opfield_secure_link_a;\n    }',
+    ],
+    ['a target read from a variable', 'location /v/ {\n        proxy_pass http://$arg_upstream;\n    }'],
+    ['an upstream that mixes in another server', 'location /m/ {\n        proxy_pass http://mixed;\n    }'],
+  ])('leaves the endpoint unmarked when the config has %s', (_case, location) => {
+    const config = `${UPSTREAM}upstream mixed {\n    server 127.64.0.1:17613;\n    server 10.0.0.5:80;\n}\nserver {\n    location /ok/ {\n        proxy_pass http://opfield_secure_link_a;\n    }\n    ${location}\n}`;
+    const bound = withSecureLinkLoopbackClientBind(config, ENDPOINT);
+    expect(bound).toContain('proxy_bind 127.1.2.3;');
+    expect(bound).not.toContain(LOOPBACK_CLIENT_MARKER);
   });
 
   it('leaves a config without Secure Link endpoints unchanged', () => {

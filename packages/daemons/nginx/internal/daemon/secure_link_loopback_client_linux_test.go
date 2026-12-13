@@ -126,13 +126,13 @@ func writeConfig(t *testing.T, dir, name, content string, modified time.Time) {
 	}
 }
 
-func TestLoopbackClientAddressIsEnforcedOnceEveryConfigBindsIt(t *testing.T) {
+func TestLoopbackClientAddressIsEnforcedOnceEveryConfigIsMarked(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
 	configs := newLoopbackClientConfigs(dir)
 	configs.now = func() time.Time { return now }
 	const endpoint, client = "127.64.0.9:9443", "127.1.2.3"
-	bound := "upstream a { server " + endpoint + "; }\nserver { location / { proxy_pass http://a;\n proxy_bind " + client + "; } }\n"
+	bound := "# opfield-loopback-client " + endpoint + " " + client + "\nupstream a { server " + endpoint + "; }\nserver { location / { proxy_pass http://a;\n proxy_bind " + client + "; } }\n"
 	unbound := "upstream b { server " + endpoint + "; }\nserver { location / { proxy_pass http://b; } }\n"
 
 	if !configs.enforced(endpoint, client) {
@@ -146,15 +146,36 @@ func TestLoopbackClientAddressIsEnforcedOnceEveryConfigBindsIt(t *testing.T) {
 	}
 	now = now.Add(loopbackClientArmAge)
 	if !configs.enforced(endpoint, client) {
-		t.Fatal("not enforced although the only config naming the endpoint binds the client address")
+		t.Fatal("not enforced although the only config naming the endpoint is marked")
 	}
+
+	// A location of the same route Opfield could not bind (here: inside if) leaves the config unmarked.
+	partlyBound := "upstream c { server " + endpoint + "; }\nserver { location / { proxy_pass http://c;\n proxy_bind " + client + "; }\n location /x/ { if ($arg_x) { proxy_pass http://c; } } }\n"
+	writeConfig(t, dir, "proxy-host-a.conf", partlyBound, now.Add(-time.Hour))
+	now = now.Add(loopbackClientScanTTL)
+	if configs.enforced(endpoint, client) {
+		t.Fatal("enforced although a config binds only some of its passes to the endpoint")
+	}
+	writeConfig(t, dir, "proxy-host-a.conf", bound, now.Add(-time.Hour))
+	now = now.Add(loopbackClientScanTTL)
+	if !configs.enforced(endpoint, client) {
+		t.Fatal("not enforced after the config is marked again")
+	}
+
+	direct := "server { location / { proxy_pass http://" + endpoint + "/; } }\n"
+	writeConfig(t, dir, "proxy-host-d.conf", direct, now.Add(-time.Hour))
+	now = now.Add(loopbackClientScanTTL)
+	if configs.enforced(endpoint, client) {
+		t.Fatal("enforced although a config passes to the endpoint directly without the mark")
+	}
+	_ = os.Remove(filepath.Join(dir, "proxy-host-d.conf"))
 
 	writeConfig(t, dir, "proxy-host-b.conf", unbound, now.Add(-time.Hour))
 	now = now.Add(loopbackClientScanTTL)
 	if configs.enforced(endpoint, client) {
-		t.Fatal("enforced although a config names the endpoint without the bind")
+		t.Fatal("enforced although a config names the endpoint without the mark")
 	}
-	if !configs.enforced("127.64.0.10:9443", client) {
+	if !configs.enforced("127.64.0.90:9443", client) || !configs.enforced("127.64.0.9:944", client) {
 		t.Fatal("another endpoint follows the configs of this one")
 	}
 }

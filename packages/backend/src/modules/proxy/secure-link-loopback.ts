@@ -135,10 +135,22 @@ function upstreamServers(directives: readonly NginxConfigDirective[], into = new
 }
 
 /**
+ * The line a config starts with for each Secure Link loopback endpoint all of whose passes in the config bind the
+ * route's client address. The daemon serves an endpoint to that address only while every config that names the
+ * endpoint carries this line (and the configs are past a reload); otherwise the nginx workers' uid check alone.
+ */
+export const LOOPBACK_CLIENT_MARKER = '# opfield-loopback-client';
+
+/** Every `<module>_pass` directive nginx has: each can reach an upstream that names an endpoint. */
+const PASS_DIRECTIVE = /^(?:proxy|grpc|fastcgi|uwsgi|scgi|memcached)_pass$/;
+
+/**
  * Makes nginx connect to Secure Link loopback endpoints from the client address of the route each link belongs to
  * (clientByAddress: endpoint to address): a proxy_bind (grpc_bind) after every proxy_pass (grpc_pass) of a location
  * whose upstream servers are all endpoints with one client address. A location that binds on its own, a target that
- * mixes in other servers and a pass inside `if` or `limit_except` are left as they are.
+ * mixes in other servers and a pass inside `if` or `limit_except` are left as they are. An endpoint gets the
+ * LOOPBACK_CLIENT_MARKER line only when every pass of the config that reaches it was given the bind: a target nginx
+ * reads from a variable could reach any of them, so it leaves every endpoint of the config unmarked.
  */
 export function withSecureLinkLoopbackClientBind(config: string, clientByAddress: ReadonlyMap<string, string>): string {
   if (clientByAddress.size === 0) return config;
@@ -149,30 +161,42 @@ export function withSecureLinkLoopbackClientBind(config: string, clientByAddress
     return config;
   }
   const upstreams = upstreamServers(tree);
+  const endpointsOf = (target: string): string[] => {
+    const host = passTargetHost(target);
+    return (upstreams.get(host) ?? [host]).filter((server) => clientByAddress.has(server));
+  };
   const clientFor = (target: string): string | undefined => {
     const host = passTargetHost(target);
     const clients = new Set((upstreams.get(host) ?? [host]).map((server) => clientByAddress.get(server)));
     return clients.size === 1 ? [...clients][0] : undefined;
   };
   const insertions: { at: number; text: string }[] = [];
-  const visit = (directives: readonly NginxConfigDirective[], inLocation: boolean) => {
+  const bound = new Set<string>();
+  const unbound = new Set<string>();
+  let variableTarget = false;
+  const visit = (directives: readonly NginxConfigDirective[], context: string) => {
+    const inLocation = context === 'location';
     const bindsOnItsOwn = inLocation && directives.some((directive) => BIND_NAMES.has(directive.name));
     for (const directive of directives) {
-      const bind = BIND_DIRECTIVES[directive.name];
       const target = directive.args[0]?.value;
-      const client = inLocation && !bindsOnItsOwn && bind && target ? clientFor(target) : undefined;
-      if (client) {
-        insertions.push({ at: directive.end, text: `\n${lineIndent(config, directive.start)}${bind} ${client};` });
+      if (PASS_DIRECTIVE.test(directive.name) && target) {
+        if (/^(?:[a-z]+:\/\/)?[^/]*\$/i.test(target)) variableTarget = true;
+        const bind = BIND_DIRECTIVES[directive.name];
+        const client = inLocation && !bindsOnItsOwn && bind ? clientFor(target) : undefined;
+        if (client && bind) {
+          insertions.push({ at: directive.end, text: `\n${lineIndent(config, directive.start)}${bind} ${client};` });
+        }
+        for (const endpoint of endpointsOf(target)) (client ? bound : unbound).add(endpoint);
       }
-      if (directive.block && directive.name !== 'if' && directive.name !== 'limit_except') {
-        visit(directive.block.children, directive.name === 'location');
-      }
+      if (directive.block) visit(directive.block.children, directive.name);
     }
   };
-  visit(tree, false);
+  visit(tree, '');
   let result = config;
   for (const insertion of insertions.sort((a, b) => b.at - a.at)) {
     result = `${result.slice(0, insertion.at)}${insertion.text}${result.slice(insertion.at)}`;
   }
-  return result;
+  const covered = variableTarget ? [] : [...bound].filter((endpoint) => !unbound.has(endpoint)).sort();
+  const markers = covered.map((endpoint) => `${LOOPBACK_CLIENT_MARKER} ${endpoint} ${clientByAddress.get(endpoint)}\n`);
+  return `${markers.join('')}${result}`;
 }

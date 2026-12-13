@@ -15,16 +15,19 @@ import (
 // (authorizeLoopback) lets in any process of the nginx workers' user. Opfield
 // therefore gives each link a client address, unique to the route the link
 // belongs to (ProxySecureLinkBinding.loopback_client_address), and renders
-// `proxy_bind <client address>` next to every proxy_pass that reaches the
-// link. The endpoint then accepts loopback connections from that address only.
+// `proxy_bind <client address>` next to the passes that reach the link.
 //
-// Enforcement waits for the configs: the client address is enforced while
-// every config file that names the endpoint binds it, and the newest of them
-// is older than loopbackClientArmAge (a reload in progress still runs the
-// previous config). A config that names the endpoint without the bind (one
-// rendered by an older Opfield, or a raw config) keeps the uid check alone,
-// and so does a backend that sends no client address.
+// A config binds every pass to an endpoint only where Opfield could place the
+// bind; it then starts with the line
+// `# opfield-loopback-client <endpoint> <client address>`. The client address
+// is enforced while every config file that names the endpoint carries that
+// line, and the newest of them is older than loopbackClientArmAge (a reload in
+// progress still runs the previous config). A config that names the endpoint
+// without it (a pass Opfield could not bind, one rendered by an older Opfield,
+// a raw config) keeps the uid check alone, and so does a backend that sends no
+// client address.
 const (
+	loopbackClientMarker = "# opfield-loopback-client"
 	loopbackClientArmAge = 15 * time.Second
 	// loopbackClientScanTTL bounds how often the configs are read again; they
 	// are read only for a connection from another address.
@@ -94,20 +97,38 @@ func (c *loopbackClientConfigs) snapshot() []loopbackConfigFile {
 	return files
 }
 
+// namesLoopbackEndpoint reports whether config mentions the endpoint address
+// anywhere (an upstream server, a pass target), not as part of a longer one.
 func namesLoopbackEndpoint(config, address string) bool {
-	if !strings.Contains(config, address) {
-		return false
+	for offset := 0; ; {
+		index := strings.Index(config[offset:], address)
+		if index < 0 {
+			return false
+		}
+		start, end := offset+index, offset+index+len(address)
+		before := start == 0 || !isAddressByte(config[start-1])
+		after := end == len(config) || config[end] < '0' || config[end] > '9'
+		if before && after {
+			return true
+		}
+		offset = start + 1
 	}
-	for _, match := range secureLinkLoopbackReference.FindAllStringSubmatch(config, -1) {
-		if match[1] == address {
+}
+
+func isAddressByte(b byte) bool {
+	return b == '.' || (b >= '0' && b <= '9')
+}
+
+// marksLoopbackClient reports whether config binds every pass to the endpoint
+// to client (the line Opfield renders for it).
+func marksLoopbackClient(config, address, client string) bool {
+	marker := loopbackClientMarker + " " + address + " " + client
+	for _, line := range strings.Split(config, "\n") {
+		if strings.TrimRight(line, " \t\r") == marker {
 			return true
 		}
 	}
 	return false
-}
-
-func bindsLoopbackClient(config, client string) bool {
-	return strings.Contains(config, "proxy_bind "+client+";") || strings.Contains(config, "grpc_bind "+client+";")
 }
 
 // enforced reports whether the endpoint address accepts loopback connections
@@ -121,7 +142,7 @@ func (c *loopbackClientConfigs) enforced(address, client string) bool {
 		if !namesLoopbackEndpoint(file.content, address) {
 			continue
 		}
-		if !bindsLoopbackClient(file.content, client) {
+		if !marksLoopbackClient(file.content, address, client) {
 			return false
 		}
 		if file.modified.After(newest) {
