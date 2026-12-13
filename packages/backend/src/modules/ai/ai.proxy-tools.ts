@@ -424,7 +424,7 @@ async function manageRoute(context: ProxyToolContext, user: User, a: Record<stri
     const unrestricted = holds('proxy:unrestricted');
     return mode === 'advanced'
       ? context.proxyService.validateAdvancedConfig(snippet, false, unrestricted, false, proxyHostId)
-      : context.proxyService.validateAdvancedConfig(snippet, true, false, unrestricted);
+      : context.proxyService.validateAdvancedConfig(snippet, true, false, unrestricted, proxyHostId);
   }
   if (a.operation === 'get_by_slug') {
     const slug = typeof a.slug === 'string' ? a.slug : '';

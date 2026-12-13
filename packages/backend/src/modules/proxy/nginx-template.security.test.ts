@@ -191,7 +191,7 @@ describe('NginxTemplateService template content', () => {
   });
 
   it('refuses a folder-scoped manager changing a template that routes outside their access use', async () => {
-    const content = 'server {\n    listen 8080;\n}';
+    const content = 'server {\n    listen 443 ssl;\n}';
     const folderManager = [`proxy:templates:manage:${TEMPLATE}`, `proxy:edit:${OTHER_ROUTE}`];
     const { svc, writes } = templateService({ routes: [{ id: ROUTE }, { id: OTHER_ROUTE }] });
 

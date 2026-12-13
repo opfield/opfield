@@ -25,6 +25,7 @@ import {
 import { additionalRouteAdvancedConfigErrors, normalizeAdditionalRoutePath } from './additional-route.validation.js';
 import { supportsAdditionalRoutesTemplate } from './additional-route-template.js';
 import type { CreateProxyAdditionalSecureLinkInput } from './proxy-secure-link.service.js';
+import { assertUpstreamHostAllowed } from './route-nginx-context.js';
 
 export * from './additional-route.service.shared.js';
 
@@ -219,7 +220,12 @@ export class AdditionalRouteService extends AdditionalRouteServiceRuntime {
     };
   }
 
-  protected async validateTarget(host: ProxyHostRow, target: NormalizedTarget, actorScopes: string[]): Promise<void> {
+  protected async validateTarget(
+    host: ProxyHostRow,
+    target: NormalizedTarget,
+    actorScopes: string[],
+    previousForwardHost?: string | null
+  ): Promise<void> {
     if (target.forwardScheme !== 'http' && target.forwardScheme !== 'https') {
       throw new AppError(400, 'INVALID_ROUTE_SCHEME', 'Route scheme must be HTTP or HTTPS');
     }
@@ -228,6 +234,10 @@ export class AdditionalRouteService extends AdditionalRouteServiceRuntime {
         throw new AppError(400, 'MANUAL_UPSTREAM_REQUIRED', 'Forward host is required');
       if (!target.forwardPort || target.forwardPort < 1 || target.forwardPort > 65535)
         throw new AppError(400, 'MANUAL_UPSTREAM_REQUIRED', 'Forward host and port are required');
+      // The node's own addresses and listeners are targets for proxy:unrestricted on the Route only.
+      if (!hasScope(actorScopes, `proxy:unrestricted:${host.id}`)) {
+        assertUpstreamHostAllowed(target.forwardHost, previousForwardHost);
+      }
       return;
     }
     if (isDockerKind(target.targetKind)) {
@@ -373,7 +383,7 @@ export class AdditionalRouteService extends AdditionalRouteServiceRuntime {
       this.assertAdvancedConfigAllowed(host, input.advancedConfig, actorScopes);
       const existing = await this.get(hostId, routeId);
       const target = this.normalizeTarget(input, existing);
-      await this.validateTarget(host, target, actorScopes);
+      await this.validateTarget(host, target, actorScopes, existing.forwardHost);
       const path = input.path === undefined ? existing.path : normalizeAdditionalRoutePath(String(input.path));
       const enabled = input.enabled === undefined ? existing.enabled : Boolean(input.enabled);
       const options = this.routeOptions({ ...existing, ...input }, target);
@@ -569,7 +579,7 @@ export class AdditionalRouteService extends AdditionalRouteServiceRuntime {
       await this.assertHostCanUse(host);
       const existing = await this.get(hostId, routeId);
       const target = this.normalizeTarget(existing as unknown as Input, existing);
-      await this.validateTarget(host, target, actorScopes);
+      await this.validateTarget(host, target, actorScopes, existing.forwardHost);
       const [staged] = await this.db
         .update(proxyAdditionalRoutes)
         .set({

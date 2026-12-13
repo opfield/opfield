@@ -376,6 +376,8 @@ export class NodeDispatchService {
   }
 
   async updateGlobalConfig(nodeId: string, content: string, backupContent: string): Promise<CommandResult> {
+    // nginx.conf is a file on the host that a root nginx master loads: a node with host file access off refuses it.
+    assertNodeHostFeatureEnabled(this.registry, nodeId, 'files');
     await this.assertNodeMutable(nodeId);
     return this.registry.sendCommand(nodeId, {
       updateGlobalConfig: { content, backupContent },
@@ -884,6 +886,7 @@ export class NodeDispatchService {
       availabilityPolicyId?: string;
       availabilityCandidateId?: string;
       loopbackAddress?: string;
+      loopbackClientAddress?: string;
     }>,
     timeoutMs = 60_000
   ): Promise<CommandResult> {

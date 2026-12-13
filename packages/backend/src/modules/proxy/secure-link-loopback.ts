@@ -1,9 +1,11 @@
+import { createHmac } from 'node:crypto';
 import { inArray } from 'drizzle-orm';
 import { getEnv } from '@/config/env.js';
 import type { DrizzleClient } from '@/db/client.js';
 import { proxyAdditionalSecureLinks } from '@/db/schema/proxy-additional-secure-links.js';
 import { proxyHosts } from '@/db/schema/proxy-hosts.js';
 import { LEGACY_NGINX_RUN_PREFIX } from '@/lib/legacy-compat.js';
+import { type NginxConfigDirective, parseNginxConfig } from './nginx-config-tree.js';
 
 /**
  * Route Secure Link over loopback TCP (2.11.4). nginx reached a link's nginx daemon over a Unix socket, which has no
@@ -48,24 +50,129 @@ export function withSecureLinkLoopbackUpstreams(config: string, addresses: Reado
   });
 }
 
-/** The loopback endpoints of the links config references. */
-export async function secureLinkLoopbackAddresses(db: DrizzleClient, config: string): Promise<Map<string, string>> {
+export interface SecureLinkLoopbackEndpoint {
+  address: string;
+  /** The route the link belongs to. */
+  routeId: string;
+}
+
+/** The loopback endpoints of the links config references, with the routes they belong to. */
+export async function secureLinkLoopbackEndpoints(
+  db: DrizzleClient,
+  config: string
+): Promise<Map<string, SecureLinkLoopbackEndpoint>> {
   const ids = referencedSecureLinkIds(config);
-  const addresses = new Map<string, string>();
-  if (ids.length === 0) return addresses;
+  const endpoints = new Map<string, SecureLinkLoopbackEndpoint>();
+  if (ids.length === 0) return endpoints;
   const [hosts, additional] = await Promise.all([
     db
-      .select({ id: proxyHosts.id, slot: proxyHosts.secureLinkLoopbackSlot })
+      .select({ id: proxyHosts.id, slot: proxyHosts.secureLinkLoopbackSlot, routeId: proxyHosts.id })
       .from(proxyHosts)
       .where(inArray(proxyHosts.id, ids)),
     db
-      .select({ id: proxyAdditionalSecureLinks.id, slot: proxyAdditionalSecureLinks.loopbackSlot })
+      .select({
+        id: proxyAdditionalSecureLinks.id,
+        slot: proxyAdditionalSecureLinks.loopbackSlot,
+        routeId: proxyAdditionalSecureLinks.proxyHostId,
+      })
       .from(proxyAdditionalSecureLinks)
       .where(inArray(proxyAdditionalSecureLinks.id, ids)),
   ]);
   for (const row of [...hosts, ...additional]) {
     const address = secureLinkLoopbackAddress(row.slot);
-    if (address) addresses.set(row.id.toLowerCase(), address);
+    if (address) endpoints.set(row.id.toLowerCase(), { address, routeId: row.routeId ?? '' });
   }
-  return addresses;
+  return endpoints;
+}
+
+/** The loopback endpoints of the links config references. */
+export async function secureLinkLoopbackAddresses(db: DrizzleClient, config: string): Promise<Map<string, string>> {
+  const endpoints = await secureLinkLoopbackEndpoints(db, config);
+  return new Map([...endpoints].map(([id, endpoint]) => [id, endpoint.address]));
+}
+
+/**
+ * The source address nginx connects to a route's Secure Link loopback endpoints from (127.1.0.0-127.63.255.255,
+ * derived from the route id with a key only Opfield holds). Once the node's configs bind it (proxy_bind), the daemon
+ * accepts a loopback connection to a link only from the address of the route the link belongs to: another process
+ * on the node does not know that address, and a config without the bind does not reach the link.
+ */
+export function secureLinkLoopbackClientAddress(routeId: string, key = getEnv().PKI_MASTER_KEY): string {
+  const digest = createHmac('sha256', Buffer.from(key, 'hex'))
+    .update(`secure-link-loopback-client:${routeId.toLowerCase()}`)
+    .digest();
+  const value = digest.readUInt32BE(0) % (63 * 65536);
+  return `127.${1 + (value >>> 16)}.${(value >>> 8) & 255}.${value & 255}`;
+}
+
+const BIND_DIRECTIVES: Readonly<Record<string, string>> = { proxy_pass: 'proxy_bind', grpc_pass: 'grpc_bind' };
+const BIND_NAMES: ReadonlySet<string> = new Set(Object.values(BIND_DIRECTIVES));
+
+/** The host of a proxy_pass/grpc_pass target: an upstream name or host:port ("" for a variable or a socket). */
+function passTargetHost(target: string): string {
+  const withoutScheme = target.replace(/^[a-z]+:\/\//i, '');
+  if (withoutScheme.includes('$') || withoutScheme.startsWith('unix:')) return '';
+  return withoutScheme.split('/')[0] ?? '';
+}
+
+function lineIndent(config: string, position: number): string {
+  const lineStart = config.lastIndexOf('\n', position - 1) + 1;
+  return /^[ \t]*/.exec(config.slice(lineStart, position))?.[0] ?? '';
+}
+
+function upstreamServers(directives: readonly NginxConfigDirective[], into = new Map<string, string[]>()) {
+  for (const directive of directives) {
+    if (directive.name === 'upstream' && directive.block && directive.args[0]) {
+      into.set(
+        directive.args[0].value,
+        directive.block.children.filter((child) => child.name === 'server').map((child) => child.args[0]?.value ?? '')
+      );
+    } else if (directive.block) {
+      upstreamServers(directive.block.children, into);
+    }
+  }
+  return into;
+}
+
+/**
+ * Makes nginx connect to Secure Link loopback endpoints from the client address of the route each link belongs to
+ * (clientByAddress: endpoint to address): a proxy_bind (grpc_bind) after every proxy_pass (grpc_pass) of a location
+ * whose upstream servers are all endpoints with one client address. A location that binds on its own, a target that
+ * mixes in other servers and a pass inside `if` or `limit_except` are left as they are.
+ */
+export function withSecureLinkLoopbackClientBind(config: string, clientByAddress: ReadonlyMap<string, string>): string {
+  if (clientByAddress.size === 0) return config;
+  let tree: NginxConfigDirective[];
+  try {
+    tree = parseNginxConfig(config);
+  } catch {
+    return config;
+  }
+  const upstreams = upstreamServers(tree);
+  const clientFor = (target: string): string | undefined => {
+    const host = passTargetHost(target);
+    const clients = new Set((upstreams.get(host) ?? [host]).map((server) => clientByAddress.get(server)));
+    return clients.size === 1 ? [...clients][0] : undefined;
+  };
+  const insertions: { at: number; text: string }[] = [];
+  const visit = (directives: readonly NginxConfigDirective[], inLocation: boolean) => {
+    const bindsOnItsOwn = inLocation && directives.some((directive) => BIND_NAMES.has(directive.name));
+    for (const directive of directives) {
+      const bind = BIND_DIRECTIVES[directive.name];
+      const target = directive.args[0]?.value;
+      const client = inLocation && !bindsOnItsOwn && bind && target ? clientFor(target) : undefined;
+      if (client) {
+        insertions.push({ at: directive.end, text: `\n${lineIndent(config, directive.start)}${bind} ${client};` });
+      }
+      if (directive.block && directive.name !== 'if' && directive.name !== 'limit_except') {
+        visit(directive.block.children, directive.name === 'location');
+      }
+    }
+  };
+  visit(tree, false);
+  let result = config;
+  for (const insertion of insertions.sort((a, b) => b.at - a.at)) {
+    result = `${result.slice(0, insertion.at)}${insertion.text}${result.slice(insertion.at)}`;
+  }
+  return result;
 }

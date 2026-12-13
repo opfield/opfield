@@ -31,7 +31,7 @@ import {
   availabilityMemberSyncContext,
   syncableAvailabilityMember,
 } from './proxy-secure-link-availability.js';
-import { secureLinkLoopbackAddress } from './secure-link-loopback.js';
+import { secureLinkLoopbackAddress, secureLinkLoopbackClientAddress } from './secure-link-loopback.js';
 
 type ProxyHostRow = typeof proxyHosts.$inferSelect;
 export type ProxyAdditionalSecureLinkRow = typeof proxyAdditionalSecureLinks.$inferSelect;
@@ -2927,6 +2927,9 @@ export class ProxySecureLinkService {
           // Unix socket and can safely drop TCP.
           socketOnly: sourceConfigManaged,
           loopbackAddress: secureLinkLoopbackAddress(host.secureLinkLoopbackSlot),
+          ...(secureLinkLoopbackAddress(host.secureLinkLoopbackSlot)
+            ? { loopbackClientAddress: secureLinkLoopbackClientAddress(host.id) }
+            : {}),
         };
       }),
       ...additional
@@ -2940,6 +2943,9 @@ export class ProxySecureLinkService {
           rotateListener: binding.id === rotateLinkId,
           socketOnly: true,
           loopbackAddress: secureLinkLoopbackAddress(binding.loopbackSlot),
+          ...(secureLinkLoopbackAddress(binding.loopbackSlot)
+            ? { loopbackClientAddress: secureLinkLoopbackClientAddress(binding.proxyHostId) }
+            : {}),
           ...availabilityMemberBindingFields(binding, members),
         })),
     ]);

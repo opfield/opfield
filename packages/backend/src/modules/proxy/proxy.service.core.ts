@@ -61,11 +61,14 @@ import type { ProxyMaintenanceAccessService } from './proxy-maintenance-access.s
 import { assertProxyReferenceAccess, type ProxyReferenceInput } from './proxy-reference-access.js';
 import type { ProxySecureLinkService } from './proxy-secure-link.service.js';
 import type { WithDockerUpstreamDisplay } from './proxy-upstream-display.js';
+import { rawRouteContext } from './raw-route-context.js';
 import { hasRawClientIpMarker, withClientIpDirectives, withRawClientIpMarker } from './route-client-ip.js';
 import { routeClientIpDirectives } from './route-client-ip-runtime.js';
 import {
   NGINX_SECURE_LINK_LOOPBACK_CAPABILITY,
-  secureLinkLoopbackAddresses,
+  secureLinkLoopbackClientAddress,
+  secureLinkLoopbackEndpoints,
+  withSecureLinkLoopbackClientBind,
   withSecureLinkLoopbackUpstreams,
 } from './secure-link-loopback.js';
 
@@ -660,8 +663,18 @@ export abstract class ProxyServiceCore {
       return { valid: true, errors: [] };
     }
 
-    // Basic static checks first
-    const staticResult = this.configGenerator.validateAdvancedConfig(snippet, rawMode, bypassRawValidation);
+    // Basic static checks first. A raw config of a stored route may name the route's own domains, certificate and
+    // Secure Links.
+    const storedRoute =
+      rawMode && !bypassRawValidation && proxyHostId
+        ? await this.db.query.proxyHosts.findFirst({ where: eq(proxyHosts.id, proxyHostId) })
+        : undefined;
+    const staticResult = this.configGenerator.validateAdvancedConfig(
+      snippet,
+      rawMode,
+      bypassRawValidation,
+      storedRoute ? await rawRouteContext(this.db, storedRoute) : undefined
+    );
     if (!staticResult.valid) return staticResult;
 
     // Do not run backend-local nginx -t for raw mode. Raw configs can contain
@@ -876,7 +889,17 @@ export abstract class ProxyServiceCore {
     // which nginx reports, instead of the clean end a Unix socket gives (secure-link-loopback.ts). Rendered per node:
     // an older daemon serves the Unix sockets only.
     if (await this.nodeReports(host.nodeId, NGINX_SECURE_LINK_LOOPBACK_CAPABILITY)) {
-      result = withSecureLinkLoopbackUpstreams(result, await secureLinkLoopbackAddresses(this.db, result));
+      const endpoints = [...(await secureLinkLoopbackEndpoints(this.db, result))];
+      result = withSecureLinkLoopbackUpstreams(result, new Map(endpoints.map(([id, { address }]) => [id, address])));
+      // nginx connects from the link's route address, the only one the daemon serves the link to.
+      result = withSecureLinkLoopbackClientBind(
+        result,
+        new Map(
+          endpoints
+            .filter(([, endpoint]) => endpoint.routeId)
+            .map(([, { address, routeId }]) => [address, secureLinkLoopbackClientAddress(routeId)])
+        )
+      );
     }
     // Every server block on a node with the ingress health responder answers the reserved health path (rendered
     // per node: an older daemon lacks the generation variable the location uses).

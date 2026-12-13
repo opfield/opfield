@@ -24,6 +24,7 @@ import {
   regenerateNodeEnrollmentTokenForActor,
   updateNodeForActor,
 } from '@/modules/nodes/node-actions.js';
+import { globalConfigWriteErrors } from '@/modules/nodes/node-global-config.js';
 import { enrollmentInstallation, publicUrlFallbackOpfield } from '@/modules/nodes/node-installer.js';
 import {
   daemonLogMatcher,
@@ -265,6 +266,8 @@ async function executeNodeConfigTool(context: NodeToolContext, user: User, args:
       if (Buffer.byteLength(content, 'utf8') > 1024 * 1024) {
         throw new Error('Config content is too large. Maximum size is 1 MB.');
       }
+      const refusals = await globalConfigWriteErrors(dispatchService, nodeId, content, user.scopes);
+      if (refusals.length > 0) return { nodeId, valid: false, error: refusals.join('; ') };
       const result = await dispatchService.updateGlobalConfig(nodeId, content, '');
       return { nodeId, valid: result.success, error: result.success ? null : result.error };
     }

@@ -51,6 +51,7 @@ import {
 import { toLegacyNginxNames } from './nginx-node-names.js';
 import type { CreateNginxTemplateInput, UpdateNginxTemplateInput } from './nginx-template.schemas.js';
 import { withoutReservedTemplateVariables } from './proxy-template-variables.js';
+import { renderedRouteContext } from './route-nginx-context.js';
 import { withStatusPageStaleCache } from './status-page-stale-cache.js';
 
 const logger = createChildLogger('NginxTemplateService');
@@ -1228,7 +1229,12 @@ export class NginxTemplateService {
     const advancedConfig = host.advancedConfig ? this.renderTemplateString(host.advancedConfig, baseContext) : null;
     if (advancedConfig) {
       const sourceValidation = this.configValidator.validate(host.advancedConfig!, false);
-      const renderedValidation = this.configValidator.validate(advancedConfig, false);
+      const renderedValidation = this.configValidator.validate(
+        advancedConfig,
+        false,
+        false,
+        renderedRouteContext(host)
+      );
       if (sourceValidation.valid && !renderedValidation.valid) {
         throw new AppError(
           400,
@@ -1262,23 +1268,27 @@ export class NginxTemplateService {
         route.pagesRouteIncludePath ? routeNginxValue(route.pagesRouteIncludePath) : undefined
       ),
     ].filter((path): path is string => Boolean(path));
-    const validation = this.configValidator.validateRenderedTemplate(rendered, {
-      statements: [
-        ...includePaths.map((path) => ['include', path]),
-        ...(host.accessList
-          ? [
-              ['auth_basic_user_file', accessListPasswordFile(host.accessList.id)],
-              // legacy-name: custom templates saved before 2.12.1 name the pre-Opfield htpasswd directory — remove once
-              // every node reports none
-              ['auth_basic_user_file', toLegacyNginxNames(accessListPasswordFile(host.accessList.id))],
-            ]
-          : []),
-      ],
-      snippets: [
-        ...(advancedConfig ? [advancedConfig] : []),
-        ...(host.additionalRoutes ?? []).flatMap((route) => (route.advancedConfig ? [route.advancedConfig] : [])),
-      ],
-    });
+    const validation = this.configValidator.validateRenderedTemplate(
+      rendered,
+      {
+        statements: [
+          ...includePaths.map((path) => ['include', path]),
+          ...(host.accessList
+            ? [
+                ['auth_basic_user_file', accessListPasswordFile(host.accessList.id)],
+                // legacy-name: custom templates saved before 2.12.1 name the pre-Opfield htpasswd directory — remove once
+                // every node reports none
+                ['auth_basic_user_file', toLegacyNginxNames(accessListPasswordFile(host.accessList.id))],
+              ]
+            : []),
+        ],
+        snippets: [
+          ...(advancedConfig ? [advancedConfig] : []),
+          ...(host.additionalRoutes ?? []).flatMap((route) => (route.advancedConfig ? [route.advancedConfig] : [])),
+        ],
+      },
+      renderedRouteContext(host)
+    );
     if (!validation.valid) {
       throw new AppError(
         400,

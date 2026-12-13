@@ -56,6 +56,7 @@ import { NodeRegistryService } from '@/services/node-registry.service.js';
 import type { AppEnv } from '@/types.js';
 import { createNodeForActor, regenerateNodeEnrollmentTokenForActor, updateNodeForActor } from './node-actions.js';
 import { NodeFolderService } from './node-folders.service.js';
+import { globalConfigWriteErrors } from './node-global-config.js';
 import { browserHostOpfield, enrollmentInstallation, managedConsoleHostOpfield } from './node-installer.js';
 import { DOCKER_LIST_FOLDER_BASES, NODE_LIST_FOLDER_BASES } from './node-list-access.js';
 import { daemonLogMatcher, nginxLogEntryKey, nginxLogMatcher, splitLogFilterList } from './node-log-filters.js';
@@ -740,6 +741,10 @@ nodesRoutes.openapi(updateNodeConfigRoute, async (c) => {
   }
   if (body.content.length > 1_048_576) {
     return c.json({ data: { valid: false, error: 'Config exceeds 1MB limit' } }, 422);
+  }
+  const refusals = await globalConfigWriteErrors(dispatch, nodeId, body.content, c.get('effectiveScopes') || []);
+  if (refusals.length > 0) {
+    return c.json({ data: { valid: false, error: refusals.join('; ') } }, 422);
   }
   const result = await dispatch.updateGlobalConfig(nodeId, body.content, '');
   if (!result.success) {

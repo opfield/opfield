@@ -7,7 +7,7 @@ import {
 } from '@/modules/proxy/nginx-access-list.js';
 import { withAccessSignInRateLimit } from '@/modules/proxy/nginx-access-signin-limit.js';
 import * as availabilityUpstream from '@/modules/proxy/nginx-availability-upstream.js';
-import type { ConfigValidatorService } from './config-validator.service.js';
+import type { ConfigValidatorService, NginxRouteContext } from './config-validator.service.js';
 import { injectAccessListIntoAdvancedLocations } from './nginx-advanced-location.js';
 
 const logger = createChildLogger('NginxConfigGenerator');
@@ -461,9 +461,10 @@ export class NginxConfigGenerator {
   validateAdvancedConfig(
     snippet: string,
     rawMode = false,
-    bypassRawValidation = false
+    bypassRawValidation = false,
+    route?: NginxRouteContext
   ): { valid: boolean; errors: string[] } {
-    return this.configValidator.validate(snippet, rawMode, bypassRawValidation);
+    return this.configValidator.validate(snippet, rawMode, bypassRawValidation, route);
   }
 
   // -----------------------------------------------------------------------

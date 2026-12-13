@@ -8,7 +8,7 @@ describe('ConfigValidatorService', () => {
   it('rejects top-level upstream directives in advanced mode', () => {
     const result = service.validate(
       `
-proxy_pass http://127.0.0.1:3000;
+proxy_pass http://10.0.0.5:3000;
 `.trim()
     );
 
@@ -20,7 +20,7 @@ proxy_pass http://127.0.0.1:3000;
     const result = service.validate(
       `
 location /api/ {
-  proxy_pass http://127.0.0.1:3000/api/;
+  proxy_pass http://10.0.0.5:3000/api/;
   proxy_http_version 1.1;
 }
 `.trim()
@@ -31,9 +31,7 @@ location /api/ {
   });
 
   it('allows inline custom non-root location blocks', () => {
-    const result = service.validate(
-      'location /api/ { proxy_http_version 1.1; proxy_pass http://127.0.0.1:3000/api/; }'
-    );
+    const result = service.validate('location /api/ { proxy_http_version 1.1; proxy_pass http://10.0.0.5:3000/api/; }');
 
     expect(result.valid).toBe(true);
     expect(result.errors).toEqual([]);
@@ -47,7 +45,7 @@ location /api/ {
     const result = service.validate(
       `location /api/ {
   ${statement}
-  proxy_pass http://127.0.0.1:3000/api/;
+  proxy_pass http://10.0.0.5:3000/api/;
 }`
     );
 
@@ -56,7 +54,7 @@ location /api/ {
   });
 
   it('rejects forbidden directives even when chained after safe directives on one line', () => {
-    const result = service.validate('proxy_http_version 1.1; proxy_pass http://127.0.0.1:3000;');
+    const result = service.validate('proxy_http_version 1.1; proxy_pass http://10.0.0.5:3000;');
 
     expect(result.valid).toBe(false);
     expect(result.errors).toContain('Forbidden top-level directive "proxy_pass" found on line 1');
@@ -66,7 +64,7 @@ location /api/ {
     const result = service.validate(
       `
 location / {
-  proxy_pass http://127.0.0.1:3000;
+  proxy_pass http://10.0.0.5:3000;
 }
 `.trim()
     );
@@ -173,30 +171,36 @@ server {
   it('does not apply advanced top-level restrictions to raw mode', () => {
     const result = service.validate(
       `
-location / {
-  proxy_pass http://127.0.0.1:3000;
+server {
+  listen 443 ssl;
+  server_name app.example.com;
+  location / {
+    proxy_pass http://10.0.0.5:3000;
+  }
 }
 `.trim(),
-      true
+      true,
+      false,
+      { domainNames: ['app.example.com'] }
     );
 
     expect(result.valid).toBe(true);
     expect(result.errors).toEqual([]);
   });
 
-  it('allows ssl certificate directives in raw mode without bypass', () => {
-    const result = service.validate(
-      `
+  it("allows the route's own certificate in raw mode without bypass", () => {
+    const config = `
 server {
-  ssl_certificate /etc/nginx/certs/fullchain.pem;
-  ssl_certificate_key /etc/nginx/certs/privkey.pem;
+  ssl_certificate /etc/nginx/opfield/certs/cert-1/fullchain.pem;
+  ssl_certificate_key /etc/nginx/opfield/certs/cert-1/privkey.pem;
 }
-`.trim(),
-      true
-    );
+`.trim();
 
-    expect(result.valid).toBe(true);
-    expect(result.errors).toEqual([]);
+    expect(service.validate(config, true, false, { certificateIds: ['cert-1'] })).toEqual({ valid: true, errors: [] });
+    expect(service.validate(config, true, false, { certificateIds: ['cert-2'] }).errors).toEqual([
+      `Directive "ssl_certificate" may only name the route's own certificate found on line 2`,
+      `Directive "ssl_certificate_key" may only name the route's own certificate found on line 3`,
+    ]);
   });
 
   it('keeps advanced snippet ssl key directives forbidden', () => {

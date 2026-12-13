@@ -35,6 +35,7 @@ import { proxyHostLockKey, proxyNodeLockKey, withProxyLocks } from './proxy-host
 import { IngressDeliveryError } from './proxy-ingress-delivery.js';
 import { collectNodeMoveIssues } from './proxy-node-move-issues.js';
 import { attachDockerUpstreamDisplay } from './proxy-upstream-display.js';
+import { rawRouteContext } from './raw-route-context.js';
 import { clientIpUpdateFields, normalizeClientIpOptions } from './route-client-ip.js';
 import { rawConfigForWrite } from './route-client-ip-runtime.js';
 import { loadRouteIngressGroups, type RouteIngressGroup } from './route-ingress-groups.js';
@@ -46,6 +47,7 @@ import {
   routeIngressNodesForScopes,
   toRouteIngressNode,
 } from './route-ingress-nodes.js';
+import { assertUpstreamHostAllowed, newRouteContext } from './route-nginx-context.js';
 
 export { __testOnly } from './proxy.service-helpers.js';
 
@@ -355,6 +357,17 @@ export abstract class ProxyServiceMutations extends ProxyServicePlacement {
     }
   }
 
+  /** What the raw config of a stored route may name of its own, with the domains and certificate of this update. */
+  private rawConfigContext(existing: ProxyHostRow, input: UpdateProxyHostInput) {
+    return rawRouteContext(this.db, {
+      ...existing,
+      domainNames: input.domainNames ?? existing.domainNames,
+      sslCertificateId: input.sslCertificateId !== undefined ? input.sslCertificateId : existing.sslCertificateId,
+      internalCertificateId:
+        input.internalCertificateId !== undefined ? input.internalCertificateId : existing.internalCertificateId,
+    });
+  }
+
   async createProxyHost(request: CreateProxyHostRequest, userId: string, validationOptions: ProxyValidationInput = {}) {
     const options = normalizeProxyValidationOptions(validationOptions);
 
@@ -395,12 +408,15 @@ export abstract class ProxyServiceMutations extends ProxyServicePlacement {
       const validation = this.configGenerator.validateAdvancedConfig(
         (input as any).rawConfig,
         true,
-        options.bypassRawValidation === true
+        options.bypassRawValidation === true,
+        newRouteContext(input)
       );
       if (!validation.valid) {
         throw new AppError(400, 'INVALID_RAW_CONFIG', `Raw config is invalid: ${validation.errors.join(', ')}`);
       }
     }
+    // Loopback, link-local, metadata and the node's own listeners are upstreams for proxy:unrestricted only.
+    if (!options.bypassAdvancedValidation) assertUpstreamHostAllowed(input.forwardHost);
 
     assertSslPrerequisites({
       sslEnabled: input.sslEnabled,
@@ -669,22 +685,23 @@ export abstract class ProxyServiceMutations extends ProxyServicePlacement {
         );
       }
     }
-    if ((input as any).rawConfig) {
-      const validation = this.configGenerator.validateAdvancedConfig(
-        (input as any).rawConfig,
-        true,
-        options.bypassRawValidation === true
-      );
-      if (!validation.valid) {
-        throw new AppError(400, 'INVALID_RAW_CONFIG', `Raw config is invalid: ${validation.errors.join(', ')}`);
-      }
-    }
-
     // 1. Get existing host
     const existing = await this.db.query.proxyHosts.findFirst({
       where: eq(proxyHosts.id, id),
     });
     if (!existing) throw new AppError(404, 'PROXY_HOST_NOT_FOUND', 'Route not found');
+    if ((input as any).rawConfig) {
+      const validation = this.configGenerator.validateAdvancedConfig(
+        (input as any).rawConfig,
+        true,
+        options.bypassRawValidation === true,
+        options.bypassRawValidation === true ? undefined : await this.rawConfigContext(existing, input)
+      );
+      if (!validation.valid) {
+        throw new AppError(400, 'INVALID_RAW_CONFIG', `Raw config is invalid: ${validation.errors.join(', ')}`);
+      }
+    }
+    if (!options.bypassAdvancedValidation) assertUpstreamHostAllowed(input.forwardHost, existing.forwardHost);
     // A change between one node and an ingress group (or between groups) is a planned placement change that keeps
     // the route served throughout; the other fields of the request are applied afterwards.
     const placementChange = requestedPlacementChange(existing, input);
@@ -761,7 +778,8 @@ export abstract class ProxyServiceMutations extends ProxyServicePlacement {
       const validation = this.configGenerator.validateAdvancedConfig(
         storedRawConfig as string,
         true,
-        options.bypassRawValidation === true
+        options.bypassRawValidation === true,
+        options.bypassRawValidation === true ? undefined : await this.rawConfigContext(existing, input)
       );
       if (!validation.valid) {
         throw new AppError(400, 'INVALID_RAW_CONFIG', `Raw config is invalid: ${validation.errors.join(', ')}`);

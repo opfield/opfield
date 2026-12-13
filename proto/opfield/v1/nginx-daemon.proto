@@ -1534,6 +1534,11 @@ message ProxySecureLinkBinding {
   // per link and renders it only for nodes reporting
   // nginx_secure_link_loopback_tcp_v1. Empty: Unix socket only.
   string loopback_address = 17;
+  // Source-only: the source address nginx binds when it connects to the
+  // loopback endpoint (proxy_bind), unique to the route the link belongs to.
+  // Once the node's configs bind it, the endpoint accepts loopback connections
+  // from this address only. Empty: any address of the nginx workers' user.
+  string loopback_client_address = 18;
 }
 
 message ProbeProxySecureLinkCommand {

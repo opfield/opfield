@@ -1381,6 +1381,8 @@ export interface ProxySecureLinkBinding {
   availabilityCandidateId?: string;
   /** Source-only: the loopback TCP endpoint ("127.a.b.c:port") the daemon serves the link on next to its socket. */
   loopbackAddress?: string;
+  /** Source-only: the only address the loopback endpoint accepts connections from once the node's configs bind it. */
+  loopbackClientAddress?: string;
 }
 
 export interface ProbeProxySecureLinkCommand {

@@ -1,30 +1,29 @@
 import { LEGACY_NGINX_DIR } from '@/lib/legacy-compat.js';
 import { createChildLogger } from '@/lib/logger.js';
+import { type ConfigToken, parseNginxTokens, statementKey } from './nginx-config-parser.js';
+import {
+  type DirectivePolicyMode,
+  directivePolicyErrors,
+  type NginxRouteContext,
+  TEMPLATE_VALUE,
+} from './nginx-directive-policy.js';
+
+export type { NginxRouteContext } from './nginx-directive-policy.js';
 
 const logger = createChildLogger('ConfigValidatorService');
 
-type ConfigToken =
-  | { type: 'statement' | 'blockOpen'; words: string[]; line: number }
-  | { type: 'blockClose'; line: number };
-
-interface ParsedConfig {
-  tokens: ConfigToken[];
-  /** First lexical error. nginx stops reading there; this reader goes on, so nothing after it goes unchecked. */
-  syntaxError: string | null;
-}
-
-type DenyList = 'advanced' | 'raw' | 'none';
-
 interface CheckOptions {
-  denyList: DenyList;
+  /** null: only the structure is checked (unrestricted). */
+  mode: DirectivePolicyMode | null;
   /** Size, line length and brace checks for stored text; rendered output is checked for directives only. */
   limits: { maxLength: number } | null;
   /** nginx syntax and block structure, for snippets that Handlebars does not assemble into whole statements. */
   syntax: boolean;
-  /** Statements (see statementKey) allowed even though their directive is forbidden. */
+  /** Statements (see statementKey) allowed even though the policy refuses them. */
   allowedStatements?: ReadonlySet<string>;
   /** The text is inserted into a non-root location Opfield renders. */
   insideLocation?: boolean;
+  route?: NginxRouteContext;
 }
 
 export interface ConfigValidationResult {
@@ -35,7 +34,7 @@ export interface ConfigValidationResult {
 /** `{{logPath}}`, the route's log file prefix, always renders inside nginx's log directory. */
 const TEMPLATE_LOG_PATH = /{{\s*logPath\s*}}/g;
 
-/** Statements with forbidden directive names that Opfield's own templates emit, in their template form. */
+/** Statements with forbidden directives or arguments that Opfield's own templates emit, in their template form. */
 const OPFIELD_TEMPLATE_STATEMENTS: readonly RegExp[] = [
   /include\s+{{\s*pagesRouteIncludePath\s*}}\s*;/g,
   // legacy-name: the legacy nginx tree in templates saved before 2.12.1 — remove once every node reports none
@@ -43,373 +42,46 @@ const OPFIELD_TEMPLATE_STATEMENTS: readonly RegExp[] = [
     String.raw`auth_basic_user_file\s+(?:\/etc\/nginx\/opfield|${LEGACY_NGINX_DIR.replaceAll('/', '/')})\/htpasswd\/access-list-{{\s*accessList\.id\s*}}\s*;`,
     'g'
   ),
+  /proxy_cache_path\s+\/tmp\/nginx-cache-{{\s*id\s*}}\s+levels=1:2\s+keys_zone=cache_{{\s*id\s*}}:10m\s+max_size=100m\s+inactive={{\s*cacheMaxAge\s*}}s\s*;/g,
+];
+
+/** Fixed statements of the configs Opfield renders that a raw config or template may keep as they are. */
+const OPFIELD_FIXED_STATEMENTS: readonly (readonly string[])[] = [
+  ['alias', '/var/www/acme-challenge/.well-known/acme-challenge/'],
+  ['alias', '$opfield_pages_runtime_config_path'],
+  // legacy-name: the pre-Opfield variable of configs rendered before 2.12.1 — remove once every node reports none
+  ['alias', '$gateway_pages_runtime_config_path'],
+  // The identity an access list's check returns (nginx-access-list.ts).
+  ['auth_request_set', '$opfield_access_assertion', '$upstream_http_x_opfield_access_assertion'],
+  ['auth_request_set', '$opfield_access_email', '$upstream_http_x_opfield_access_email'],
+  ['auth_request_set', '$opfield_access_user', '$upstream_http_x_opfield_access_user'],
 ];
 
 const RAW_MAX_LENGTH = 262144;
 const ADVANCED_MAX_LENGTH = 65536;
 
-function isNginxSpace(char: string): boolean {
-  return char === ' ' || char === '\t' || char === '\r' || char === '\n';
-}
-
 function blank(text: string): string {
   return text.replace(/[^\n]/g, ' ');
 }
 
-function statementKey(words: readonly string[]): string {
-  return words.join('\u0000');
+/**
+ * Template text as nginx-shaped text: block helpers (`{{#if}}`, `{{/if}}`, `{{else}}`, comments) render nothing and
+ * become blanks; a value becomes TEMPLATE_VALUE, so a directive name or argument Handlebars renders is left to the
+ * check of the rendered config instead of being read as the word that follows it.
+ */
+function templateShape(text: string): string {
+  return text.replace(/{{{[\s\S]*?}}}|{{[\s\S]*?}}/g, (expression) => {
+    const inner = expression.replace(/^{{{?~?\s*/, '');
+    if (/^[#/^!>]|^else\b/.test(inner)) return blank(expression);
+    return `${TEMPLATE_VALUE}${expression.replace(/[^\n]/g, '')}`;
+  });
 }
 
-/** The argument nginx stores for a token: quotes removed, `\"`, `\'`, `\\`, `\t`, `\r` and `\n` unescaped. */
-function unescapeWord(raw: string): string {
-  let word = '';
-  for (let index = 0; index < raw.length; index++) {
-    const char = raw[index]!;
-    const next = raw[index + 1];
-    if (char === '\\' && next !== undefined) {
-      if (next === '"' || next === "'" || next === '\\') {
-        word += next;
-        index++;
-        continue;
-      }
-      const control = next === 't' ? '\t' : next === 'r' ? '\r' : next === 'n' ? '\n' : null;
-      if (control) {
-        word += control;
-        index++;
-        continue;
-      }
-    }
-    word += char;
-  }
-  return word;
+function fixedStatements(extra: readonly (readonly string[])[] = []): Set<string> {
+  return new Set([...OPFIELD_FIXED_STATEMENTS, ...extra].map(statementKey));
 }
 
 export class ConfigValidatorService {
-  private static readonly HANDLEBARS_EXPR_RE = /{{{[\s\S]*?}}}|{{[\s\S]*?}}/g;
-
-  private static stripHandlebarsExpressions(snippet: string): string {
-    return snippet.replace(ConfigValidatorService.HANDLEBARS_EXPR_RE, blank);
-  }
-
-  /**
-   * Directives that must never appear anywhere in user-supplied advanced config snippets.
-   * Each entry is checked against the parsed directive name.
-   */
-  private static readonly ADVANCED_ALWAYS_FORBIDDEN_DIRECTIVES: readonly string[] = [
-    'load_module',
-    'lua_',
-    'perl_',
-    'include',
-    'access_log',
-    'error_log',
-    'pid',
-    'worker_processes',
-    'daemon',
-    'master_process',
-    'env',
-    'ssl_certificate',
-    'ssl_certificate_key',
-    'internal',
-    'satisfy',
-    // Advanced location blocks receive the host access policy during rendering.
-    // User directives here could replace or disable that protection.
-    'allow',
-    'deny',
-    'auth_basic',
-    'auth_basic_user_file',
-    'auth_request',
-    'auth_request_set',
-    'content_by_lua',
-  ];
-
-  private static readonly RAW_FORBIDDEN_DIRECTIVES: readonly string[] = [
-    'load_module',
-    'lua_',
-    'perl_',
-    'include',
-    'pid',
-    'worker_processes',
-    'daemon',
-    'master_process',
-    'env',
-    'auth_basic_user_file',
-    'content_by_lua',
-  ];
-
-  /**
-   * Directives that are forbidden only at the top level of the advanced snippet
-   * (server scope). They are allowed inside custom non-root location blocks.
-   */
-  private static readonly TOP_LEVEL_FORBIDDEN_DIRECTIVES: readonly string[] = [
-    'proxy_pass',
-    'root',
-    'alias',
-    'fastcgi_pass',
-    'uwsgi_pass',
-    'scgi_pass',
-    'grpc_pass',
-  ];
-
-  private static readonly ROOT_LOCATION_PATTERNS: readonly RegExp[] = [/^\/$/, /^=\s*\/$/, /^\^~\s*\/$/];
-
-  private static readonly NGINX_LOG_DIRECTORY = '/var/log/nginx/';
-
-  /**
-   * nginx opens log files as root when it loads the config, with a log_format of the config's choosing, so a raw
-   * config could write any file on the node through access_log or error_log. Outside unrestricted configs logs go
-   * to nginx's log directory, to syslog, or nowhere.
-   */
-  private static logTargetAllowed(name: string, target: string | undefined): boolean {
-    if (target === undefined || target.startsWith('syslog:')) return true;
-    if (name === 'access_log' && target === 'off') return true;
-    if (name === 'error_log' && (target === 'stderr' || target.startsWith('memory:'))) return true;
-    return (
-      target.startsWith(ConfigValidatorService.NGINX_LOG_DIRECTORY) &&
-      !target.includes('$') &&
-      !target.split('/').includes('..')
-    );
-  }
-
-  private static matchesForbiddenDirective(name: string, directive: string): boolean {
-    const forbidden = directive.trim().toLowerCase();
-    if (!name || !forbidden) return false;
-    if (forbidden === 'lua_') {
-      return name.startsWith('lua_') || name.includes('_by_lua');
-    }
-    if (forbidden.endsWith('_') || forbidden === 'content_by_lua') {
-      return name.startsWith(forbidden);
-    }
-    return name === forbidden;
-  }
-
-  private static isRootLocation(rest: string): boolean {
-    const normalized = rest.trim().replace(/\s+/g, ' ');
-    return ConfigValidatorService.ROOT_LOCATION_PATTERNS.some((pattern) => pattern.test(normalized));
-  }
-
-  /**
-   * Split config text into statements and blocks the way nginx reads it (ngx_conf_read_token): `#` starts a
-   * comment and quotes start a string only at the beginning of a token, a backslash escapes the next character
-   * inside and outside strings, and `${` stays part of a variable. A tokenizer that disagrees with nginx on any
-   * of these would let a directive hide inside what it takes for a comment or a string. After a syntax error it
-   * keeps reading: blanked Handlebars expressions leave statements nginx never sees in that form.
-   */
-  private static parse(text: string): ParsedConfig {
-    const tokens: ConfigToken[] = [];
-    let words: string[] = [];
-    let line = 1;
-    let statementLine = 1;
-    let start = 0;
-    let lastSpace = true;
-    let needSpace = false;
-    let comment = false;
-    let escaped = false;
-    let doubleQuoted = false;
-    let singleQuoted = false;
-    let variable = false;
-
-    const reset = () => {
-      words = [];
-      lastSpace = true;
-      needSpace = false;
-      variable = false;
-    };
-    const end = (type: 'statement' | 'blockOpen') => {
-      tokens.push({ type, words, line: statementLine });
-      reset();
-    };
-    let syntaxError: string | null = null;
-    const error = (message: string) => {
-      syntaxError ??= `${message} on line ${line}`;
-    };
-
-    for (let index = 0; index < text.length; index++) {
-      const char = text[index]!;
-      if (char === '\n') {
-        line++;
-        comment = false;
-      }
-      if (comment) continue;
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-
-      if (needSpace) {
-        if (isNginxSpace(char)) {
-          lastSpace = true;
-          needSpace = false;
-          continue;
-        }
-        if (char === ';') {
-          end('statement');
-          continue;
-        }
-        if (char === '{') {
-          end('blockOpen');
-          continue;
-        }
-        if (char !== ')') error(`Unexpected "${char}"`);
-        lastSpace = true;
-        needSpace = false;
-      }
-
-      if (lastSpace) {
-        start = index;
-        if (words.length === 0) statementLine = line;
-        if (isNginxSpace(char)) continue;
-        switch (char) {
-          case ';':
-          case '{':
-            if (words.length === 0) error(`Unexpected "${char}"`);
-            end(char === '{' ? 'blockOpen' : 'statement');
-            continue;
-          case '}':
-            if (words.length !== 0) {
-              error('Unexpected "}"');
-              end('statement');
-            }
-            tokens.push({ type: 'blockClose', line });
-            reset();
-            continue;
-          case '#':
-            comment = true;
-            continue;
-          case '\\':
-            escaped = true;
-            lastSpace = false;
-            continue;
-          case '"':
-            start = index + 1;
-            doubleQuoted = true;
-            lastSpace = false;
-            continue;
-          case "'":
-            start = index + 1;
-            singleQuoted = true;
-            lastSpace = false;
-            continue;
-          case '$':
-            variable = true;
-            lastSpace = false;
-            continue;
-          default:
-            lastSpace = false;
-            continue;
-        }
-      }
-
-      if (char === '{' && variable) continue;
-      variable = false;
-      if (char === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (char === '$') {
-        variable = true;
-        continue;
-      }
-      let found = false;
-      if (doubleQuoted) {
-        if (char === '"') {
-          doubleQuoted = false;
-          needSpace = true;
-          found = true;
-        }
-      } else if (singleQuoted) {
-        if (char === "'") {
-          singleQuoted = false;
-          needSpace = true;
-          found = true;
-        }
-      } else if (isNginxSpace(char) || char === ';' || char === '{') {
-        lastSpace = true;
-        found = true;
-      }
-      if (!found) continue;
-      words.push(unescapeWord(text.slice(start, index)));
-      if (char === ';') end('statement');
-      else if (char === '{') end('blockOpen');
-    }
-
-    if (words.length > 0 || !lastSpace) {
-      error('Unexpected end of config, expecting ";" or "}"');
-      if (!lastSpace && !needSpace) words.push(unescapeWord(text.slice(start)));
-      end('statement');
-    }
-    return { tokens, syntaxError };
-  }
-
-  private static forbiddenDirectiveErrors(
-    tokens: readonly ConfigToken[],
-    denyList: DenyList,
-    allowedStatements?: ReadonlySet<string>,
-    insideLocation = false
-  ): string[] {
-    if (denyList === 'none') return [];
-    const errors: string[] = [];
-    const blockStack: Array<{ type: 'location'; root: boolean } | { type: 'other' }> = insideLocation
-      ? [{ type: 'location', root: false }]
-      : [];
-    for (const token of tokens) {
-      if (token.type === 'blockClose') {
-        blockStack.pop();
-        continue;
-      }
-      // nginx matches directive names case-sensitively; comparing lowercase only rejects more.
-      const name = token.words[0]?.toLowerCase() ?? '';
-      if (!name) {
-        if (token.type === 'blockOpen') blockStack.push({ type: 'other' });
-        continue;
-      }
-      const allowed = allowedStatements?.has(statementKey(token.words)) === true;
-
-      if (denyList === 'raw') {
-        if (allowed) continue;
-        for (const directive of ConfigValidatorService.RAW_FORBIDDEN_DIRECTIVES) {
-          if (ConfigValidatorService.matchesForbiddenDirective(name, directive)) {
-            errors.push(`Forbidden directive "${directive.trim()}" found on line ${token.line}`);
-          }
-        }
-        if (
-          (name === 'access_log' || name === 'error_log') &&
-          !ConfigValidatorService.logTargetAllowed(name, token.words[1])
-        ) {
-          errors.push(
-            `Directive "${name}" may only write to ${ConfigValidatorService.NGINX_LOG_DIRECTORY} found on line ${token.line}`
-          );
-        }
-        continue;
-      }
-
-      const isTopLevel = blockStack.length === 0;
-      for (const directive of ConfigValidatorService.ADVANCED_ALWAYS_FORBIDDEN_DIRECTIVES) {
-        if (ConfigValidatorService.matchesForbiddenDirective(name, directive)) {
-          errors.push(`Forbidden directive "${directive.trim()}" found on line ${token.line}`);
-        }
-      }
-      if (isTopLevel) {
-        for (const directive of ConfigValidatorService.TOP_LEVEL_FORBIDDEN_DIRECTIVES) {
-          if (ConfigValidatorService.matchesForbiddenDirective(name, directive)) {
-            errors.push(`Forbidden top-level directive "${directive.trim()}" found on line ${token.line}`);
-          }
-        }
-      }
-      if (token.type === 'blockOpen') {
-        if (name === 'location') {
-          const isRoot = ConfigValidatorService.isRootLocation(token.words.slice(1).join(' '));
-          if (isTopLevel && isRoot) {
-            errors.push(`Forbidden root location block found on line ${token.line}`);
-          }
-          blockStack.push({ type: 'location', root: isRoot });
-        } else {
-          blockStack.push({ type: 'other' });
-        }
-      }
-    }
-    return errors;
-  }
-
   /** A snippet is inserted into a block Opfield renders, so it must not close that block or leave its own open. */
   private static blockStructureErrors(tokens: readonly ConfigToken[]): string[] {
     const open: number[] = [];
@@ -428,22 +100,27 @@ export class ConfigValidatorService {
     if (source.includes('\0')) {
       errors.push('Config snippet contains null bytes');
     }
+    if (source.includes(TEMPLATE_VALUE)) {
+      errors.push('Config snippet contains control characters');
+    }
 
     // 2. Maximum length check
     if (options.limits && source.length > options.limits.maxLength) {
       errors.push(`Config exceeds maximum length of ${options.limits.maxLength / 1024} KB`);
     }
 
-    // 3. Forbidden directives, read the way nginx reads them
-    const parsed = ConfigValidatorService.parse(nginxText);
-    errors.push(
-      ...ConfigValidatorService.forbiddenDirectiveErrors(
-        parsed.tokens,
-        options.denyList,
-        options.allowedStatements,
-        options.insideLocation
-      )
-    );
+    // 3. Directives the context allows, read the way nginx reads them
+    const parsed = parseNginxTokens(nginxText);
+    if (options.mode) {
+      errors.push(
+        ...directivePolicyErrors(parsed.tokens, {
+          mode: options.mode,
+          insideLocation: options.insideLocation,
+          allowedStatements: options.allowedStatements,
+          route: options.route,
+        })
+      );
+    }
 
     if (options.syntax) {
       if (parsed.syntaxError) errors.push(parsed.syntaxError);
@@ -482,32 +159,40 @@ export class ConfigValidatorService {
   }
 
   /**
-   * Validate a raw Nginx config snippet for safety.
+   * Validate a route's advanced config snippet or raw config written without proxy:unrestricted.
    *
    * Checks performed:
    * 1. No null bytes
-   * 2. No forbidden / dangerous directives
+   * 2. Only the directives the context allows (advanced: a server block's, raw: the http block's), with arguments
+   *    that stay within the route (route: its domains, certificates and Secure Links)
    * 3. Valid nginx syntax with balanced blocks and curly braces
    * 4. No excessively long lines (> 4096 chars)
    * 5. Maximum snippet length (64 KB)
    */
-  validate(snippet: string, rawMode = false, bypassRawValidation = false): ConfigValidationResult {
-    return this.check(snippet, rawMode ? snippet : ConfigValidatorService.stripHandlebarsExpressions(snippet), {
-      denyList: rawMode ? (bypassRawValidation ? 'none' : 'raw') : 'advanced',
+  validate(
+    snippet: string,
+    rawMode = false,
+    bypassRawValidation = false,
+    route?: NginxRouteContext
+  ): ConfigValidationResult {
+    return this.check(snippet, rawMode ? snippet : templateShape(snippet), {
+      mode: rawMode ? (bypassRawValidation ? null : 'raw') : 'advanced',
       limits: { maxLength: rawMode ? RAW_MAX_LENGTH : ADVANCED_MAX_LENGTH },
       syntax: true,
+      allowedStatements: rawMode ? fixedStatements() : undefined,
+      route,
     });
   }
 
   /**
    * Validate directives Opfield inserts into a non-root location it renders (Additional Route advanced config).
-   * They get the advanced deny-list as if written inside such a location, so location directives like proxy_pass
-   * stay allowed. With `unrestricted` only the structure is checked: complete directives that cannot close the
-   * location or run into the directives Opfield renders after them.
+   * They get the location directives of an advanced config, so location directives like proxy_pass stay allowed.
+   * With `unrestricted` only the structure is checked: complete directives that cannot close the location or run
+   * into the directives Opfield renders after them.
    */
   validateLocationSnippet(snippet: string, unrestricted = false): ConfigValidationResult {
     return this.check(snippet, snippet, {
-      denyList: unrestricted ? 'none' : 'advanced',
+      mode: unrestricted ? null : 'location',
       limits: { maxLength: ADVANCED_MAX_LENGTH },
       syntax: true,
       insideLocation: true,
@@ -516,38 +201,59 @@ export class ConfigValidatorService {
 
   /**
    * Validate custom nginx template content. A template is raw server configuration rendered by Handlebars:
-   * expressions are blanked as in advanced snippets and the raw deny-list applies. The Pages include, the access
-   * list password file and the `{{logPath}}` logs that Opfield's own templates emit stay allowed in their template
-   * form.
+   * what Handlebars renders is left to the check of the rendered config, everything else gets the raw config
+   * directives. The Pages include, the access list password file, the route's cache and the `{{logPath}}` logs that
+   * Opfield's own templates emit stay allowed in their template form.
    */
   validateTemplate(content: string): ConfigValidationResult {
     const withoutOpfieldStatements = OPFIELD_TEMPLATE_STATEMENTS.reduce(
       (text, pattern) => text.replace(pattern, blank),
-      content.replace(TEMPLATE_LOG_PATH, `${ConfigValidatorService.NGINX_LOG_DIRECTORY}proxy`)
+      content.replace(TEMPLATE_LOG_PATH, '/var/log/nginx/proxy')
     );
-    return this.check(content, ConfigValidatorService.stripHandlebarsExpressions(withoutOpfieldStatements), {
-      denyList: 'raw',
+    return this.check(content, templateShape(withoutOpfieldStatements), {
+      mode: 'template',
       limits: { maxLength: RAW_MAX_LENGTH },
       syntax: false,
+      allowedStatements: fixedStatements(),
     });
   }
 
   /**
    * Validate what a custom template rendered to. Handlebars can assemble any directive from literals and values,
-   * so the output gets the raw deny-list too. Statements authorized elsewhere stay allowed: the given ones (the
-   * Pages include and password file paths Opfield generated) and every statement of the route's own advanced
-   * snippets, which were validated, or deliberately left unrestricted, when the route was saved.
+   * so the output gets the raw config directives too, checked against the route (its domains, certificates, cache
+   * and upstreams). Statements authorized elsewhere stay allowed: the given ones (the Pages include and password file
+   * paths Opfield generated) and every statement of the route's own advanced snippets, which were validated, or
+   * deliberately left unrestricted, when the route was saved.
    */
   validateRenderedTemplate(
     rendered: string,
-    trusted: { statements?: readonly (readonly string[])[]; snippets?: readonly string[] } = {}
+    trusted: { statements?: readonly (readonly string[])[]; snippets?: readonly string[] } = {},
+    route?: NginxRouteContext
   ): ConfigValidationResult {
-    const allowedStatements = new Set((trusted.statements ?? []).map(statementKey));
+    const allowedStatements = fixedStatements(trusted.statements ?? []);
     for (const snippet of trusted.snippets ?? []) {
-      for (const token of ConfigValidatorService.parse(snippet).tokens) {
+      for (const token of parseNginxTokens(snippet).tokens) {
         if (token.type !== 'blockClose') allowedStatements.add(statementKey(token.words));
       }
     }
-    return this.check(rendered, rendered, { denyList: 'raw', limits: null, syntax: false, allowedStatements });
+    return this.check(rendered, rendered, { mode: 'template', limits: null, syntax: false, allowedStatements, route });
+  }
+
+  /**
+   * Validate nginx.conf written without proxy:unrestricted: the directives of Opfield's own nginx.conf and settings
+   * without paths, addresses or code. Statements the node's current nginx.conf already has stay allowed as they are
+   * (an integrated nginx.conf names its own modules, includes and user).
+   */
+  validateGlobalConfig(content: string, current = ''): ConfigValidationResult {
+    const allowedStatements = new Set<string>();
+    for (const token of parseNginxTokens(current).tokens) {
+      if (token.type !== 'blockClose') allowedStatements.add(statementKey(token.words));
+    }
+    return this.check(content, content, {
+      mode: 'global',
+      limits: { maxLength: 1024 * 1024 },
+      syntax: true,
+      allowedStatements,
+    });
   }
 }

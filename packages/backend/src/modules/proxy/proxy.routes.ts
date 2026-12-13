@@ -615,6 +615,6 @@ proxyRoutes.openapi(validateProxyConfigRoute, async (c) => {
   const result =
     mode === 'advanced'
       ? await proxyService.validateAdvancedConfig(snippet, false, unrestricted, false, proxyHostId)
-      : await proxyService.validateAdvancedConfig(snippet, true, false, unrestricted);
+      : await proxyService.validateAdvancedConfig(snippet, true, false, unrestricted, proxyHostId);
   return c.json({ data: result });
 });
