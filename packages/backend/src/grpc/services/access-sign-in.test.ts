@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import * as grpc from '@grpc/grpc-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { container, TOKENS } from '@/container.js';
+import { passwordChecksBusy } from '@/lib/password-hash-pool.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { rateLimitAddress } from '@/middleware/rate-limit.js';
 import { AccessSignInExternalService } from '@/modules/access-signin/access-signin-external.service.js';
@@ -37,7 +38,16 @@ function invoke<T>(handler: (c: never, cb: grpc.sendUnaryData<unknown>) => Promi
 }
 
 class MemoryRedis {
-  private readonly sets = new Map<string, number[]>();
+  private readonly sets = new Map<string, Array<{ score: number; member: string }>>();
+
+  async zrem(key: string, member: string) {
+    const entries = this.sets.get(key) ?? [];
+    this.sets.set(
+      key,
+      entries.filter((entry) => entry.member !== member)
+    );
+    return 1;
+  }
 
   pipeline() {
     const ops: Array<() => number> = [];
@@ -46,7 +56,7 @@ class MemoryRedis {
         ops.push(() => {
           this.sets.set(
             key,
-            (this.sets.get(key) ?? []).filter((score) => score > max)
+            (this.sets.get(key) ?? []).filter((entry) => entry.score > max)
           );
           return 0;
         });
@@ -56,9 +66,9 @@ class MemoryRedis {
         ops.push(() => this.sets.get(key)?.length ?? 0);
         return pipeline;
       },
-      zadd: (key: string, score: number) => {
+      zadd: (key: string, score: number, member: string) => {
         ops.push(() => {
-          this.sets.set(key, [...(this.sets.get(key) ?? []), score]);
+          this.sets.set(key, [...(this.sets.get(key) ?? []), { score, member }]);
           return 1;
         });
         return pipeline;
@@ -170,6 +180,52 @@ describe('AccessSignIn gRPC', () => {
     expect((await password('right', '192.0.2.50')).reply).toMatchObject({ allowed: true });
     expect(Date.now() - started).toBeGreaterThanOrEqual(900);
     expect((await shared('shared', '192.0.2.51')).reply).toMatchObject({ allowed: true, token: 'v1.shared' });
+  });
+
+  it('lets no more parallel attempts of one client reach the password check than its failure budget', async () => {
+    const handlers = createAccessSignInHandlers({} as never);
+    const replies = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        invoke(handlers.Password, { target: TARGET, kind: 'shared', username: '', password: 'wrong' })
+      )
+    );
+    // The budget is three failures: the other attempts are refused before any check.
+    expect(seen).toHaveLength(3);
+    expect(replies.filter(({ reply }) => reply?.errorCode === 'ACCESS_RATE_LIMITED')).toHaveLength(17);
+  });
+
+  it('refuses every attempt on a list over its failure budget from all addresses', async () => {
+    limits = { authLoginMaxRequests: 1 };
+    const handlers = createAccessSignInHandlers({} as never);
+    const shared = (value: string, clientIp: string) =>
+      invoke(handlers.Password, { target: { ...TARGET, clientIp }, kind: 'shared', username: '', password: value });
+    // Ten times the login budget of failures on the list, each from another address.
+    for (let index = 1; index <= 10; index++) {
+      expect((await shared('wrong', `198.51.100.${index}`)).reply).toMatchObject({
+        errorCode: 'ACCESS_SIGN_IN_FAILED',
+      });
+    }
+    seen.length = 0;
+    expect((await shared('shared', '192.0.2.77')).reply).toMatchObject({ errorCode: 'ACCESS_RATE_LIMITED' });
+    expect(seen).toHaveLength(0);
+  });
+
+  it('answers a full password check pool as too many attempts, without counting a failure', async () => {
+    container.registerInstance(AccessSignInFlowService, {
+      signInWithSharedPassword: async () => {
+        throw passwordChecksBusy();
+      },
+    } as unknown as AccessSignInFlowService);
+    const handlers = createAccessSignInHandlers({} as never);
+    for (let index = 0; index < 5; index++) {
+      const busy = await invoke(handlers.Password, { target: TARGET, kind: 'shared', username: '', password: 'x' });
+      expect(busy.reply).toMatchObject({ allowed: false, errorCode: 'ACCESS_RATE_LIMITED' });
+    }
+    container.registerInstance(AccessSignInFlowService, {
+      signInWithSharedPassword: async () => ({ token: 'v1.shared' }),
+    } as unknown as AccessSignInFlowService);
+    const signed = await invoke(handlers.Password, { target: TARGET, kind: 'shared', username: '', password: 'x' });
+    expect(signed.reply).toMatchObject({ allowed: true, token: 'v1.shared' });
   });
 
   it('counts an IPv6 client by its /64', async () => {

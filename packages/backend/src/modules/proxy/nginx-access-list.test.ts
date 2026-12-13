@@ -156,6 +156,20 @@ describe('access list rendering on a node with the access socket', () => {
     expect(config).not.toContain('auth_basic "');
   });
 
+  it('limits the requests each client address sends to the route sign-in page', async () => {
+    const config = await render({});
+    const zone = `opfield_access_signin_${HOST_ID.replaceAll('-', '_')}`;
+    expect(lines(locations(config).get('^~ /_opfield/access/'))).toContain(`limit_req zone=${zone} burst=20 nodelay`);
+    const zones = parseNginxConfig(config).filter((directive) => directive.name === 'limit_req_zone');
+    expect(zones.map((directive) => directive.args.map((arg) => arg.value).join(' '))).toContain(
+      `$binary_remote_addr zone=${zone}:1m rate=5r/s`
+    );
+    expect(config.split(`zone=${zone}:`)).toHaveLength(2);
+
+    const older = await render({ accessList: { ...signIn, signInPage: false } });
+    expect(older).not.toContain('opfield_access_signin_');
+  });
+
   it('serves the route sign-in page from the daemon, and answers 403 where the daemon has none', async () => {
     const byPath = locations(await render({}));
     expect(lines(byPath.get('^~ /_opfield/access/'))).toEqual(

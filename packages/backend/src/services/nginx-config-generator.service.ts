@@ -5,6 +5,7 @@ import {
   type NginxAccessList,
   withAccessAuthLocations,
 } from '@/modules/proxy/nginx-access-list.js';
+import { withAccessSignInRateLimit } from '@/modules/proxy/nginx-access-signin-limit.js';
 import * as availabilityUpstream from '@/modules/proxy/nginx-availability-upstream.js';
 import type { ConfigValidatorService } from './config-validator.service.js';
 import { injectAccessListIntoAdvancedLocations } from './nginx-advanced-location.js';
@@ -343,7 +344,7 @@ export class NginxConfigGenerator {
 
     lines.push('}');
 
-    return withAccessAuthLocations(`${lines.join('\n')}\n`, host.accessList);
+    return withAccessSignInRateLimit(withAccessAuthLocations(`${lines.join('\n')}\n`, host.accessList), host.id);
   }
 
   // -----------------------------------------------------------------------

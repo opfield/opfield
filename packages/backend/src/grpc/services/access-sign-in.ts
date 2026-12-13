@@ -3,7 +3,14 @@ import * as grpc from '@grpc/grpc-js';
 import { container } from '@/container.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { AppError } from '@/middleware/error-handler.js';
-import { consumeRateLimit, peekRateLimit, rateLimitAddress, recordRateLimit } from '@/middleware/rate-limit.js';
+import {
+  consumeRateLimit,
+  peekRateLimit,
+  rateLimitAddress,
+  recordRateLimit,
+  releaseRateLimit,
+  reserveRateLimit,
+} from '@/middleware/rate-limit.js';
 import { AccessSignInExternalService } from '@/modules/access-signin/access-signin-external.service.js';
 import {
   AccessSignInFlowService,
@@ -59,7 +66,7 @@ const refused = (message = 'This site does not sign visitors in here') => ({
 /** An expected refusal (wrong password, no access, expired sign-in) as the reply the page shows. */
 function failure(error: unknown): { errorCode: string; message: string } | null {
   if (!(error instanceof AppError)) return null;
-  if (error.code === 'RATE_LIMIT_EXCEEDED') {
+  if (error.code === 'RATE_LIMIT_EXCEEDED' || error.code === 'PASSWORD_CHECKS_BUSY') {
     return { errorCode: 'ACCESS_RATE_LIMITED', message: 'Too many attempts. Wait a minute and try again.' };
   }
   if (error.code === 'RATE_LIMIT_UNAVAILABLE') return null;
@@ -67,11 +74,11 @@ function failure(error: unknown): { errorCode: string; message: string } | null 
 }
 
 const RATE_LIMIT_PREFIX = 'ratelimit:access-sign-in';
-/** Failed passwords of a whole list, in the login budget's multiples, after which every attempt on it waits. */
+/** Failed passwords of a whole list, in the login budget's multiples, after which every attempt on it is refused. */
 const LIST_FAILURE_FACTOR = 10;
-/** How long an attempt waits once its username or its list is over the failure ceiling: slower, never refused. */
+/** How long an attempt waits once its username is over the failure ceiling: slower, never refused. */
 const SLOW_DOWN_MS = 1_000;
-/** Password checks (bcrypt) of one list at a time; the others wait their turn. */
+/** Password checks (bcrypt, in the backend's password hash pool) of one list at a time; the others wait their turn. */
 const LIST_PASSWORD_CHECKS = 2;
 /** How long an attempt waits for its turn before it is answered with "too many attempts". */
 const LIST_PASSWORD_WAIT_MS = 5_000;
@@ -137,10 +144,14 @@ export class KeyedSlots {
 
 /**
  * Throttles password and shared-password attempts. Only failed attempts count, so signing in never uses a budget up:
- * - per (list, client address): over the login budget, that client is refused for the rest of the window;
- * - per (list, username), and per list (LIST_FAILURE_FACTOR × the budget): over it, every attempt waits SLOW_DOWN_MS
- *   but is still checked, so nobody can lock a user or a list out from other addresses;
- * - the bcrypt work of a list runs LIST_PASSWORD_CHECKS at a time (KeyedSlots).
+ * - per (list, client address): the attempt takes its place in the login budget before the password is checked
+ *   (parallel attempts cannot pass together), and gives it back unless the password was wrong; over the budget, that
+ *   client is refused for the rest of the window;
+ * - per list (LIST_FAILURE_FACTOR × the budget, from all addresses): over it, every attempt on the list is refused for
+ *   the rest of the window, which bounds guessing a shared password from many addresses;
+ * - per (list, username): over the budget, every attempt waits SLOW_DOWN_MS but is still checked, so nobody can lock
+ *   one user out from other addresses;
+ * - the bcrypt work of a list runs LIST_PASSWORD_CHECKS at a time (KeyedSlots), in the backend's password hash pool.
  */
 async function throttledPasswordCheck<T>(
   slots: KeyedSlots,
@@ -151,17 +162,23 @@ async function throttledPasswordCheck<T>(
   const budget = getEnvironmentSettingsSnapshot().rateLimits.authLoginMaxRequests;
   const prefix = `${RATE_LIMIT_PREFIX}:failed`;
   const client = `list:${target.listId}:ip:${rateLimitAddress(target.clientIp)}`;
-  const subjects = [client, `list:${target.listId}`, ...(username ? [accountSubject(target.listId, username)] : [])];
-  const [clientFailures = 0, listFailures = 0, accountFailures = 0] = await peekRateLimit(prefix, subjects);
-  if (clientFailures >= budget) throw tooManyAttempts();
-  if (accountFailures >= budget || listFailures >= budget * LIST_FAILURE_FACTOR) await sleep(SLOW_DOWN_MS);
+  const shared = [`list:${target.listId}`, ...(username ? [accountSubject(target.listId, username)] : [])];
+  const slot = await reserveRateLimit(prefix, client, budget);
+  if (!slot) throw tooManyAttempts();
+  let failed = false;
   try {
+    const [listFailures = 0, accountFailures = 0] = await peekRateLimit(prefix, shared);
+    if (listFailures >= budget * LIST_FAILURE_FACTOR) throw tooManyAttempts();
+    if (accountFailures >= budget) await sleep(SLOW_DOWN_MS);
     return await slots.run(target.listId, check);
   } catch (error) {
     if (error instanceof AppError && error.code === 'ACCESS_SIGN_IN_FAILED' && error.statusCode === 401) {
-      await recordRateLimit(prefix, subjects);
+      failed = true;
+      await recordRateLimit(prefix, shared);
     }
     throw error;
+  } finally {
+    if (!failed) await releaseRateLimit(slot);
   }
 }
 

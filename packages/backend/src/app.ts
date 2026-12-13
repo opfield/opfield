@@ -772,6 +772,8 @@ export function createApp(): OpfieldAppRuntime {
   app.use('/auth/password/reset/complete', authLoginRateLimitMiddleware);
   app.use('/auth/recovery/sign-in', authLoginRateLimitMiddleware);
   app.use('/auth/mfa/*', authLoginRateLimitMiddleware);
+  // Second-factor checks and changes of a signed-in account (step-up, recovery codes) share the sign-in budget.
+  app.use('/auth/me/mfa/*', (c, next) => (c.req.method === 'POST' ? authLoginRateLimitMiddleware(c, next) : next()));
   app.use('/auth/passkeys/*', authLoginRateLimitMiddleware);
   app.use('/auth/callback', authCallbackRateLimitMiddleware);
   app.use('/api/oauth/*', authRateLimitMiddleware);

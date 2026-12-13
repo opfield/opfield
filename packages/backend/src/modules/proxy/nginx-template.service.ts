@@ -41,6 +41,7 @@ import {
   upgradeLegacyAccessListBlocks,
   withAccessAuthLocations,
 } from './nginx-access-list.js';
+import { withAccessSignInRateLimit } from './nginx-access-signin-limit.js';
 import { managedSecureLinkUpstreamBody, withAvailabilityNextUpstream } from './nginx-availability-upstream.js';
 import {
   MAINTENANCE_ABSENT_FILE,
@@ -1332,9 +1333,12 @@ export class NginxTemplateService {
     const withUpstreams = supportsAdditionalRoutes
       ? this.ensureManagedAdditionalRouteUpstreams(withSecureLinkUpstreams, host)
       : withSecureLinkUpstreams;
-    const result = withAccessAuthLocations(
-      withAvailabilityNextUpstream(withUpstreams, availabilityUpstreamNames(host, supportsAdditionalRoutes)),
-      host.accessList
+    const result = withAccessSignInRateLimit(
+      withAccessAuthLocations(
+        withAvailabilityNextUpstream(withUpstreams, availabilityUpstreamNames(host, supportsAdditionalRoutes)),
+        host.accessList
+      ),
+      host.id
     );
     return host.statusPageStaleCache && host.type === 'proxy'
       ? withStatusPageStaleCache(result, host.id, hideExternalBranding)

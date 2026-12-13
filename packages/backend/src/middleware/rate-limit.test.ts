@@ -3,8 +3,24 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { container, TOKENS } from '@/container.js';
 import { RATE_LIMIT_REDIS_TIMEOUT_MS } from '@/lib/rate-limit-timeout.js';
 import { AppError } from '@/middleware/error-handler.js';
+import { NetworkSettingsService } from '@/modules/settings/network-settings.service.js';
 import type { AppEnv } from '@/types.js';
-import { createApiRateLimitMiddleware, createRateLimiter } from './rate-limit.js';
+import {
+  aiWebSocketRateLimitMiddleware,
+  authCallbackRateLimitMiddleware,
+  authLoginRateLimitMiddleware,
+  authRateLimitMiddleware,
+  createApiRateLimitMiddleware,
+  createRateLimiter,
+  pkiRateLimitMiddleware,
+  publicStatusRateLimitMiddleware,
+  publicWebhookRateLimitMiddleware,
+  rateLimitMiddleware,
+  releaseRateLimit,
+  reserveRateLimit,
+  setupRateLimitMiddleware,
+  streamRateLimitMiddleware,
+} from './rate-limit.js';
 
 interface Entry {
   score: number;
@@ -17,6 +33,15 @@ class MemoryRedis {
 
   pipeline() {
     return new MemoryPipeline(this);
+  }
+
+  async zrem(key: string, member: string) {
+    const entries = this.sets.get(key) ?? [];
+    this.sets.set(
+      key,
+      entries.filter((entry) => entry.member !== member)
+    );
+    return entries.length - (this.sets.get(key)?.length ?? 0);
   }
 }
 
@@ -327,5 +352,63 @@ describe('createApiRateLimitMiddleware', () => {
     // The counter is named by a hash of the session, never by the session ID.
     expect([...redis.sets.keys()].some((key) => key.includes('session-secret'))).toBe(false);
     expect([...redis.sets.keys()].some((key) => key.startsWith('ratelimit:api:session:'))).toBe(true);
+  });
+});
+
+describe('client address buckets', () => {
+  /** Client addresses come from a header the test trusts. */
+  function trustClientHeader() {
+    container.registerInstance(NetworkSettingsService, {
+      getConfig: async () => ({ clientIpSource: 'auto', trustedProxyCidrs: [], trustCloudflareHeaders: true }),
+    } as unknown as NetworkSettingsService);
+  }
+
+  it('counts two IPv6 addresses of one /64 in one bucket on every HTTP limiter', async () => {
+    const limiters = {
+      api: rateLimitMiddleware,
+      auth: authRateLimitMiddleware,
+      login: authLoginRateLimitMiddleware,
+      callback: authCallbackRateLimitMiddleware,
+      setup: setupRateLimitMiddleware,
+      status: publicStatusRateLimitMiddleware,
+      webhook: publicWebhookRateLimitMiddleware,
+      pki: pkiRateLimitMiddleware,
+      stream: streamRateLimitMiddleware,
+      aiWebSocket: aiWebSocketRateLimitMiddleware,
+      session: createApiRateLimitMiddleware(async () => null),
+    };
+    for (const [name, limiter] of Object.entries(limiters)) {
+      const redis = registerMemoryRedis();
+      trustClientHeader();
+      const app = createTestApp();
+      app.use('*', limiter);
+      app.get('/', (c) => c.text('ok'));
+
+      await app.request('/', { headers: { 'cf-connecting-ip': '2001:db8:1:2::1' } });
+      const second = await app.request('/', { headers: { 'cf-connecting-ip': '2001:db8:1:2:ffff:1:2:3' } });
+      await app.request('/', { headers: { 'cf-connecting-ip': '2001:db8:1:3::1' } });
+
+      const buckets = [...redis.sets.entries()].map(([key, entries]) => [key, entries.length]);
+      expect(buckets, name).toEqual([
+        [expect.stringMatching(/:2001:db8:1:2::\/64$/), 2],
+        [expect.stringMatching(/:2001:db8:1:3::\/64$/), 1],
+      ]);
+      const limit = Number(second.headers.get('X-RateLimit-Limit'));
+      expect(second.headers.get('X-RateLimit-Remaining'), name).toBe(String(limit - 2));
+      container.reset();
+    }
+  });
+
+  it('lets no more parallel reservations through than the limit, and takes a released one back', async () => {
+    const redis = registerMemoryRedis();
+    const slots = await Promise.all(Array.from({ length: 10 }, () => reserveRateLimit('test:reserve', 'client', 3)));
+    const taken = slots.filter((slot) => slot !== null);
+    expect(taken).toHaveLength(3);
+    expect(redis.sets.get('test:reserve:client')).toHaveLength(3);
+
+    await releaseRateLimit(taken[0]!);
+    expect(redis.sets.get('test:reserve:client')).toHaveLength(2);
+    expect(await reserveRateLimit('test:reserve', 'client', 3)).not.toBeNull();
+    expect(await reserveRateLimit('test:reserve', 'client', 3)).toBeNull();
   });
 });

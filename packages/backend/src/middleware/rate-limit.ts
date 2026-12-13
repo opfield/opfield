@@ -19,7 +19,7 @@ interface RateLimitConfig {
   windowMs: number;
   maxRequests: number;
   keyPrefix?: string;
-  /** What the requests are counted per; the client IP by default. */
+  /** What the requests are counted per; the client address by default (an IPv6 one by its /64, rateLimitAddress). */
   key?: (c: Context<AppEnv>) => Promise<string>;
 }
 
@@ -32,7 +32,7 @@ function rateLimitUnavailable(error?: unknown): AppError {
   return new AppError(503, 'RATE_LIMIT_UNAVAILABLE', 'Opfield is temporarily unavailable');
 }
 
-function getPipelineCount(results: unknown, expected = RATE_LIMIT_PIPELINE_RESULT_COUNT): number {
+function getPipelineCount(results: unknown, expected = RATE_LIMIT_PIPELINE_RESULT_COUNT, countIndex = 1): number {
   if (!Array.isArray(results)) {
     throw rateLimitUnavailable(new Error('Redis pipeline returned no results'));
   }
@@ -50,7 +50,7 @@ function getPipelineCount(results: unknown, expected = RATE_LIMIT_PIPELINE_RESUL
     }
   }
 
-  const count = results[1]?.[1];
+  const count = results[countIndex]?.[1];
   if (typeof count !== 'number' || !Number.isFinite(count)) {
     throw rateLimitUnavailable(new Error('Redis pipeline returned invalid request count'));
   }
@@ -119,6 +119,49 @@ export async function recordRateLimit(keyPrefix: string, subjects: string[], now
   await inRedis(() => Promise.all(subjects.map((subject) => countRequest(`${keyPrefix}:${subject}`, windowMs, now))));
 }
 
+/** One request of a subject counted by reserveRateLimit; releaseRateLimit takes it back. */
+export interface RateLimitSlot {
+  key: string;
+  member: string;
+}
+
+/**
+ * Counts one request of `subject` in the environment's window before the work it limits and returns its slot, or null
+ * (nothing counted) when `limit` requests are in the window with it. The request is added before the window is
+ * counted, so parallel requests never pass together over the limit (some may be refused together near it).
+ */
+export async function reserveRateLimit(
+  keyPrefix: string,
+  subject: string,
+  limit: number,
+  now = Date.now()
+): Promise<RateLimitSlot | null> {
+  const { windowMs } = getEnvironmentSettingsSnapshot().rateLimits;
+  const key = `${keyPrefix}:${subject}`;
+  const member = `${now}-${randomUUID()}`;
+  return inRedis(async () => {
+    const redis = container.resolve<RedisClient>(TOKENS.RedisClient);
+    const pipeline = redis.pipeline();
+    pipeline.zremrangebyscore(key, 0, now - windowMs);
+    pipeline.zadd(key, now, member);
+    pipeline.zcard(key);
+    pipeline.expire(key, Math.ceil(windowMs / 1000));
+    const count = getPipelineCount(await withRateLimitRedisTimeout(pipeline.exec()), 4, 2);
+    if (count <= limit) return { key, member };
+    await redis.zrem(key, member);
+    return null;
+  });
+}
+
+/** Takes a reserved request back: it does not count. Never throws. */
+export async function releaseRateLimit(slot: RateLimitSlot): Promise<void> {
+  try {
+    await container.resolve<RedisClient>(TOKENS.RedisClient).zrem(slot.key, slot.member);
+  } catch (error) {
+    logger.debug('Releasing a rate limit slot failed', { error: error instanceof Error ? error.message : error });
+  }
+}
+
 /**
  * The counter name of a client address: an IPv4 address as is, an IPv6 address by its /64 (one subscriber's
  * network; every address in it is the same client), an IPv4-mapped IPv6 address as its IPv4 address.
@@ -165,7 +208,7 @@ export function createRateLimiter(config: RateLimitConfig): MiddlewareHandler<Ap
   const { windowMs, maxRequests, keyPrefix = 'ratelimit' } = config;
 
   return async (c, next) => {
-    const subject = config.key ? await config.key(c) : (await getClientIpForContext(c)) || 'unknown';
+    const subject = config.key ? await config.key(c) : rateLimitAddress((await getClientIpForContext(c)) ?? '');
 
     const key = `${keyPrefix}:${subject}`;
     const now = Date.now();
