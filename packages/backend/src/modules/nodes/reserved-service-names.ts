@@ -49,15 +49,6 @@ export function reservedRelayServiceNames(
   return addresses.filter((address) => isReservedRelayServiceName(address, names));
 }
 
-/** The addresses a relay server certificate may name: every one that is not reserved. */
-export function relayCertificateAddresses(
-  addresses: readonly string[],
-  controlPlaneNames: Iterable<string> = []
-): string[] {
-  const names = [...controlPlaneNames];
-  return addresses.filter((address) => !isReservedRelayServiceName(address, names));
-}
-
 export function reservedRelayServiceNameMessage(reserved: readonly string[]): string {
   return `${reserved.join(', ')} ${reserved.length === 1 ? 'is' : 'are'} reserved for Opfield and cannot be a relay service address`;
 }

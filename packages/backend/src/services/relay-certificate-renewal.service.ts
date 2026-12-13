@@ -5,7 +5,7 @@ import { relayInstances } from '@/db/schema/index.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
-import { relayCertificateAddresses } from '@/modules/nodes/reserved-service-names.js';
+import { reservedRelayServiceNames } from '@/modules/nodes/reserved-service-names.js';
 import type { EventBusService } from './event-bus.service.js';
 import type { NodeDispatchService } from './node-dispatch.service.js';
 import type { RelayPolicyService } from './relay-policy.service.js';
@@ -192,12 +192,20 @@ export class RelayCertificateRenewalService {
     }
     const owner = { type: 'relay_node_server', id: instance.id } as const;
     const identity = `relay-${instance.id}-${randomBytes(4).toString('hex')}`;
-    // The addresses an operator configured or confirmed (a relay's own reports never change them), without Opfield's
-    // own names.
-    const addresses = relayCertificateAddresses(
-      instance.advertisedAddresses,
-      (await this.systemCA.controlPlaneServerNames?.()) ?? []
+    // The addresses an operator configured or confirmed (a relay's own reports never change them), kept as they are:
+    // daemons dial the relay at them. Names refused for new relays (a relay behind Opfield's own NAT or address) are
+    // only reported.
+    const addresses = instance.advertisedAddresses;
+    const controlPlaneNames = await (this.systemCA.controlPlaneServerNames?.() ?? Promise.resolve([])).catch(
+      () => [] as string[]
     );
+    const reserved = reservedRelayServiceNames(addresses, controlPlaneNames);
+    if (reserved.length > 0) {
+      logger.warn('Relay certificate keeps addresses that are reserved for Opfield', {
+        instanceId: instance.id,
+        addresses: reserved,
+      });
+    }
     const sans = [...new Set([identity, ...addresses].map(normalizeSan).filter(Boolean))];
     try {
       // A staged leaf is reused while it has most of its validity left, so a retry after a

@@ -8,7 +8,6 @@ import type { DrizzleClient } from '@/db/client.js';
 import { certificateAuthorities, certificates } from '@/db/schema/index.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { getPublicIPs } from '@/modules/domains/dns.utils.js';
-import { relayCertificateAddresses } from '@/modules/nodes/reserved-service-names.js';
 import type { CAService } from '@/modules/pki/ca.service.js';
 import type { CertService } from '@/modules/pki/cert.service.js';
 import type { GeneralSettingsService } from '@/modules/settings/general-settings.service.js';
@@ -407,7 +406,7 @@ export class SystemCAService {
     return { certPath, keyPath };
   }
 
-  /** The names Opfield's gRPC listener certificate carries: no relay certificate may name them. */
+  /** The names Opfield's gRPC listener certificate carries: a new relay or an operator address change may not use them. */
   async controlPlaneServerNames(): Promise<string[]> {
     return this.collectGrpcServerSans();
   }
@@ -493,8 +492,7 @@ export class SystemCAService {
   ): Promise<{ certPem: string; keyPem: string; serial: string; expiresAt: Date; identity: string }> {
     const caId = await this.getSystemCAId();
     const identity = `relay-${relayInstanceId}`;
-    const addresses = relayCertificateAddresses(advertisedAddresses, await this.controlPlaneServerNames());
-    const sans = [...new Set([identity, ...addresses].map(normalizeGrpcServerSan).filter(Boolean))];
+    const sans = [...new Set([identity, ...advertisedAddresses].map(normalizeGrpcServerSan).filter(Boolean))];
     const result = await this.requireSystemCertificateLifecycle().issueCurrent(
       {
         caId,

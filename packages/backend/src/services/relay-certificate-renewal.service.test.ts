@@ -199,16 +199,27 @@ describe('RelayCertificateRenewalService', () => {
     );
   });
 
-  it('leaves names reserved for Opfield out of a renewed relay certificate', async () => {
+  it("keeps a relay's listed address on renewal even when Opfield shares it", async () => {
+    // A relay behind the same NAT or public address as Opfield: daemons dial it there.
     const { service, lifecycle } = harness({
-      rows: [relay({ advertisedAddresses: ['relay.example.test', 'app', 'opfield.example.test'] })],
-      controlPlaneNames: ['opfield.example.test'],
+      rows: [relay({ advertisedAddresses: ['203.0.113.5', 'relay.example.test'] })],
+      controlPlaneNames: ['opfield.example.test', '203.0.113.5'],
     });
     await expect(service.renewDue()).resolves.toBe(1);
     const names = (lifecycle.issuePending.mock.calls[0] as unknown as [{ sans: string[] }])[0].sans;
-    expect(names).toContain('relay.example.test');
-    expect(names).not.toContain('app');
-    expect(names).not.toContain('opfield.example.test');
+    expect(names).toEqual(expect.arrayContaining(['203.0.113.5', 'relay.example.test']));
+
+    // A new address of that kind is refused when an operator sets it (creation: relay-node-actions.test.ts).
+    expect(() => operatorRelayAddresses(['203.0.113.5'], ['opfield.example.test', '203.0.113.5'])).toThrow(/reserved/);
+  });
+
+  it('renews a relay certificate when the names of the gRPC listener cannot be read', async () => {
+    const { service, lifecycle } = harness();
+    (service as any).systemCA.controlPlaneServerNames = vi.fn().mockRejectedValue(new Error('no listener'));
+    await expect(service.renewDue()).resolves.toBe(1);
+    expect((lifecycle.issuePending.mock.calls[0] as unknown as [{ sans: string[] }])[0].sans).toContain(
+      'relay.example.test'
+    );
   });
 
   it('does not renew again before daemons had a day to receive the last renewal', async () => {
