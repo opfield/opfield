@@ -25,7 +25,7 @@ func prepareJobDirectory(jobDir string) error {
 	return os.MkdirAll(jobDir, 0o700)
 }
 
-func (m *Manager) checkout(ctx context.Context, command *pb.DockerBuildCommand, jobDir string) error {
+func (m *Manager) checkout(ctx context.Context, command *pb.DockerBuildCommand, checkoutDir string) error {
 	credential := checkoutCredential{Username: "oauth2", Password: string(command.GetCheckoutCredential())}
 	if len(command.GetCheckoutCredential()) == 0 {
 		return errors.New("checkout credential is required")
@@ -39,16 +39,16 @@ func (m *Manager) checkout(ctx context.Context, command *pb.DockerBuildCommand, 
 		"OPFIELD_GIT_USERNAME="+credential.Username, "OPFIELD_GIT_PASSWORD="+credential.Password,
 	)
 	for _, step := range [][]string{
-		{"git", "init", "--quiet", jobDir},
-		{"git", "-C", jobDir, "remote", "add", "origin", command.GetRepositoryUrl()},
-		{"git", "-C", jobDir, "-c", "credential.helper=", "fetch", "--quiet", "--depth=1", "origin", command.GetRef()},
-		{"git", "-C", jobDir, "checkout", "--quiet", "--detach", command.GetCommitSha()},
+		{"git", "init", "--quiet", checkoutDir},
+		{"git", "-C", checkoutDir, "remote", "add", "origin", command.GetRepositoryUrl()},
+		{"git", "-C", checkoutDir, "-c", "credential.helper=", "fetch", "--quiet", "--depth=1", "origin", command.GetRef()},
+		{"git", "-C", checkoutDir, "checkout", "--quiet", "--detach", command.GetCommitSha()},
 	} {
 		if err := m.runCommand(ctx, command.GetBuildId(), "", env, step[0], step[1:]...); err != nil {
 			return err
 		}
 	}
-	output, err := exec.CommandContext(ctx, "git", "-C", jobDir, "rev-parse", "HEAD").Output()
+	output, err := exec.CommandContext(ctx, "git", "-C", checkoutDir, "rev-parse", "HEAD").Output()
 	if err != nil || strings.TrimSpace(string(output)) != command.GetCommitSha() {
 		return errors.New("checked out commit does not match the requested SHA")
 	}
@@ -59,20 +59,20 @@ func (m *Manager) checkout(ctx context.Context, command *pb.DockerBuildCommand, 
 // stores every exported image by default, and nothing prunes that store: BuildKit cache cleanup does not own it.
 const imageStoreOutputOption = ",store=false"
 
-func (m *Manager) build(ctx context.Context, command *pb.DockerBuildCommand, jobDir, metadataPath, imageRef string) error {
-	contextDir, err := containedPath(jobDir, command.GetContextPath())
+func (m *Manager) build(ctx context.Context, command *pb.DockerBuildCommand, checkoutDir, metadataPath, imageRef string) error {
+	contextDir, err := containedPath(checkoutDir, command.GetContextPath())
 	if err != nil {
 		return err
 	}
-	dockerfileAbsolute, err := containedPath(jobDir, command.GetDockerfilePath())
+	dockerfileAbsolute, err := containedPath(checkoutDir, command.GetDockerfilePath())
 	if err != nil {
 		return err
 	}
-	contextInfo, err := os.Stat(contextDir)
+	contextInfo, err := os.Lstat(contextDir)
 	if err != nil || !contextInfo.IsDir() {
 		return fmt.Errorf("build context %q is not an accessible directory in the checked-out commit; set Build context relative to the repository root", command.GetContextPath())
 	}
-	dockerfileInfo, err := os.Stat(dockerfileAbsolute)
+	dockerfileInfo, err := os.Lstat(dockerfileAbsolute)
 	if err != nil || !dockerfileInfo.Mode().IsRegular() {
 		return fmt.Errorf("Dockerfile %q is not an accessible file in the checked-out commit; set Dockerfile to its path relative to the repository root (for example apps/api/Dockerfile)", command.GetDockerfilePath())
 	}
@@ -117,10 +117,10 @@ func (m *Manager) build(ctx context.Context, command *pb.DockerBuildCommand, job
 			args = append(args, "--secret", "id="+name+",src="+path)
 		}
 	}
-	return m.runCommand(ctx, command.GetBuildId(), jobDir, os.Environ(), "buildctl", args...)
+	return m.runCommand(ctx, command.GetBuildId(), checkoutDir, os.Environ(), "buildctl", args...)
 }
 
-func (m *Manager) buildPages(ctx context.Context, command *pb.DockerBuildCommand, jobDir, metadataPath, imageRef string) error {
+func (m *Manager) buildPages(ctx context.Context, command *pb.DockerBuildCommand, checkoutDir, metadataPath, imageRef string) error {
 	controlDir, err := os.MkdirTemp(m.workspace, ".opfield-pages-control-")
 	if err != nil {
 		return fmt.Errorf("create managed Pages build directory: %w", err)
@@ -139,7 +139,7 @@ func (m *Manager) buildPages(ctx context.Context, command *pb.DockerBuildCommand
 		return fmt.Errorf("write managed Pages Dockerfile: %w", err)
 	}
 	args := []string{"--addr", "unix://" + m.config.BuildkitSocket, "build", "--frontend", "dockerfile.v0",
-		"--local", "context=" + jobDir, "--local", "dockerfile=" + controlDir,
+		"--local", "context=" + checkoutDir, "--local", "dockerfile=" + controlDir,
 		"--opt", "filename=" + filepath.Base(dockerfilePath), "--opt", "platform=" + command.GetPlatform(),
 		"--metadata-file", metadataPath,
 		"--output", "type=image,name=" + imageRef + ",push=true,compression=gzip,force-compression=true,oci-mediatypes=true" + imageStoreOutputOption,
@@ -176,7 +176,7 @@ func (m *Manager) buildPages(ctx context.Context, command *pb.DockerBuildCommand
 			args = append(args, "--secret", "id="+name+",src="+path)
 		}
 	}
-	return m.runCommand(ctx, command.GetBuildId(), jobDir, os.Environ(), "buildctl", args...)
+	return m.runCommand(ctx, command.GetBuildId(), checkoutDir, os.Environ(), "buildctl", args...)
 }
 
 func renderPagesDockerfile(command *pb.DockerBuildCommand) (string, error) {

@@ -478,7 +478,9 @@ func (m *Manager) run(ctx context.Context, command *pb.DockerBuildCommand) {
 		<-monitorDone
 	}()
 	m.status(command, "checking_out")
-	if err := m.checkout(jobCtx, command, jobDir); err != nil {
+	// Committed content stays below the job directory, apart from the files the builder itself writes there.
+	checkoutDir := filepath.Join(jobDir, "checkout")
+	if err := m.checkout(jobCtx, command, checkoutDir); err != nil {
 		m.failForContext(command, jobCtx, "CHECKOUT_FAILED", err)
 		return
 	}
@@ -489,7 +491,7 @@ func (m *Manager) run(ctx context.Context, command *pb.DockerBuildCommand) {
 	if command.GetOutputKind() == "pages_archive" {
 		build = m.buildPages
 	}
-	if err := build(jobCtx, command, jobDir, metadataPath, imageRef); err != nil {
+	if err := build(jobCtx, command, checkoutDir, metadataPath, imageRef); err != nil {
 		m.failForContext(command, jobCtx, "BUILD_FAILED", err)
 		return
 	}

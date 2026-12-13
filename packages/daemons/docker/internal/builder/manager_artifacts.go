@@ -15,13 +15,47 @@ import (
 	"strings"
 )
 
+var errPathEscapesCheckout = errors.New("path escapes build checkout")
+
+// containedPath returns relative joined to the checkout root after checking the checked-out tree itself: no component
+// of the path may be a symbolic link, and the resolved path must stay under the resolved root, so BuildKit receives
+// only committed content. A missing component ends the walk without an error, so the caller reports the path as
+// absent from the commit.
 func containedPath(root, relative string) (string, error) {
-	resolved := filepath.Join(root, relative)
-	rel, err := filepath.Rel(root, resolved)
+	joined := filepath.Join(root, relative)
+	rel, err := filepath.Rel(root, joined)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", errors.New("path escapes build checkout")
+		return "", errPathEscapesCheckout
 	}
-	return resolved, nil
+	if rel == "." {
+		return joined, nil
+	}
+	current := root
+	for _, component := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			return joined, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("inspect build path %q: %w", relative, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("build path %q goes through a symbolic link in the checked-out commit; point Build context and Dockerfile at real directories and files", relative)
+		}
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve build checkout: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(joined)
+	if err != nil {
+		return "", fmt.Errorf("resolve build path %q: %w", relative, err)
+	}
+	if inside, err := filepath.Rel(resolvedRoot, resolved); err != nil || inside == ".." || strings.HasPrefix(inside, "../") {
+		return "", errPathEscapesCheckout
+	}
+	return joined, nil
 }
 
 func readBuildMetadata(path string) (buildMetadata, error) {
