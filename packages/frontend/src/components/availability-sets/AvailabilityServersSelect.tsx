@@ -13,7 +13,7 @@ export type AvailabilityServers = "single" | "several";
 
 /**
  * The create forms' "Availability" choice: one server, or two or more servers with a copy
- * (Business). Picking several servers adds the Availability step.
+ * (Team and higher). Picking several servers adds the Availability step.
  */
 export function AvailabilityServersSelect({
   value,

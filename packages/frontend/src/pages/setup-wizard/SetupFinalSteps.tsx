@@ -57,7 +57,7 @@ export function LicenseStep({
           >
             PolyForm Perimeter License
           </a>
-          . A Personal, Business, or Enterprise key unlocks paid-plan features and limits. By
+          . A Starter, Team, Business, or Enterprise key unlocks paid-plan features and limits. By
           activating it, you agree to the{" "}
           <a
             className="underline underline-offset-4 hover:text-foreground"
@@ -245,7 +245,7 @@ export function LoggingStep({
 }: NavigationProps & {
   hasSavedPassword: boolean;
   logging: LoggingDraft;
-  /** Managed local and external storage need a Business license, which setup activates only after this step. */
+  /** Structured logs, local or external, need the Team plan, which setup activates only after this step. */
   storageLicensed: boolean;
   setLogging: Dispatch<SetStateAction<LoggingDraft>>;
 }) {
@@ -279,7 +279,7 @@ export function LoggingStep({
               {option.label}
               {option.mode !== "disabled" && !storageLicensed && (
                 <Badge size="inline" variant="info">
-                  Business
+                  Team
                 </Badge>
               )}
             </Button>
@@ -287,8 +287,8 @@ export function LoggingStep({
         </div>
         {!storageLicensed && (
           <p className="text-center text-sm text-muted-foreground">
-            Structured logs need the Business plan. Activate a license after setup, then turn them
-            on in Settings.
+            Structured logs need the Team plan or higher. Activate a license after setup, then turn
+            them on in Settings.
           </p>
         )}
         {logging.mode === "external" && (

@@ -155,7 +155,7 @@ export function InternalRegistrySection({ nodesList }: InternalRegistrySectionPr
       .catch((error) => setCertificatesError(pickerLoadError(error, "certificates")));
   }, [canViewCertificates]);
 
-  // External access is Business; it stays visible while switched on so it can be turned off.
+  // External access needs Starter+; it stays visible while switched on so it can be turned off.
   const externalAccessInPlan = usePlanIncludes("git-push-to-deploy");
   const showExternalAccess = externalAccessInPlan || !!state?.externalAccessEnabled;
   const nginxNodes = useMemo(() => nodesList.filter((node) => node.type === "nginx"), [nodesList]);
