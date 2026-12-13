@@ -193,7 +193,7 @@ export async function manageDockerContainerTool(
       if (!hasScopeBase(user.scopes, 'docker:containers:create')) {
         throw new Error('PERMISSION_DENIED: Missing required scope docker:containers:create');
       }
-      // LICENSE ENFORCEMENT: Archive operations are Personal entitlements under the project license/TOS.
+      // LICENSE ENFORCEMENT: Archive operations are Starter entitlements under the project license/TOS.
       await container.resolve(LicensePolicyService).requireFeature('container-export');
       const body = ContainerArchivePlanSchema.parse(args.archiveManifest ?? {});
       return planDockerContainerArchiveImport(nodeId, body, user.scopes);

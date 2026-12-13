@@ -126,7 +126,7 @@ export async function assertArchiveImportAccess(user: User, nodeId: string, fold
   if (!hasScopeBase(user.scopes, 'docker:containers:create')) {
     throw new AppError(403, 'FORBIDDEN', 'Missing required scope: docker:containers:create');
   }
-  // LICENSE ENFORCEMENT: Archive operations are Personal entitlements under the project license/TOS.
+  // LICENSE ENFORCEMENT: Archive operations are Starter entitlements under the project license/TOS.
   await container.resolve(LicensePolicyService).requireFeature('container-export');
   const db = container.resolve<DrizzleClient>(TOKENS.DrizzleClient);
   await assertDockerCreationAccess(db, user.scopes, 'docker:containers:create', nodeId, folderId);

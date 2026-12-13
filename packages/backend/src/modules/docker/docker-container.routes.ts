@@ -672,7 +672,7 @@ export function registerContainerRoutes(router: OpenAPIHono<AppEnv>) {
   router.openapi(
     { ...exportContainerArchiveRoute, middleware: requireDockerContainerScope('docker:containers:export') },
     async (c) => {
-      // LICENSE ENFORCEMENT: Archive operations are Personal entitlements under the project license/TOS.
+      // LICENSE ENFORCEMENT: Archive operations are Starter entitlements under the project license/TOS.
       await container.resolve(LicensePolicyService).requireFeature('container-export');
       const nodeId = c.req.param('nodeId')!;
       const containerId = c.req.param('containerId')!;

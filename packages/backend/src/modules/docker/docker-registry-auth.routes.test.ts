@@ -231,13 +231,13 @@ describe('docker registry external token request parsing', () => {
     expect(workloads).toHaveBeenCalledWith('tenant/app');
   });
 
-  it('rejects external token issuance before API-token validation when Business is unavailable', async () => {
+  it('rejects external token issuance before API-token validation when the plan lacks external access', async () => {
     const validateToken = vi.fn();
     container.registerInstance(TokensService, { validateToken } as never);
     const registry = {
       assertExternalAccessEntitled: vi
         .fn()
-        .mockRejectedValue(new AppError(403, 'LICENSE_ENTITLEMENT_REQUIRED', 'Business required')),
+        .mockRejectedValue(new AppError(403, 'LICENSE_ENTITLEMENT_REQUIRED', 'Starter required')),
       issueToken: vi.fn(),
     };
     container.registerInstance(DockerInternalRegistryService, registry as never);

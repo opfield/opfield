@@ -173,7 +173,7 @@ export function availabilityRouteDocs(input: AvailabilityDocsInput) {
   const memberParams = pathParamSchema('id', 'memberId');
   const license = (gate: 'current' | 'existing') =>
     gate === 'current'
-      ? 'Needs the current plan with multi-node availability (Business).'
+      ? 'Needs the current plan with multi-node availability (Team or higher).'
       : 'Keeps working on an existing set after the license grace period.';
   return {
     createPreflight: appRoute({

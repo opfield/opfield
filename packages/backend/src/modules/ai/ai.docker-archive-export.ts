@@ -71,7 +71,7 @@ export async function prepareDockerArchiveExport(
     nodeId,
     containerId
   );
-  // LICENSE ENFORCEMENT: Archive operations are Personal entitlements under the project license/TOS.
+  // LICENSE ENFORCEMENT: Archive operations are Starter entitlements under the project license/TOS.
   await container.resolve(LicensePolicyService).requireFeature('container-export');
   const query = ContainerArchiveExportQuerySchema.parse({
     imageMode: args.imageMode,

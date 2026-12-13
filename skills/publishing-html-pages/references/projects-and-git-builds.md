@@ -39,7 +39,7 @@ Runtime configuration is a JSON object served to the browser as `window.runtime.
 
 ## Git-backed Pages
 
-Git source builds require the applicable entitlement (Business or Enterprise for new builds), an allowlisted Git connector, a writable internal registry, and an online Build Worker.
+Git source builds require the applicable entitlement (Starter or higher for new builds), an allowlisted Git connector, a writable internal registry, and an online Build Worker.
 
 1. Find or create the Project on a Pages-capable Nginx node.
 2. `source_repositories` with `sourceConnectorId` lists repositories the connector can use.
