@@ -3,6 +3,7 @@ import type { DrizzleClient } from '@/db/client.js';
 import {
   type AvailabilityLeaseMemberKind,
   availabilityLeaseMembers,
+  type DockerAvailabilityLeaseBallot,
   type DockerAvailabilityLeaseObservationSource,
   dockerAvailabilityLeaseObservations,
   dockerAvailabilityLeaseState,
@@ -21,10 +22,34 @@ import {
   mergeLeaseObservation,
 } from './lease-planning.js';
 import type { LeaseHolderChangeNotice } from './lease-policy-source.js';
+import {
+  keyOf,
+  LEASE_VOTER_RESTART_GRACE_MS,
+  type LeaseReporterClock,
+  leaseReporterClockOffset,
+  onOpfieldClock,
+  reportedTime,
+  reporterStartedAt,
+  toNumber,
+  voterSighting,
+} from './lease-report-clock.js';
+import {
+  LatestReportQueue,
+  LeaseVoterSightings,
+  leaseReportOversized,
+  loadLeasePolicyVoting,
+  trustedLeaseCandidates,
+} from './lease-report-trust.js';
 import { pendingLeaseTakeover, persistPendingLeaseTakeover } from './lease-takeover-audit.js';
 
 const logger = createChildLogger('AvailabilityLeaseReports');
 
+export {
+  LEASE_REPORTER_CLOCK_TOLERANCE_MS,
+  LEASE_VOTER_RESTART_GRACE_MS,
+  type LeaseReporterClock,
+  leaseReporterClockOffset,
+} from './lease-report-clock.js';
 export type { LeaseHolderChangeNotice };
 
 /**
@@ -50,82 +75,13 @@ export interface LeaseReportSender {
   relayInstanceId: string | null;
 }
 
-function toNumber(value: string | number | undefined | null): number {
-  const parsed = Number(value ?? 0);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
-}
+type LeaseReportIngest = {
+  notices: LeaseHolderChangeNotice[];
+  sightings: LeaseTakeoverSighting[];
+  identityChanged: boolean;
+};
 
-function keyOf(policyId: string, slot: number): string {
-  return `${policyId}/${slot}`;
-}
-
-/** A reported wall-clock time in Unix ms (int64 as a string or number); null when absent or zero. */
-function reportedTime(value: string | number | undefined | null): Date | null {
-  const ms = Number(value ?? 0);
-  return Number.isSafeInteger(ms) && ms > 0 ? new Date(ms) : null;
-}
-
-/**
- * A running voter hears the holder at least every renewal (5 s). One that first stores a new holder's commit within
- * three renewals of its own start may be catching up on a takeover that happened while it was down (stand run rc20
- * B-14: the local relay, restarted with Opfield, reported its first sighting 86 s after the takeover).
- */
-export const LEASE_VOTER_RESTART_GRACE_MS = 15_000;
-
-/**
- * When the reporter started: incarnations are raised to the start's wall clock in ms (A3, IncarnationFloor). Null for
- * a value that is not such a timestamp.
- */
-function reporterStartedAt(incarnation: string | number | undefined | null): Date | null {
-  const started = reportedTime(incarnation);
-  return started && started.getTime() >= Date.UTC(2020, 0, 1) ? started : null;
-}
-
-/**
- * N-15: how far a daemon's wall clock is from Opfield's, measured on the report itself: the daemon's clock when it
- * built the report against Opfield's when the report arrived. A VM resumed from suspend runs minutes behind until NTP
- * steps it (stand run rc20pre3 i: 101 s), and every time the daemon reports is on that clock.
- */
-export interface LeaseReporterClock {
-  /** The daemon's wall clock (Unix ms) from its health report; resolution one second. */
-  healthTimestampMs?: number;
-  /** Opfield's wall clock when the report arrived. */
-  receivedAtMs: number;
-}
-
-/** Offsets up to this much are transit and clock resolution, not skew: times are taken as reported. */
-export const LEASE_REPORTER_CLOCK_TOLERANCE_MS = 2_000;
-
-/**
- * The reporter's clock offset (its clock minus Opfield's) in ms; null when the report arrived with a clock that cannot
- * be measured, so its reported times are not used (voters decide). Without a clock at all (a replayed report) the
- * times are taken as reported.
- */
-export function leaseReporterClockOffset(
-  report: Pick<AvailabilityLeaseReport, 'reportedAtUnixMs'>,
-  clock: LeaseReporterClock | undefined
-): number | null {
-  if (!clock) return 0;
-  const precise = Number(report.reportedAtUnixMs ?? 0);
-  if (Number.isSafeInteger(precise) && precise > 0) return precise - clock.receivedAtMs;
-  const coarse = Number(clock.healthTimestampMs ?? 0);
-  // Whole seconds, truncated: the report was built up to a second after it.
-  return Number.isSafeInteger(coarse) && coarse > 0 ? coarse + 500 - clock.receivedAtMs : null;
-}
-
-/** A time the reporter stated on its own clock, on Opfield's clock; null when the offset is unknown. */
-function onOpfieldClock(reported: Date | null, offsetMs: number | null): Date | null {
-  if (!reported || offsetMs === null) return null;
-  if (Math.abs(offsetMs) <= LEASE_REPORTER_CLOCK_TOLERANCE_MS) return reported;
-  return new Date(reported.getTime() - offsetMs);
-}
-
-/** A voter's first sighting of the holder, unless it may only be the voter catching up after its own restart. */
-function voterSighting(since: Date | null, startedAt: Date | null): Date | null {
-  if (!since) return null;
-  if (startedAt && since.getTime() - startedAt.getTime() < LEASE_VOTER_RESTART_GRACE_MS) return null;
-  return since;
-}
+const nothingIngested = (): LeaseReportIngest => ({ notices: [], sightings: [], identityChanged: false });
 
 /**
  * Lease reports from daemon heartbeats and relay health (D9): persisted acks per member and the holder of every
@@ -133,14 +89,37 @@ function voterSighting(since: Date | null, startedAt: Date | null): Date | null 
  * docker.availability.lease_handoff.
  */
 export class AvailabilityLeaseReports {
+  /** What the voters of each key reported last; relay views apply only as far as these corroborate them. */
+  private readonly voterSightings = new LeaseVoterSightings();
+  private readonly relayReports = new LatestReportQueue();
+
   constructor(private readonly db: DrizzleClient) {}
 
+  /**
+   * A report beyond LEASE_REPORT_LIMITS is dropped. A relay's reports are applied one at a time; one that waits is
+   * replaced by the next.
+   */
   async ingest(
     sender: LeaseReportSender,
     report: AvailabilityLeaseReport,
     now = new Date(),
     clock?: LeaseReporterClock
-  ): Promise<{ notices: LeaseHolderChangeNotice[]; sightings: LeaseTakeoverSighting[]; identityChanged: boolean }> {
+  ): Promise<LeaseReportIngest> {
+    const oversized = leaseReportOversized(report);
+    if (oversized) {
+      logger.warn('Dropped an availability lease report beyond its bounds', { ...sender, reason: oversized });
+      return nothingIngested();
+    }
+    if (sender.kind !== 'relay') return this.apply(sender, report, now, clock);
+    return this.relayReports.run(sender.memberId, () => this.apply(sender, report, now, clock), nothingIngested());
+  }
+
+  private async apply(
+    sender: LeaseReportSender,
+    report: AvailabilityLeaseReport,
+    now: Date,
+    clock?: LeaseReporterClock
+  ): Promise<LeaseReportIngest> {
     // Nginx daemons only observe leases and report just the applied revision, without a member id; the sender
     // itself comes from the authenticated control stream.
     const reportedMemberId = report.memberId || (sender.kind === 'nginx' ? sender.memberId : '');
@@ -149,9 +128,19 @@ export class AvailabilityLeaseReports {
         memberId: sender.memberId,
         reported: report.memberId,
       });
-      return { notices: [], sightings: [], identityChanged: false };
+      return nothingIngested();
     }
     const identityChanged = await this.recordMember(sender, report, now);
+    const voting = await loadLeasePolicyVoting(this.db, [
+      ...(report.held ?? []).map((held) => held.policyId),
+      ...(report.acceptor ?? []).map((view) => view.policyId),
+    ]);
+    // A voter's report of a key's holder, kept to corroborate relay views of it.
+    const recordSighting = (policyId: string, slot: number, holder: string, ballot: DockerAvailabilityLeaseBallot) => {
+      if (voting.has(policyId) && Number.isInteger(slot) && slot >= 0 && slot <= 31) {
+        this.voterSightings.record(keyOf(policyId, slot), sender.memberId, holder, ballot, now.getTime());
+      }
+    };
     const source: DockerAvailabilityLeaseObservationSource = sender.kind === 'relay' ? 'relay' : 'daemon';
     const candidates = new Map<string, { policyId: string; slot: number; list: LeaseObservationCandidate[] }>();
     const addCandidate = (policyId: string, slot: number, candidate: LeaseObservationCandidate) => {
@@ -191,6 +180,7 @@ export class AvailabilityLeaseReports {
         });
         const ballot = normalizeLeaseBallot(held.ballot);
         if (!ballot || !HOLDING_LEASE_ROLES.has(role)) continue;
+        recordSighting(held.policyId, held.slot, sender.memberId, ballot);
         // B-14: the holder reports when it acquired the key with every report; the acquired event is lost when the
         // report carrying it could not be delivered.
         const since = daemonTime(held.heldSinceUnixMs) ?? acquiredAt.get(keyOf(held.policyId, held.slot)) ?? null;
@@ -210,6 +200,8 @@ export class AvailabilityLeaseReports {
     }
     for (const view of report.acceptor ?? []) {
       if (!view.policyId) continue;
+      // A relay's views count only for the policies whose manifest lists it.
+      if (sender.kind === 'relay' && !voting.get(view.policyId)?.members.has(sender.memberId)) continue;
       const ballot = normalizeLeaseBallot(view.committed);
       // When this voter first stored a commit of the committed ballot's proposer (N-5), unless that was right after
       // its own start (B-14).
@@ -220,6 +212,7 @@ export class AvailabilityLeaseReports {
       // Stateful keys: the certified state hash belongs to the committed ballot.
       const stateHash = committedStateHash(view);
       if (view.state === 'held' && view.holderId && ballot) {
+        recordSighting(view.policyId, view.slot, view.holderId, ballot);
         addCandidate(view.policyId, view.slot, {
           holderId: view.holderId,
           ballot,
@@ -237,6 +230,7 @@ export class AvailabilityLeaseReports {
       // view Opfield gets after a restart, long before the nodes' control sessions reconnect (stand run ha18/b).
       const gateBallot = normalizeLeaseBallot(view.gateBallot);
       if (sender.kind === 'relay' && view.gateOpen && view.gateHolderId && gateBallot) {
+        recordSighting(view.policyId, view.slot, view.gateHolderId, gateBallot);
         addCandidate(view.policyId, view.slot, {
           holderId: view.gateHolderId,
           ballot: gateBallot,
@@ -383,6 +377,7 @@ export class AvailabilityLeaseReports {
       const [state] = await tx
         .select({
           plannedHandoffs: dockerAvailabilityLeaseState.plannedHandoffs,
+          quorumSets: dockerAvailabilityLeaseState.quorumSets,
           kind: leasePolicies.kind,
           resourceId: leasePolicies.resourceId,
         })
@@ -402,7 +397,10 @@ export class AvailabilityLeaseReports {
           )
         )
         .for('update');
-      if (!stored && input.candidates.length === 0) return null;
+      const candidates = trustedLeaseCandidates(input.candidates, stored ?? null, (holderId) =>
+        this.voterSightings.corroborated(keyOf(policyId, slot), holderId, state.quorumSets ?? [], input.now.getTime())
+      );
+      if (!stored && candidates.length === 0) return null;
       const previous: LeaseObservationState | null = stored
         ? {
             holderId: stored.holderId,
@@ -418,7 +416,7 @@ export class AvailabilityLeaseReports {
             stateHash: stored.stateHash,
           }
         : null;
-      const { next, change } = mergeLeaseObservation(previous, input);
+      const { next, change } = mergeLeaseObservation(previous, { ...input, candidates });
       const placementId =
         next.holderId && state.kind === 'docker_availability'
           ? await this.placementOf(tx, policyId, next.holderId)

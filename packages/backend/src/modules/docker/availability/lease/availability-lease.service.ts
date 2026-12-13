@@ -51,6 +51,7 @@ import type {
   LeasePolicySource,
 } from './lease-policy-source.js';
 import { type RelayLeaseOwner, type RelayLeasePolicyIds, relayLeasePolicyIds } from './lease-relay-gate.js';
+import { LEASE_REPORT_LIMITS } from './lease-report-trust.js';
 import { AvailabilityLeaseReports, type LeaseReporterClock, type LeaseReportSender } from './lease-reports.js';
 import {
   bumpLeaseRevision,
@@ -303,9 +304,13 @@ export class AvailabilityLeaseService {
   async ingestRelayReport(relayInstanceId: string, report: AvailabilityLeaseReport): Promise<void> {
     const connected = report.connectedMemberIds;
     if (Array.isArray(connected)) {
+      // Kept per relay in memory: distinct ids of member length only, at most the report's bound.
+      const memberIds = connected.filter(
+        (id) => typeof id === 'string' && id.length > 0 && id.length <= LEASE_REPORT_LIMITS.idLength
+      );
       this.relayConnections.set(relayInstanceId, {
         relayId: relayInstanceId,
-        memberIds: connected.filter((id) => typeof id === 'string' && id.length > 0),
+        memberIds: [...new Set(memberIds)].slice(0, LEASE_REPORT_LIMITS.connectedMemberIds),
         reportedAt: Date.now(),
       });
     }

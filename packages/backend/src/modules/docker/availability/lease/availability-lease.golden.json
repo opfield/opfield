@@ -1082,13 +1082,13 @@
      "holderNodeId": "00000000-0000-4000-8000-000000000022",
      "placementId": "00000000-0000-4000-8000-000000000052",
      "ballot": {
-      "round": "12",
+      "round": "9",
       "proposerId": "00000000-0000-4000-8000-000000000022",
       "incarnation": "1"
      },
-     "observedAt": "2031-01-01T00:02:30.000Z",
+     "observedAt": "2031-01-01T00:02:29.000Z",
      "holderSince": "2031-01-01T00:02:25.000Z",
-     "source": "relay"
+     "source": "daemon"
     }
    ],
    "bootstrap": [],
@@ -1206,13 +1206,13 @@
      "holderNodeId": "00000000-0000-4000-8000-000000000022",
      "placementId": "00000000-0000-4000-8000-000000000052",
      "ballot": {
-      "round": "12",
+      "round": "9",
       "proposerId": "00000000-0000-4000-8000-000000000022",
       "incarnation": "1"
      },
-     "observedAt": "2031-01-01T00:02:30.000Z",
+     "observedAt": "2031-01-01T00:02:29.000Z",
      "holderSince": "2031-01-01T00:02:25.000Z",
-     "source": "relay"
+     "source": "daemon"
     }
    ],
    "bootstrap": [],
@@ -1429,7 +1429,7 @@
      "holderNodeId": null,
      "placementId": null,
      "ballot": {
-      "round": "12",
+      "round": "9",
       "proposerId": "00000000-0000-4000-8000-000000000022",
       "incarnation": "1"
      },
@@ -1650,7 +1650,7 @@
      "holderNodeId": null,
      "placementId": null,
      "ballot": {
-      "round": "12",
+      "round": "9",
       "proposerId": "00000000-0000-4000-8000-000000000022",
       "incarnation": "1"
      },
@@ -1879,7 +1879,7 @@
      "holderNodeId": null,
      "placementId": null,
      "ballot": {
-      "round": "12",
+      "round": "9",
       "proposerId": "00000000-0000-4000-8000-000000000022",
       "incarnation": "1"
      },
@@ -2011,7 +2011,7 @@
      "holderNodeId": null,
      "placementId": null,
      "ballot": {
-      "round": "12",
+      "round": "9",
       "proposerId": "00000000-0000-4000-8000-000000000022",
       "incarnation": "1"
      },
@@ -2263,7 +2263,7 @@
      "holderNodeId": null,
      "placementId": null,
      "ballot": {
-      "round": "12",
+      "round": "9",
       "proposerId": "00000000-0000-4000-8000-000000000022",
       "incarnation": "1"
      },
@@ -2485,7 +2485,7 @@
      "holderNodeId": null,
      "placementId": null,
      "ballot": {
-      "round": "12",
+      "round": "9",
       "proposerId": "00000000-0000-4000-8000-000000000022",
       "incarnation": "1"
      },

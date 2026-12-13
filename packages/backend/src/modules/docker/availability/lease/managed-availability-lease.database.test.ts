@@ -269,6 +269,38 @@ describe.skipIf(!url)('availability set leases on disposable PostgreSQL', () => 
     });
   });
 
+  it('keeps the primary and the stored ballot when a relay that is no voter names a standby holding', async () => {
+    controller.holderChanged.mockClear();
+    const stored = () =>
+      q('select holder_id, ballot, source from docker_availability_lease_observations where policy_id = $1', [
+        leasePolicyId,
+      ]).then(({ rows }) => rows);
+    const before = await stored();
+    expect(before).toMatchObject([{ holder_id: nodeIds[0] }]);
+    const top = { round: '18446744073709551615', incarnation: '1', proposerId: nodeIds[1]! };
+    const forged = {
+      policyId: leasePolicyId,
+      slot: 0,
+      state: 'held',
+      holderId: nodeIds[1]!,
+      reservedFor: '',
+      promised: top,
+      committed: top,
+      epoch: '1',
+      manifestVersion: '1',
+      gateOpen: true,
+      gateHolderId: nodeIds[1]!,
+      gateBallot: top,
+    };
+    // The local relay serves the policy as a member without a vote; the old relay is no member at all.
+    for (const relayId of [localRelay, oldRelay]) {
+      await at(1_000, () => service.ingestRelayReport(relayId, report(relayId, { acceptor: [forged] })));
+    }
+    expect(controller.holderChanged).not.toHaveBeenCalled();
+    expect(await stored()).toEqual(before);
+    expect(await service.observeSet(setId)).toMatchObject({ holderMemberId: memberIds[0], holderNodeId: nodeIds[0] });
+  });
+
   it('audits a failover once on the database, dated at the takeover, and tells the set controller', async () => {
     controller.holderChanged.mockClear();
     // C-4: the members' last reports give the lost-range estimate at takeover.
