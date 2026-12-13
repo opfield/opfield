@@ -151,7 +151,7 @@ The installer writes infrastructure/bootstrap values to `.env`. Product settings
 | `GRPC_TLS_AUTO_DIR` | Directory for Opfield's auto-issued internal gRPC TLS certificate and key. |
 | `GRPC_TLS_EXTRA_SANS` | Extra comma-separated DNS names or IP addresses for the auto-issued gRPC server certificate. Opfield also includes the persisted canonical public host and discovered host IP addresses automatically. |
 | `GRPC_TLS_CERT` | Optional custom gRPC TLS certificate issued by Opfield's system CA. |
-| `GRPC_TLS_KEY` | Optional custom gRPC TLS private key paired with `GRPC_TLS_CERT`. |
+| `GRPC_TLS_KEY` | Optional custom gRPC TLS private key paired with `GRPC_TLS_CERT`. Nodes accept only the key they enrolled with: when you renew a custom certificate, keep its key. A certificate with a new key requires re-enrolling the nodes. |
 | `HEALTH_CHECK_INTERVAL_SECONDS` | Proxy health check interval. |
 | `ACME_RENEWAL_CRON` | ACME renewal schedule. |
 | `EXPIRY_CHECK_CRON` | Certificate expiry check schedule. |
