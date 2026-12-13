@@ -1,4 +1,5 @@
-import type { LookupAddress, LookupFunction } from 'node:net';
+import type { LookupAddress } from 'node:dns';
+import type { LookupFunction } from 'node:net';
 import type { Env } from '@/config/env.js';
 import { container, TOKENS } from '@/container.js';
 import { ipInAnyCidr, isAlwaysBlockedOutboundIp, isPrivateIp, normalizeIp } from '@/lib/ip-cidr.js';

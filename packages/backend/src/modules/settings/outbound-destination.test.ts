@@ -1,4 +1,4 @@
-import type { LookupAddress } from 'node:net';
+import type { LookupAddress } from 'node:dns';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '@/config/env.js';
 import {
