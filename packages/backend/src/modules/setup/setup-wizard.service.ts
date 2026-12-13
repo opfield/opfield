@@ -213,7 +213,11 @@ export class SetupWizardService {
       if (!administratorCreated) {
         createdAdministratorId = (await this.createAdministrator(await this.applyAdministrator(input))).id;
       }
-      if (input.auth.option === 'password_totp') await this.requireAdminSecondFactor();
+      // The Opfield account proves the second factor in its ID token (acr), so administrators who sign in with it are
+      // held to the same rule as with a password: a sign-in without a second factor is refused.
+      if (input.auth.option === 'password_totp' || input.auth.option === 'opfield_account') {
+        await this.requireAdminSecondFactor();
+      }
       await this.setPhase('ai_workspace');
       return { status: 'ready_for_ai' as const };
     } catch (error) {
@@ -412,7 +416,11 @@ export class SetupWizardService {
     ]);
   }
 
-  /** The administrators' permission group requires a second factor (password sign-in only; OIDC is the provider's). */
+  /**
+   * The administrators' permission group requires a second factor: a local factor for password sign-in, a second factor
+   * proven in the ID token for the Opfield account. Not set for the customer's own OIDC provider, whose tokens Opfield
+   * cannot judge until the admin names the values that prove it.
+   */
   private async requireAdminSecondFactor(): Promise<void> {
     await this.db
       .update(permissionGroups)
