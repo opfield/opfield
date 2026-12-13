@@ -14,6 +14,10 @@ export const OPFIELD_ACCOUNT_CLIENT_KEY = 'cloud:opfield_account_client';
 export const OPFIELD_ACCOUNT_OIDC_SOURCE = 'opfield-account';
 export const OPFIELD_ACCOUNT_DISPLAY_NAME = 'Opfield account';
 const DISPLAY_NAME_MAX_LENGTH = 64;
+/** The `acr` the account portal puts in the ID token when the person used two factors (portal docs/api.md). */
+export const OPFIELD_ACCOUNT_MFA_ACR = 'urn:opfield:acr:mfa';
+const SECOND_FACTOR_VALUES_MAX = 10;
+const SECOND_FACTOR_VALUE_MAX_LENGTH = 256;
 
 interface EncryptedSecret {
   encryptedKey: string;
@@ -35,6 +39,16 @@ export interface StoredOidcConfig {
    * account, because no administrator could sign in without it: it signs in as before, but is no longer the cloud's.
    */
   detachedOpfieldAccount?: OpfieldAccountDetachReason;
+  /** `acr` values of this provider's ID token that prove a second factor (any one of them). */
+  secondFactorAcrValues?: string[];
+  /** `amr` values of this provider's ID token that prove a second factor (any one of them). */
+  secondFactorAmrValues?: string[];
+  /**
+   * Accept this provider's sign-in for groups that require a second factor even when the ID token proves none (the
+   * behaviour of earlier releases). Never applies to the Opfield account. Missing on a provider saved by an earlier
+   * release, which reads as true so an upgrade locks nobody out; a provider saved since stores it explicitly.
+   */
+  trustProviderSecondFactor?: boolean;
 }
 
 export type OpfieldAccountDetachReason = 'cloud_disconnected' | 'account_switched';
@@ -47,6 +61,22 @@ export interface OidcConfigInput {
   scopes?: string;
   /** Omitted keeps the stored name; null or empty clears it. */
   displayName?: string | null;
+  /** Omitted keeps the stored values; an empty list clears them. */
+  secondFactorAcrValues?: string[];
+  /** Omitted keeps the stored values; an empty list clears them. */
+  secondFactorAmrValues?: string[];
+  /** Omitted keeps the stored choice (off for a new provider). */
+  trustProviderSecondFactor?: boolean;
+}
+
+/** How the ID token of the provider proves a second factor for groups that require one. */
+export interface OidcSecondFactorPolicy {
+  /** The token proves a second factor when its `acr` is one of these. */
+  acrValues: string[];
+  /** The token proves a second factor when its `amr` holds one of these. */
+  amrValues: string[];
+  /** A sign-in without that proof is accepted anyway (generic providers only, see trustProviderSecondFactor). */
+  trustProvider: boolean;
 }
 
 export interface OidcRuntimeConfig {
@@ -58,6 +88,7 @@ export interface OidcRuntimeConfig {
   displayName: string | null;
   opfieldAccount: boolean;
   detachedOpfieldAccount: OpfieldAccountDetachReason | null;
+  secondFactor: OidcSecondFactorPolicy;
 }
 
 export interface LegacyOidcEnvironment {
@@ -80,6 +111,12 @@ export interface OidcPublicConfig {
   opfieldAccount: boolean;
   /** An Opfield account provider kept after the cloud link ended or switched accounts (see StoredOidcConfig). */
   detachedOpfieldAccount: OpfieldAccountDetachReason | null;
+  /** `acr` values that prove a second factor (the Opfield account's own for it, see OPFIELD_ACCOUNT_MFA_ACR). */
+  secondFactorAcrValues: string[];
+  /** `amr` values that prove a second factor; none for the Opfield account. */
+  secondFactorAmrValues: string[];
+  /** The provider's sign-in is accepted without that proof; always false for the Opfield account. */
+  trustProviderSecondFactor: boolean;
 }
 
 /** What the enrolment of a managed installation sets: the account portal's issuer and this installation's client. */
@@ -95,6 +132,27 @@ interface StoredOpfieldAccountClient {
   clientId: string;
   clientSecret: EncryptedSecret;
   redirectUri: string;
+}
+
+/** The provider is the account portal: the Opfield account, also one kept after the cloud link ended. */
+function isOpfieldAccountProvider(provider: StoredOidcConfig | null | undefined): boolean {
+  return provider?.source === OPFIELD_ACCOUNT_OIDC_SOURCE || Boolean(provider?.detachedOpfieldAccount);
+}
+
+/**
+ * What proves a second factor for this provider. The account portal: its mfa `acr` only, never trusted without it.
+ * Another provider: the configured values, trusted without them only when the admin chose so (or it predates the
+ * choice).
+ */
+export function oidcSecondFactorPolicy(provider: StoredOidcConfig): OidcSecondFactorPolicy {
+  if (isOpfieldAccountProvider(provider)) {
+    return { acrValues: [OPFIELD_ACCOUNT_MFA_ACR], amrValues: [], trustProvider: false };
+  }
+  return {
+    acrValues: provider.secondFactorAcrValues ?? [],
+    amrValues: provider.secondFactorAmrValues ?? [],
+    trustProvider: provider.trustProviderSecondFactor ?? true,
+  };
 }
 
 /** The provider is the cloud's client: marked as the Opfield account and on the kept issuer and client ID. */
@@ -124,6 +182,7 @@ export class OidcSettingsService {
       displayName: stored.displayName ?? null,
       opfieldAccount: stored.source === OPFIELD_ACCOUNT_OIDC_SOURCE,
       detachedOpfieldAccount: stored.detachedOpfieldAccount ?? null,
+      secondFactor: oidcSecondFactorPolicy(stored),
     };
   }
 
@@ -140,6 +199,9 @@ export class OidcSettingsService {
           displayName: runtime.displayName,
           opfieldAccount: runtime.opfieldAccount,
           detachedOpfieldAccount: runtime.detachedOpfieldAccount,
+          secondFactorAcrValues: runtime.secondFactor.acrValues,
+          secondFactorAmrValues: runtime.secondFactor.amrValues,
+          trustProviderSecondFactor: runtime.secondFactor.trustProvider,
         }
       : {
           configured: false,
@@ -151,6 +213,9 @@ export class OidcSettingsService {
           displayName: null,
           opfieldAccount: false,
           detachedOpfieldAccount: null,
+          secondFactorAcrValues: [],
+          secondFactorAmrValues: [],
+          trustProviderSecondFactor: false,
         };
   }
 
@@ -159,7 +224,10 @@ export class OidcSettingsService {
     return (await this.getStoredConfig())?.issuer ?? null;
   }
 
-  async saveConfig(input: OidcConfigInput): Promise<OidcPublicConfig> {
+  async saveConfig(
+    input: OidcConfigInput,
+    options: { existingInstallation?: boolean } = {}
+  ): Promise<OidcPublicConfig> {
     const previous = await this.getStoredConfig();
     const issuer = normalizeUrl(input.issuer, 'OIDC issuer');
     const redirectUri = normalizeUrl(input.redirectUri, 'OIDC redirect URI');
@@ -176,6 +244,20 @@ export class OidcSettingsService {
     // issuer or client is the customer's own SSO.
     const source =
       previous?.source && previous.issuer === issuer && previous.clientId === clientId ? previous.source : undefined;
+    // The second-factor rule of another provider carries over from the provider it replaces, unless that was the
+    // Opfield account: a new provider trusts nothing without proof, except one imported on an upgrade.
+    const previousGeneric = previous && !isOpfieldAccountProvider(previous) ? previous : null;
+    const secondFactorAcrValues =
+      input.secondFactorAcrValues === undefined
+        ? (previousGeneric?.secondFactorAcrValues ?? [])
+        : normalizeSecondFactorValues(input.secondFactorAcrValues, 'acr');
+    const secondFactorAmrValues =
+      input.secondFactorAmrValues === undefined
+        ? (previousGeneric?.secondFactorAmrValues ?? [])
+        : normalizeSecondFactorValues(input.secondFactorAmrValues, 'amr');
+    const trustProviderSecondFactor =
+      input.trustProviderSecondFactor ??
+      (previousGeneric ? oidcSecondFactorPolicy(previousGeneric).trustProvider : options.existingInstallation === true);
     await this.keepCloudClientOf(previous);
 
     const stored: StoredOidcConfig = {
@@ -186,6 +268,9 @@ export class OidcSettingsService {
       scopes,
       ...(displayName ? { displayName } : {}),
       ...(source ? { source } : {}),
+      ...(secondFactorAcrValues.length ? { secondFactorAcrValues } : {}),
+      ...(secondFactorAmrValues.length ? { secondFactorAmrValues } : {}),
+      trustProviderSecondFactor,
     };
     await this.setStoredConfig(stored);
     return this.getPublicConfig();
@@ -289,6 +374,19 @@ export class OidcSettingsService {
     });
   }
 
+  /**
+   * The issuers that are this installation's Opfield account: the client the cloud gave (kept apart from the provider)
+   * and the provider while it is the Opfield account, also one kept after the cloud link ended or moved. Empty when the
+   * installation never had one. Only these may sign people out over the cloud link (sso-revoke).
+   */
+  async getOpfieldAccountIssuers(): Promise<string[]> {
+    const [kept, provider] = await Promise.all([this.getKeptClient(), this.getStoredConfig()]);
+    const issuers = new Set<string>();
+    if (kept?.issuer) issuers.add(kept.issuer);
+    if (provider && isOpfieldAccountProvider(provider)) issuers.add(provider.issuer);
+    return [...issuers];
+  }
+
   /** Whether the cloud gave this installation a client and it is kept (not only inferred from the provider). */
   async hasKeptOpfieldAccountClient(): Promise<boolean> {
     return (await this.getKeptClient()) !== null;
@@ -345,13 +443,17 @@ export class OidcSettingsService {
   async importLegacyEnv(env: LegacyOidcEnvironment): Promise<boolean> {
     if (await this.getStoredConfig()) return false;
     if (!env.OIDC_ISSUER || !env.OIDC_CLIENT_ID || !env.OIDC_CLIENT_SECRET || !env.OIDC_REDIRECT_URI) return false;
-    await this.saveConfig({
-      issuer: env.OIDC_ISSUER,
-      clientId: env.OIDC_CLIENT_ID,
-      clientSecret: env.OIDC_CLIENT_SECRET,
-      redirectUri: env.OIDC_REDIRECT_URI,
-      scopes: env.OIDC_SCOPES,
-    });
+    // The provider of an installation that is being upgraded: it keeps signing people in as before.
+    await this.saveConfig(
+      {
+        issuer: env.OIDC_ISSUER,
+        clientId: env.OIDC_CLIENT_ID,
+        clientSecret: env.OIDC_CLIENT_SECRET,
+        redirectUri: env.OIDC_REDIRECT_URI,
+        scopes: env.OIDC_SCOPES,
+      },
+      { existingInstallation: true }
+    );
     return true;
   }
 
@@ -437,6 +539,22 @@ function normalizeDisplayName(value: string | null): string | null {
     throw invalidOidcConfig(`OIDC display name must be at most ${DISPLAY_NAME_MAX_LENGTH} characters`);
   }
   return trimmed;
+}
+
+/** `acr` or `amr` values: distinct, without whitespace, at most 10 of up to 256 characters. */
+export function normalizeSecondFactorValues(values: readonly string[], claim: 'acr' | 'amr'): string[] {
+  const normalized = [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+  if (normalized.length > SECOND_FACTOR_VALUES_MAX) {
+    throw invalidOidcConfig(`At most ${SECOND_FACTOR_VALUES_MAX} ${claim} values prove a second factor`);
+  }
+  for (const value of normalized) {
+    if (value.length > SECOND_FACTOR_VALUE_MAX_LENGTH || /\s/.test(value)) {
+      throw invalidOidcConfig(
+        `Each ${claim} value has at most ${SECOND_FACTOR_VALUE_MAX_LENGTH} characters and no spaces`
+      );
+    }
+  }
+  return normalized;
 }
 
 export function normalizeScopes(value: string | undefined): string {

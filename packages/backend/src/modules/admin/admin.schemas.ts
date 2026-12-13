@@ -157,6 +157,18 @@ export const UpdateAuthProvisioningSettingsSchema = z.object({
       redirectUri: z.string().trim().url().max(2048),
       scopes: z.string().trim().min(1).max(1024).optional(),
       displayName: z.string().trim().max(64).nullable().optional(),
+      /**
+       * `acr` values of the provider's ID token that prove a second factor, for groups that require one. Ignored for
+       * the Opfield account, which proves it with its own `acr`. Omitted keeps the stored values.
+       */
+      secondFactorAcrValues: z.array(z.string().trim().min(1).max(256)).max(10).optional(),
+      /** `amr` values that prove a second factor (any one of them). Omitted keeps the stored values. */
+      secondFactorAmrValues: z.array(z.string().trim().min(1).max(256)).max(10).optional(),
+      /**
+       * Accept the provider's sign-in for groups that require a second factor without that proof. Off for a new
+       * provider; on for one saved by an earlier release. Ignored for the Opfield account.
+       */
+      trustProviderSecondFactor: z.boolean().optional(),
     })
     .optional(),
   /**

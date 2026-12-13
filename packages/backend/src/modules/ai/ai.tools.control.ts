@@ -261,6 +261,23 @@ export const CONTROL_AI_TOOLS: AIToolDefinition[] = [
               description:
                 'Name on the sign-in button ("Sign in with <name>"); null or empty shows "Sign in with SSO". Omit to keep it.',
             },
+            secondFactorAcrValues: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                'acr values of the ID token that prove a second factor, for groups with require2fa (at most 10). Ignored for the Opfield account, which proves it with urn:opfield:acr:mfa. Omit to keep them; [] clears.',
+            },
+            secondFactorAmrValues: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                'amr values of the ID token that prove a second factor (any one, e.g. "mfa"). Omit to keep them; [] clears.',
+            },
+            trustProviderSecondFactor: {
+              type: 'boolean',
+              description:
+                'Accept a sign-in through this provider for groups with require2fa when the ID token proves no second factor. Off for a new provider, on for one saved by an earlier release; ignored for the Opfield account. Omit to keep it.',
+            },
           },
           required: ['issuer', 'clientId', 'redirectUri'],
           additionalProperties: false,
@@ -452,7 +469,11 @@ export const CONTROL_AI_TOOLS: AIToolDefinition[] = [
         },
         parentId: { type: 'string', description: 'Optional parent group UUID to inherit scopes from' },
         folderId: { type: ['string', 'null'], description: 'Optional group folder UUID.' },
-        require2fa: { type: 'boolean', description: 'Require Opfield MFA for members of this group.' },
+        require2fa: {
+          type: 'boolean',
+          description:
+            'Require a second factor for members of this group: a local authenticator app or passkey for password and email-code sign-in; for OIDC sign-in the ID token must prove one (the Opfield account always; another provider per its secondFactorAcrValues/secondFactorAmrValues unless trustProviderSecondFactor), otherwise the sign-in is refused.',
+        },
       },
       required: ['name', 'scopes'],
       additionalProperties: false,
@@ -480,7 +501,11 @@ export const CONTROL_AI_TOOLS: AIToolDefinition[] = [
           type: ['string', 'null'],
           description: 'New parent group UUID, or null to remove inheritance',
         },
-        require2fa: { type: 'boolean', description: 'Require Opfield MFA for members of this group.' },
+        require2fa: {
+          type: 'boolean',
+          description:
+            'Require a second factor for members of this group: a local authenticator app or passkey for password and email-code sign-in; for OIDC sign-in the ID token must prove one (the Opfield account always; another provider per its secondFactorAcrValues/secondFactorAmrValues unless trustProviderSecondFactor), otherwise the sign-in is refused.',
+        },
       },
       required: ['groupId'],
       additionalProperties: false,

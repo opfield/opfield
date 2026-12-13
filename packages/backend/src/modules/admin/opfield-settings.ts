@@ -240,6 +240,9 @@ export async function readOpfieldSettings(
       displayName: null,
       opfieldAccount: false,
       detachedOpfieldAccount: null,
+      secondFactorAcrValues: [],
+      secondFactorAmrValues: [],
+      trustProviderSecondFactor: false,
     },
     logging: {
       mode: 'disabled' as const,
