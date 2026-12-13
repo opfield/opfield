@@ -1,3 +1,4 @@
+import type { LookupFunction } from 'node:net';
 import type { Readable } from 'node:stream';
 import type { StorageConnectionConfig } from './object-storage-connection-view.js';
 
@@ -28,7 +29,8 @@ export interface S3ObjectMetadata {
 
 export type StorageBackendFactory = (
   config: StorageConnectionConfig,
-  options?: { internalCaPem?: string }
+  /** `lookup` resolves the endpoint of a user connection under the outbound destination policy. */
+  options?: { internalCaPem?: string; lookup?: LookupFunction }
 ) => StorageBackend;
 
 export interface ListObjectsParams {

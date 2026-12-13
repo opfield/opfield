@@ -176,14 +176,16 @@ export async function checkOutboundWebhookTarget(
   return { url: rawUrl, resolvedAddresses, allowed: true };
 }
 
-async function resolveTargetAddresses(hostname: string): Promise<string[]> {
+/** The addresses a host name (or IP literal) resolves to, normalized. */
+export async function resolveTargetAddresses(hostname: string): Promise<string[]> {
   const directIp = normalizeIp(hostname);
   if (directIp) return [directIp];
   const records = await lookup(hostname, { all: true, verbatim: true });
   return [...new Set(records.map((record) => normalizeIp(record.address)).filter((ip): ip is string => !!ip))];
 }
 
-async function getSelfAddresses(env: Env, publicUrl?: string | null): Promise<Set<string>> {
+/** Opfield's own private and always-blocked addresses: its interfaces, its bind address and its public URL host. */
+export async function getSelfAddresses(env: Env, publicUrl?: string | null): Promise<Set<string>> {
   const addresses = new Set<string>();
   for (const iface of Object.values(networkInterfaces())) {
     for (const address of iface ?? []) {
