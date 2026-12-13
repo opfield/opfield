@@ -227,12 +227,14 @@ jobs:
           exit "$failed"
 
   # The private core checks run in its own repository, so their logs stay private; this job
-  # dispatches them against this exact commit and fails when they fail.
+  # dispatches them against this exact commit and fails when they fail. COMMERCIAL_CI_TOKEN lives in the environment
+  # commercial-ci, which deploys only from main: a run of an edited copy of this file on another branch cannot read it.
   commercial:
     name: Commercial core
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: commercial-ci
     env:
       GH_TOKEN: ${{ secrets.COMMERCIAL_CI_TOKEN }}
       COMMERCIAL_REPOSITORY: ${{ vars.COMMERCIAL_REPOSITORY || (github.repository_owner == 'opfield' && 'opfield/opfield-commercial' || format('{0}/opfield-commercial', github.repository_owner)) }}
