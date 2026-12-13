@@ -108,7 +108,8 @@ describe.skipIf(!url)('Opfield account access removal over the cloud link (Postg
     auth = new AuthService(db, sessions as never, { incr: async () => 1 } as never, new AuthSettingsService(db), {
       log: audit,
     } as never);
-    revoker = new CloudSsoRevoker({ db, auth, cloud });
+    // The installation's Opfield account provider has the portal's issuer as configured (with the trailing slash).
+    revoker = new CloudSsoRevoker({ db, auth, cloud, opfieldAccountIssuers: async () => [`${ISSUER}/`] });
     // The owner signs in with a password and stays an active administrator; Ada (an administrator too) and Bob
     // signed in with the Opfield account; Carol has the same subject as Bob under another issuer.
     ids.owner = await addUser('owner@example.com', null, null, true);
@@ -215,6 +216,18 @@ describe.skipIf(!url)('Opfield account access removal over the cloud link (Postg
     await revoker.revoke({ issuer: ISSUER, subjects: [SUB_BOB], reason: 'access_removed' });
     expect((await auth.unblockUser(ids.bob)).blockedBy).toBeNull();
     expect(await row(ids.bob)).toMatchObject({ isBlocked: false, blockedBy: null });
+  });
+
+  it('touches no account for an issuer that is not the Opfield account of this installation', async () => {
+    const answer = await revoker.revoke({
+      issuer: OTHER_ISSUER,
+      subjects: [SUB_OPS, SUB_NOBODY],
+      reason: 'removed_from_team',
+    });
+    expect(answer).toEqual({ revoked: [], unknown: [SUB_OPS, SUB_NOBODY] });
+    expect(await row(ids.ops)).toMatchObject({ isBlocked: false, blockedBy: null });
+    expect(sessions.destroyAllUserSessions).not.toHaveBeenCalled();
+    expect(revokeEntries()[0]).toMatchObject({ details: { foreignIssuer: true, blocked: 0, unknown: 2 } });
   });
 
   it('never blocks the last active system administrator', async () => {

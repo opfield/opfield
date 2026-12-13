@@ -5,6 +5,7 @@ import { users } from '@/db/schema/index.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { AuthService, normalizeOidcIssuer } from '@/modules/auth/auth.service.js';
+import { OidcSettingsService } from '@/modules/auth/oidc-settings.service.js';
 import { CloudLinkService } from './cloud-link.service.js';
 import type { CloudSsoRevoke, CloudSsoRevokeResult } from './cloud-link.types.js';
 
@@ -14,6 +15,8 @@ export interface CloudSsoRevokeDeps {
   db: DrizzleClient;
   auth: Pick<AuthService, 'blockUserForOpfieldAccount'>;
   cloud: Pick<CloudLinkService, 'recordSsoRevoke'>;
+  /** The issuers of this installation's Opfield account (OidcSettingsService.getOpfieldAccountIssuers). */
+  opfieldAccountIssuers: () => Promise<string[]>;
 }
 
 /** The forms an issuer is stored in (`users.oidc_issuer` holds the `iss` claim without trailing slashes). */
@@ -33,7 +36,9 @@ function issuerForms(issuer: string): string[] {
 /**
  * The Opfield account removed people's access to this installation (removed from the team, access removed, the
  * installation moved to another account, or the account suspended): the accounts that signed in here as those
- * subjects of the account issuer are blocked as the Opfield account's, whichever provider is active now. Their
+ * subjects of the account issuer are blocked as the Opfield account's, whichever provider is active now. Only the
+ * issuer of this installation's Opfield account is accepted: another issuer's accounts are never touched, and all its
+ * subjects are answered unknown. Their
  * browser sessions end and their API, OAuth and MCP tokens are refused while blocked (not deleted); their next sign-in
  * through the same issuer lifts the block, which an administrator's block never is. Idempotent: an account blocked
  * already (by either) stays as it is and is reported as revoked; subjects without an account here are reported unknown.
@@ -45,6 +50,23 @@ export class CloudSsoRevoker {
   async revoke(input: CloudSsoRevoke): Promise<CloudSsoRevokeResult> {
     const subjects = [...new Set(input.subjects)];
     const issuers = issuerForms(input.issuer);
+    const ownIssuers = new Set((await this.deps.opfieldAccountIssuers()).flatMap(issuerForms));
+    if (!issuers.some((issuer) => ownIssuers.has(issuer))) {
+      await this.deps.cloud.recordSsoRevoke({
+        reason: input.reason,
+        issuer: issuers[0] ?? input.issuer,
+        subjects: subjects.length,
+        blocked: 0,
+        alreadyBlocked: 0,
+        unknown: subjects.length,
+        foreignIssuer: true,
+        users: [],
+      });
+      logger.warn("Refused a sign-out for an issuer that is not this installation's Opfield account", {
+        reason: input.reason,
+      });
+      return { revoked: [], unknown: subjects };
+    }
     const rows =
       issuers.length === 0
         ? []
@@ -126,5 +148,6 @@ export function createCloudSsoRevoker(): CloudSsoRevoker {
     db: container.resolve<DrizzleClient>(TOKENS.DrizzleClient),
     auth: container.resolve(AuthService),
     cloud: container.resolve(CloudLinkService),
+    opfieldAccountIssuers: () => container.resolve(OidcSettingsService).getOpfieldAccountIssuers(),
   });
 }
