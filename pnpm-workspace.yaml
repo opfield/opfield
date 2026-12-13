@@ -1,2 +1,6 @@
 packages:
   - 'packages/*'
+
+# A dependency version is installable only three days after it was published (pnpm 10.16 and newer; older pnpm ignores
+# it). The committed lockfile still decides what CI installs.
+minimumReleaseAge: 4320

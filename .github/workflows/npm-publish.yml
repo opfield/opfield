@@ -54,10 +54,14 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       - name: Install a trusted-publishing capable npm CLI
-        run: npm install --global 'npm@^11.15.0'
+        run: npm install --global --ignore-scripts 'npm@11.15.0'
 
+      # Only the published package and its dependencies, without their install scripts (.npmrc), next to the OIDC
+      # token.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        env:
+          PACKAGE_NAME: ${{ inputs.package }}
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter "${PACKAGE_NAME}..."
 
       - name: Resolve and validate package
         id: package
