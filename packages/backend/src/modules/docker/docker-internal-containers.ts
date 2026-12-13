@@ -5,11 +5,45 @@ import {
   MANAGED_CLICKHOUSE_LABEL,
   MANAGED_CLICKHOUSE_OWNER_LABEL,
   MANAGED_SERVICE_LABEL,
+  OPFIELD_COMPOSE_PROJECT,
+  OPFIELD_INSTALL_DIR_NAME,
 } from '@/foundation/opfield-names.js';
 import { labelString } from './docker-managed-labels.js';
 
 function nonEmpty(value: unknown): boolean {
   return typeof value === 'string' && value !== '';
+}
+
+/**
+ * Labels of the short-lived containers Opfield and its daemons run for one operation: the self-update and host
+ * move containers (`net.opfield.role`), the app's one-off runs, registry storage steps, and the daemon's helpers
+ * (`net.opfield.helper`: the Compose sidecar with the Docker socket and the project's secrets, volume file
+ * helpers, extension bundles). The Compose sidecar of earlier daemons carried `net.opfield.compose.sidecar`.
+ */
+const HELPER_LABELS = ['role', 'one-shot', 'registry-storage', 'helper'] as const;
+const CONTROL_PLANE_SERVICES = new Set(['app', 'relay', 'registry', 'postgres', 'redis']);
+
+function isOpfieldHelperContainer(labels: Record<string, unknown>): boolean {
+  return (
+    HELPER_LABELS.some((suffix) => labelString(labels, suffix) !== '') ||
+    labelString(labels, 'compose.sidecar') === 'true'
+  );
+}
+
+/**
+ * A service of the installer's Compose project of the control plane on its own host (project and directory
+ * `opfield`), recognised without the managed-service label: postgres and redis of installations from before the
+ * label get it only when Compose recreates them.
+ */
+function isControlPlaneComposeService(labels: Record<string, unknown>): boolean {
+  const project = labels['com.docker.compose.project'];
+  const service = labels['com.docker.compose.service'];
+  const workingDir = labels['com.docker.compose.project.working_dir'];
+  if (typeof project !== 'string' || typeof service !== 'string' || typeof workingDir !== 'string') return false;
+  const dirName = workingDir.replace(/\/+$/, '').split('/').pop() ?? '';
+  return (
+    project === OPFIELD_COMPOSE_PROJECT && dirName === OPFIELD_INSTALL_DIR_NAME && CONTROL_PLANE_SERVICES.has(service)
+  );
 }
 const SANDBOX_LABEL = 'net.opfield.sandbox';
 // legacy-name: the legacy sandbox marker of sandbox containers created before 2.12.1 — remove once no installation runs one
@@ -51,7 +85,9 @@ export function isOpfieldInternalContainer(container: Record<string, any>): bool
     nonEmpty(labels[LEGACY_MANAGED_SERVICE_LABEL]) ||
     labels[SANDBOX_LABEL] === 'true' ||
     labels[LEGACY_SANDBOX_LABEL] === 'true' ||
-    labelString(labels, 'availability.managed') === 'true'
+    labelString(labels, 'availability.managed') === 'true' ||
+    isOpfieldHelperContainer(labels) ||
+    isControlPlaneComposeService(labels)
   );
 }
 

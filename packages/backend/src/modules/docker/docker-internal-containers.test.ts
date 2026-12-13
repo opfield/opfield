@@ -24,4 +24,43 @@ describe('Opfield internal containers', () => {
     ];
     expect(filterOpfieldInternalContainers(containers)).toEqual([user]);
   });
+
+  it('treats the control plane database and key-value store as internal', () => {
+    expect(isOpfieldInternalContainer({ Labels: { 'net.opfield.managed-service': 'postgres' } })).toBe(true);
+    expect(isOpfieldInternalContainer({ Labels: { 'net.opfield.managed-service': 'redis' } })).toBe(true);
+    // Installed before the services carried the label: recognised by the installer's Compose project.
+    for (const service of ['postgres', 'redis', 'app', 'relay', 'registry']) {
+      expect(
+        isOpfieldInternalContainer({
+          Config: {
+            Labels: {
+              'com.docker.compose.project': 'opfield',
+              'com.docker.compose.service': service,
+              'com.docker.compose.project.working_dir': '/opt/opfield',
+            },
+          },
+        }),
+        service
+      ).toBe(true);
+    }
+  });
+
+  it('keeps a user stack that only shares a service name with the control plane', () => {
+    expect(
+      isOpfieldInternalContainer({
+        Labels: {
+          'com.docker.compose.project': 'shop',
+          'com.docker.compose.service': 'redis',
+          'com.docker.compose.project.working_dir': '/srv/shop',
+        },
+      })
+    ).toBe(false);
+  });
+
+  it('treats the update sidecar and the Compose sidecar as internal', () => {
+    expect(isOpfieldInternalContainer({ Labels: { 'net.opfield.role': 'opfield-update' } })).toBe(true);
+    expect(isOpfieldInternalContainer({ Labels: { 'net.opfield.helper': 'compose-sidecar' } })).toBe(true);
+    expect(isOpfieldInternalContainer({ Labels: { 'net.opfield.compose.sidecar': 'true' } })).toBe(true);
+    expect(isOpfieldInternalContainer({ Labels: { 'net.opfield.one-shot': 'migrate' } })).toBe(true);
+  });
 });
