@@ -28,6 +28,11 @@ import type { CacheService } from '@/services/cache.service.js';
 import type { EventBusService } from '@/services/event-bus.service.js';
 import type { User } from '@/types.js';
 import type { OAuthAuthorizeQuery, OAuthClientRegistrationInput, OAuthTokenRequest } from './oauth.schemas.js';
+import {
+  admitOAuthRegistration,
+  evictUngrantedOAuthClients,
+  OAUTH_REGISTRATION_AUDIT_WINDOW_SECONDS,
+} from './oauth-registration-limits.js';
 import { hashSecret, markOAuthClientGranted, OAuthTokenLifecycle, randomSecret } from './oauth-token-lifecycle.js';
 
 const CONSENT_PREFIX = 'oauth:consent:';
@@ -75,12 +80,6 @@ function stripNonDelegableMcpScope(scopes: string[]): string[] {
 
 function getManualApprovalScopes(scopes: string[]): string[] {
   return scopes.filter((scope) => MANUAL_APPROVAL_SCOPE_SET.has(extractBaseScope(scope))).sort();
-}
-
-function publicMetadata(input: OAuthClientRegistrationInput): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(input).filter(([, value]) => value !== undefined && value !== '' && value !== null)
-  );
 }
 
 export function isLoopbackRedirectUri(uri: string): boolean {
@@ -186,9 +185,15 @@ export class OAuthService {
     return granted.filter((scope) => (this.isMcpResource(resource) ? isMcpTokenScope(scope) : isApiTokenScope(scope)));
   }
 
-  async registerClient(input: OAuthClientRegistrationInput) {
+  /**
+   * Anonymous dynamic registration. Only what a client is shown and checked against is stored (no copy of the request);
+   * each address has a daily budget and one audit entry per window, and the oldest never-granted clients beyond
+   * MAX_UNGRANTED_OAUTH_CLIENTS are removed (oauth-registration-limits.ts).
+   */
+  async registerClient(input: OAuthClientRegistrationInput, context: { clientIp?: string } = {}) {
     const oauthExtendedCallbackCompatibility = await this.authSettingsService.getOAuthExtendedCallbackCompatibility();
     for (const uri of input.redirect_uris) assertRedirectUriAllowed(uri, oauthExtendedCallbackCompatibility);
+    const admission = await admitOAuthRegistration(this.cacheService, context.clientIp);
 
     const clientId = `${OAUTH_CLIENT_ID_PREFIX}${randomBytes(18).toString('base64url')}`;
     const clientName = input.client_name?.trim() || 'OAuth Client';
@@ -200,17 +205,24 @@ export class OAuthService {
         clientUri: input.client_uri ?? null,
         logoUri: input.logo_uri || null,
         redirectUris: input.redirect_uris,
-        rawMetadata: publicMetadata(input),
       })
       .returning();
+    await evictUngrantedOAuthClients(this.db);
 
-    await this.auditService.log({
-      userId: null,
-      action: 'oauth.client_register',
-      resourceType: 'oauth-client',
-      resourceId: client.clientId,
-      details: { clientName, redirectUris: input.redirect_uris },
-    });
+    if (admission.audit) {
+      await this.auditService.log({
+        userId: null,
+        action: 'oauth.client_register',
+        resourceType: 'oauth-client',
+        resourceId: client.clientId,
+        details: {
+          clientName,
+          redirectUris: input.redirect_uris,
+          // Later registrations from the same address in this window have no entry of their own.
+          auditWindowSeconds: OAUTH_REGISTRATION_AUDIT_WINDOW_SECONDS,
+        },
+      });
+    }
 
     return {
       client_id: client.clientId,

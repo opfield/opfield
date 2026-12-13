@@ -8,6 +8,7 @@ import {
   countExpiredOAuthGrants,
   countOperationHistory,
   EXPIRED_OPERATION_LEASE_GRACE_MS,
+  OAUTH_UNUSED_CLIENT_DAYS,
   OPERATION_HISTORY_KEEP_PER_OWNER,
   purgeExpiredOAuthGrants,
   RETENTION_DELETE_BATCH,
@@ -259,7 +260,7 @@ describe('expired OAuth grant purge', () => {
     expect(clients).toContain('NOT EXISTS (SELECT 1 FROM "oauth_access_tokens"');
     expect(clients).toContain('NOT EXISTS (SELECT 1 FROM "oauth_authorization_codes"');
     const clientParams = statements.find((query) => query.sql.startsWith('DELETE FROM "oauth_clients"'))!.params;
-    expect(clientParams).toContainEqual(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000));
+    expect(clientParams).toContainEqual(new Date(now.getTime() - OAUTH_UNUSED_CLIENT_DAYS * 24 * 60 * 60 * 1000));
   });
 
   it('counts purgeable grants', async () => {

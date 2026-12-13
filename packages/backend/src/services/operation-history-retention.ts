@@ -14,8 +14,11 @@ const MAX_BATCHES_PER_TARGET = 500;
 const OAUTH_EXPIRED_GRACE_MS = DAY_MS;
 /** A revoked access token is kept this long (it is rejected either way). */
 const OAUTH_REVOKED_ACCESS_GRACE_MS = 7 * DAY_MS;
-/** A client registration that never completed authorization is removed after this long. */
-export const OAUTH_UNUSED_CLIENT_DAYS = 30;
+/**
+ * A client registration that never completed authorization is removed after this long (registration is anonymous; a
+ * client that comes back later registers again).
+ */
+export const OAUTH_UNUSED_CLIENT_DAYS = 7;
 /** An expired operation lease holds nothing; its row is kept this long for troubleshooting. */
 export const EXPIRED_OPERATION_LEASE_GRACE_MS = 60 * 60 * 1000;
 /** A revoked Pages deployment replica (an ingress migration revokes the source node's) is dead delivery state; kept this long. */

@@ -2,7 +2,10 @@ import { z } from 'zod';
 import { DelegatedScopeArraySchema, MAX_OAUTH_SCOPE_PARAMETER_LENGTH } from '@/lib/scopes-schemas.js';
 import { TokenAllowedIpsSchema, TokenExpiresAtSchema } from '@/lib/token-limits.js';
 
-const UrlSchema = z.string().max(2048).url();
+// Registration is anonymous: what a client registers and Opfield stores is bounded.
+const UrlSchema = z.string().max(1024).url();
+export const MAX_OAUTH_REDIRECT_URIS = 5;
+export const MAX_OAUTH_REDIRECT_URI_LENGTH = 512;
 const HttpUrlSchema = UrlSchema.refine((value) => {
   try {
     const protocol = new URL(value).protocol;
@@ -14,7 +17,7 @@ const HttpUrlSchema = UrlSchema.refine((value) => {
 const OptionalHttpUrlSchema = HttpUrlSchema.or(z.literal(''));
 
 export const OAuthClientRegistrationSchema = z.object({
-  redirect_uris: z.array(UrlSchema).min(1).max(10),
+  redirect_uris: z.array(z.string().max(MAX_OAUTH_REDIRECT_URI_LENGTH).url()).min(1).max(MAX_OAUTH_REDIRECT_URIS),
   token_endpoint_auth_method: z.literal('none').optional(),
   grant_types: z
     .array(z.enum(['authorization_code', 'refresh_token']))

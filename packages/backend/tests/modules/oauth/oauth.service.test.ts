@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { oauthAccessTokens, oauthAuthorizationCodes, oauthClients, oauthRefreshTokens } from '@/db/schema/index.js';
 import type { AuthSettingsService } from '@/modules/auth/auth.settings.service.js';
 import type { User } from '@/types.js';
+import { MAX_OAUTH_REDIRECT_URI_LENGTH, OAuthClientRegistrationSchema } from '@/modules/oauth/oauth.schemas.js';
 import { isLoopbackRedirectUri, OAuthService } from '@/modules/oauth/oauth.service.js';
 
 vi.mock('@/config/env.js', () => ({
@@ -46,6 +47,17 @@ function createService(options?: {
     return claimed;
   });
   const cacheDelete = vi.fn().mockResolvedValue(undefined);
+  // The registration budget and audit window keys, like Redis INCR and SET NX.
+  const counters = new Map<string, number>();
+  const cacheIncr = vi.fn(async (key: string) => {
+    counters.set(key, (counters.get(key) ?? 0) + 1);
+    return counters.get(key)!;
+  });
+  const cacheSetIfAbsent = vi.fn(async (key: string) => {
+    if (counters.has(key)) return false;
+    counters.set(key, 1);
+    return true;
+  });
   const client = options?.client ?? {
     clientId: 'goc_client',
     clientName: 'Opfield OAuth CLI Test',
@@ -97,6 +109,7 @@ function createService(options?: {
       },
     },
     transaction: vi.fn(async (callback) => callback(db)),
+    execute: vi.fn().mockResolvedValue({ rowCount: 0 }),
     ...(options?.select ? { select: vi.fn(options.select) } : {}),
     insert: vi.fn((table) => ({
       values: vi.fn((values) => {
@@ -157,7 +170,15 @@ function createService(options?: {
   } as unknown as AuthSettingsService;
   const service = new OAuthService(
     db as any,
-    { set: cacheSet, get: cacheGet, take: cacheTake, delete: cacheDelete } as any,
+    {
+      set: cacheSet,
+      get: cacheGet,
+      take: cacheTake,
+      delete: cacheDelete,
+      incr: cacheIncr,
+      expire: vi.fn(),
+      setIfAbsent: cacheSetIfAbsent,
+    } as any,
     { log: auditLog } as any,
     authSettingsService
   );
@@ -232,6 +253,62 @@ describe('OAuthService.registerClient', () => {
     }
 
     expect(db.insert).not.toHaveBeenCalled();
+  });
+
+  const registration = {
+    redirect_uris: ['http://127.0.0.1:39231/callback'],
+    token_endpoint_auth_method: 'none' as const,
+    client_name: 'Local CLI',
+    scope: 'nodes:details '.repeat(1000).trim(),
+    contacts: ['ops@example.com'],
+    software_id: 'cli',
+  };
+
+  it('stores only what a client is shown and checked against, and removes the oldest unused clients', async () => {
+    const { service, insertCalls, db } = createService();
+
+    await service.registerClient(registration, { clientIp: '203.0.113.5' });
+
+    const stored = insertCalls.find((call) => call.table === oauthClients)!.values;
+    expect(stored).not.toHaveProperty('rawMetadata');
+    expect(JSON.stringify(stored)).not.toContain('nodes:details');
+    expect(db.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes one audit entry per client address and window', async () => {
+    const { service, auditLog } = createService();
+
+    for (let index = 0; index < 5; index += 1) {
+      await service.registerClient(registration, { clientIp: '2001:db8:1:2::' + (index + 1) });
+    }
+    await service.registerClient(registration, { clientIp: '203.0.113.5' });
+
+    expect(auditLog).toHaveBeenCalledTimes(2);
+    expect(auditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'oauth.client_register', details: expect.objectContaining({ auditWindowSeconds: 3600 }) })
+    );
+  });
+
+  it('refuses registrations over the daily budget of a client address', async () => {
+    const { service, insertCalls } = createService();
+
+    for (let index = 0; index < 100; index += 1) {
+      await service.registerClient(registration, { clientIp: '203.0.113.5' });
+    }
+    await expect(service.registerClient(registration, { clientIp: '203.0.113.5' })).rejects.toMatchObject({
+      statusCode: 429,
+      code: 'RATE_LIMIT_EXCEEDED',
+    });
+    await expect(service.registerClient(registration, { clientIp: '203.0.113.6' })).resolves.toBeDefined();
+    expect(insertCalls.filter((call) => call.table === oauthClients)).toHaveLength(101);
+  });
+
+  it('bounds the number and length of redirect URIs', () => {
+    const uri = (index: number) => `http://127.0.0.1:${39000 + index}/callback`;
+    expect(OAuthClientRegistrationSchema.safeParse({ redirect_uris: [1, 2, 3, 4, 5].map(uri) }).success).toBe(true);
+    expect(OAuthClientRegistrationSchema.safeParse({ redirect_uris: [1, 2, 3, 4, 5, 6].map(uri) }).success).toBe(false);
+    const long = `http://127.0.0.1:39000/${'a'.repeat(MAX_OAUTH_REDIRECT_URI_LENGTH)}`;
+    expect(OAuthClientRegistrationSchema.safeParse({ redirect_uris: [long] }).success).toBe(false);
   });
 });
 

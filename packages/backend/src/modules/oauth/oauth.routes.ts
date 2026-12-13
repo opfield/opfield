@@ -160,7 +160,7 @@ oauthMetadataRoutes.get('/openid-configuration/api/mcp', (c) => {
 oauthRoutes.post('/register', async (c) => {
   const rawBody = await c.req.json();
   const input = OAuthClientRegistrationSchema.parse(rawBody);
-  return c.json(await oauthService().registerClient(input), 201);
+  return c.json(await oauthService().registerClient(input, { clientIp: await getClientIpForContext(c) }), 201);
 });
 
 /**

@@ -38,7 +38,7 @@ const HOUSEKEEPING_HELP: Record<string, string> = {
   "Operation History":
     "Deletes finished Docker container tasks after a day, and finished builds (with their logs), compose, availability and hosting operations and source webhook deliveries after the retention period, in batches. Each resource keeps its 10 latest runs (a Compose build batch counts once) and its latest operation of each kind, and anything still referenced (a build artifact, a hosted node's origin, a snapshot) is kept.",
   "Expired OAuth Grants":
-    "Purges expired OAuth authorization codes, access and refresh tokens. Refresh tokens are kept until they expire. A registered OAuth client is removed only if it never completed an authorization and is older than 30 days; a client that was ever granted keeps its registration.",
+    "Purges expired OAuth authorization codes, access and refresh tokens. Refresh tokens are kept until they expire. A registered OAuth client is removed only if it never completed an authorization and is older than 7 days; a client that was ever granted keeps its registration.",
   "Build Logs":
     "Deletes the logs of finished builds older than the given days, then the oldest while all build logs together are larger than the size. The newest 3 finished builds of each source keep their log; build records stay with Operation History.",
   "Inference Usage":
