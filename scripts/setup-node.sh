@@ -3090,6 +3090,39 @@ current_nginx_worker_nofile_limit() {
     done
 }
 
+# The uid of the running nginx workers (empty when none is found).
+current_nginx_worker_uid() {
+    local master_pid child_pid child_args
+    master_pid=$(nginx_master_pid) || return 0
+    [[ "$master_pid" =~ ^[0-9]+$ && -r "/proc/${master_pid}/task/${master_pid}/children" ]] || return 0
+    for child_pid in $(cat "/proc/${master_pid}/task/${master_pid}/children"); do
+        [[ "$child_pid" =~ ^[0-9]+$ && -r "/proc/${child_pid}/cmdline" && -r "/proc/${child_pid}/status" ]] || continue
+        child_args=$(tr '\0' ' ' < "/proc/${child_pid}/cmdline")
+        [[ "$child_args" == *"nginx: worker process"* ]] || continue
+        awk '$1 == "Uid:" { print $2; exit }' "/proc/${child_pid}/status"
+        return 0
+    done
+}
+
+# The nginx workers serve the routes' traffic and must not run as the user nginx-daemon runs as: the daemon's state,
+# certificates and keys and the Secure Link endpoints would be theirs. A root daemon runs next to a root nginx master,
+# which starts its workers as the user nginx.conf names (the build's default without a user directive, never root).
+# A daemon run as another user (--user) runs next to an nginx master of that user, whose workers cannot switch to a
+# user of their own: that setup keeps one user for both.
+verify_nginx_worker_user() {
+    local worker_uid daemon_uid
+    [[ "$RUN_USER" == "root" ]] || return 0
+    worker_uid=$(current_nginx_worker_uid)
+    [[ "$worker_uid" =~ ^[0-9]+$ ]] || return 0
+    daemon_uid=$(id -u "$RUN_USER")
+    if [[ "$worker_uid" == "$daemon_uid" ]]; then
+        warn "The nginx worker processes run as $(id -nu "$worker_uid" 2>/dev/null || echo "uid ${worker_uid}"), the user nginx-daemon runs as."
+        warn "Set a dedicated unprivileged user in nginx.conf (user www-data; or user nginx;) and reload nginx."
+        return 0
+    fi
+    ok "nginx workers run as $(id -nu "$worker_uid" 2>/dev/null || echo "uid ${worker_uid}"), separate from nginx-daemon"
+}
+
 nginx_worker_requires_restart() {
     local running_nofile=""
 
@@ -3575,6 +3608,7 @@ configure_nginx() {
             nginx -s reload >> "$LOG_FILE" 2>&1 || die "Failed to reload nginx"
         fi
         verify_nginx_fd_limits
+        verify_nginx_worker_user
         ensure_nginx_service_enabled
         ok "nginx configuration updated (${NGINX_MODE} mode)"
     else
