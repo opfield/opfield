@@ -398,7 +398,7 @@ Legacy global nginx management routes under `/api/monitoring/nginx/*` are no lon
 
 ## Internal Registry Access
 
-External Docker clients (`docker login` to the internal registry, Business+ external access) authenticate with an Opfield API token. Registry access is a property of the token, chosen when it is created or edited: none, pull, or pull and push, each for every repository or for listed repository names (exact match, `team/app` does not cover `team/app-two` or `team`). A token may carry registry access without any scope.
+External Docker clients (`docker login` to the internal registry, Starter+ external access) authenticate with an Opfield API token. Registry access is a property of the token, chosen when it is created or edited: none, pull, or pull and push, each for every repository or for listed repository names (exact match, `team/app` does not cover `team/app-two` or `team`). A token may carry registry access without any scope.
 
 - Pull or push of every repository needs the owner's broad (unqualified) `docker:containers:view`, `docker:compose:view` or `docker:images:view` for pull, and `docker:containers:edit`, `docker:containers:manage` or `docker:compose:manage` for push. An owner whose grants are limited to a node, folder or workload lists the repositories instead.
 - A listed repository needs view (pull) or edit/manage (push) on a container, deployment or Compose project that is built into or runs an image of that repository, or the legacy `docker:registries:internal:pull` / `:push` scope for it. A repository that no workload uses yet is covered only by the broad scopes or the legacy scope.

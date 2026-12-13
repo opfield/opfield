@@ -8,7 +8,7 @@ Personal is no longer sold. A key bought as Personal keeps working as Personal: 
 
 The plan limits and feature availability below define the product access granted by each plan.
 
-Opfield source is available under the [PolyForm Perimeter License 1.0.1](../LICENSE.md). It permits use, modification, and redistribution for noncompeting purposes, including ordinary internal business use. A Starter, Team, Business, or Enterprise key (or a Personal key sold before Starter) unlocks the corresponding paid-plan features and limits for one official Opfield installation under the [Opfield Paid Key Terms 1.4](../COMMERCIAL-LICENSE.md).
+Opfield source is available under the [PolyForm Perimeter License 1.0.1](../LICENSE.md). It permits use, modification, and redistribution for noncompeting purposes, including ordinary internal business use. A Starter, Team, Business, or Enterprise key (or a Personal key sold before Starter) unlocks the corresponding paid-plan features and limits for one official Opfield installation under the [Opfield Paid Key Terms 1.5](../COMMERCIAL-LICENSE.md).
 
 An ordinary paid key does not waive Perimeter's restriction on providing a product marketed as a substitute for Opfield. Competing hosted/SaaS, OEM, white-label, and resale offerings require a separate written agreement with the Licensor. Key expiration follows the plan-specific technical grace period, after which the same installation may keep operating paid-plan resources configured before expiration; renewal is required to create new paid-plan resources or expand into additional paid-only features. Revocation for breach, fraud, chargeback, or refund ends paid-plan access immediately, without grace, and under the Paid Key Terms also ends the right to continue operating paid-plan resources. Opfield itself never stops or deletes running workloads because of a license change; see [Grace periods and entitlement loss](#grace-periods-and-entitlement-loss).
 
@@ -45,7 +45,7 @@ Entitlements schema version 6 is current. It adds the Starter and Team plans, gi
 | Folder- and Resource-Scoped Role-Based Access Control | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Audit Log | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
 | REST API, OAuth, and MCP Automation | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
-| General Opfield CLI | Planned, target 2.13 | ✅ | ✅ | ✅ | ✅ | ✅ |
+| General Opfield CLI | Planned | ✅ | ✅ | ✅ | ✅ | ✅ |
 | AI Workspace Chat | Ready, opt-in | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Opfield Inference | Ready, opt-in | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Automated Installation and Signed Updates | Ready | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -89,7 +89,7 @@ Entitlements schema version 6 is current. It adds the Starter and Team plans, gi
 
 `Planned` rows are not available yet. A checkmark on such a row shows the plan the work is planned for; a target version is a target, not a promise.
 
-Workload Availability (HA) is available for mount-free Containers, Deployments, and whole Compose Projects on Team, Business, and Enterprise: 2–32 serving placements in Replicated mode or one serving placement with replacement in Failover mode. Once every node and relay of a workload runs 2.11, failover runs in the data plane (lease mode) and keeps working while Opfield is down; a license change never takes a policy out of lease mode (see [Data-Plane Failover](capabilities.md#data-plane-failover-lease-mode)). Ingress groups, which serve Routes, Pages Routes, and Domains from several nginx nodes, use the same Business and Enterprise entitlement; existing groups keep serving without it (see [Ingress Groups](capabilities.md#ingress-groups)). This is not HA for the Opfield control plane, registry storage, or shared volumes; metric autoscaling and same-node replicas are planned.
+Workload Availability (HA) is available for mount-free Containers, Deployments, and whole Compose Projects on Team, Business, and Enterprise: 2–32 serving placements in Replicated mode or one serving placement with replacement in Failover mode. Once every node and relay of a workload runs 2.11, failover runs in the data plane (lease mode) and keeps working while Opfield is down; a license change never takes a policy out of lease mode (see [Data-Plane Failover](capabilities.md#data-plane-failover-lease-mode)). Ingress groups, which serve Routes, Pages Routes, and Domains from several nginx nodes, use the same Team, Business, and Enterprise entitlement; existing groups keep serving without it (see [Ingress Groups](capabilities.md#ingress-groups)). This is not HA for the Opfield control plane, registry storage, or shared volumes; metric autoscaling and same-node replicas are planned.
 
 Starter (and a Personal key) builds one image at a time across the installation: a build started while another runs waits in the queue, whatever the Build Workers' own parallel settings are. Team and above are limited only by those settings.
 
@@ -132,10 +132,12 @@ AI Workspace includes guided operational Scenarios and Plan Mode. Plan Mode rese
 | Plan | Monthly | Annual |
 |---|---:|---:|
 | Community | $0 | $0 |
-| Starter | $39 | — |
-| Team | $119 | — |
-| Business | $299 | — |
+| Starter | $39 | $429 |
+| Team | $119 | $1,309 |
+| Business | $299 | $3,289 |
 | Enterprise | On request | On request |
+
+Annual billing costs 11 months of the monthly price.
 
 Contact [support@opfield.dev](mailto:support@opfield.dev) or [Opfield on Telegram](https://t.me/opfield) for Enterprise terms.
 

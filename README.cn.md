@@ -132,19 +132,19 @@ curl -fsSL https://get.opfield.dev | bash
 
 | 领域 | 摘要 |
 |------|------|
-| Ingress | Domain 选择 public nginx ingress node，或在 Business+ 中选择由多个 nginx nodes 组成的 ingress group：成员服务相同的 routes，并在 Opfield 或其他成员不可用时继续服务；route 将流量转发到 address、Docker container、deployment 或 Pages Tag。Managed Additional Routes 可在同一 route 内添加 path-prefix targets，Additional Secure Link Bindings 则让 advanced nginx config 使用 Docker upstreams。还包括 maintenance mode、redirects、WebSockets、access lists、health checks、route folders、templates、logs 和 stats。REST API 为兼容性保留 `proxy-host` identifiers。 |
-| Pages | 基于项目的静态站点托管，支持不可变 Deployments、可变 Tags（包括系统管理的 `latest`）、指向 Tags 的自定义 Routes、可选 wildcard previews、no-store runtime configuration、per-project node placement 和 migration。Personal 及以上计划可用；Business+ 增加在隔离 Build Workers 上运行的 Git source builds。项目/源 metadata、build control 与 publication 可通过 AI Workspace 和 MCP 管理，remote MCP clients 还可通过 authenticated resumable tool 上传 artifacts，无需在参数中传递 credentials。 |
-| Docker | Container lifecycle、first-class single-node Compose Projects、Business+ 可用的面向 container、blue/green deployment 和 Compose project 的直接 Git repository/branch push-to-deploy、隔离的 Build Worker、所有计划均可使用的默认私有 Opfield-managed internal registry（Business+ 可选 external access）、所有计划均可使用的 Default (`runc`) runtime profile，以及 Business 和 Enterprise 可使用的 Secure (`runsc`/gVisor) profile、Opfield-managed volumes、rollout/rollback、shared physical NVIDIA/AMD/Intel GPU attachment、eligible cross-node container 和 volume migrations、offline inventory snapshots、registries、images、networks、tasks、webhooks、logs、console、file browser、secrets、env vars、ports 和 cleanup。Business+ 的 multi-node Availability 可在 Docker nodes 之间 failover workload，Opfield 不可用时也可以。Secure workloads 不支持 GPU、migration 或 export；GPU-attached workloads 在 v1 中也不能迁移或导出。 |
+| Ingress | Domain 选择 public nginx ingress node，或在 Team+ 中选择由多个 nginx nodes 组成的 ingress group：成员服务相同的 routes，并在 Opfield 或其他成员不可用时继续服务；route 将流量转发到 address、Docker container、deployment 或 Pages Tag。Managed Additional Routes 可在同一 route 内添加 path-prefix targets，Additional Secure Link Bindings 则让 advanced nginx config 使用 Docker upstreams。还包括 maintenance mode、redirects、WebSockets、access lists、health checks、route folders、templates、logs 和 stats。REST API 为兼容性保留 `proxy-host` identifiers。 |
+| Pages | 基于项目的静态站点托管，支持不可变 Deployments、可变 Tags（包括系统管理的 `latest`）、指向 Tags 的自定义 Routes、可选 wildcard previews、no-store runtime configuration、per-project node placement 和 migration。Starter 及以上计划可用，包括在隔离 Build Workers 上运行的 Git source builds。项目/源 metadata、build control 与 publication 可通过 AI Workspace 和 MCP 管理，remote MCP clients 还可通过 authenticated resumable tool 上传 artifacts，无需在参数中传递 credentials。 |
+| Docker | Container lifecycle、first-class single-node Compose Projects、Starter+ 可用的面向 container、blue/green deployment 和 Compose project 的直接 Git repository/branch push-to-deploy、隔离的 Build Worker、所有计划均可使用的默认私有 Opfield-managed internal registry（Starter+ 可选 external access）、所有计划均可使用的 Default (`runc`) runtime profile，以及 Business 和 Enterprise 可使用的 Secure (`runsc`/gVisor) profile、Opfield-managed volumes、rollout/rollback、shared physical NVIDIA/AMD/Intel GPU attachment、eligible cross-node container 和 volume migrations、offline inventory snapshots、registries、images、networks、tasks、webhooks、logs、console、file browser、secrets、env vars、ports 和 cleanup。Team+ 的 multi-node Availability 可在 Docker nodes 之间 failover workload，Opfield 不可用时也可以。Secure workloads 不支持 GPU、migration 或 export；GPU-attached workloads 在 v1 中也不能迁移或导出。 |
 | Certificates | ACME SSL, uploaded certificates, internal root/intermediate CAs, certificate templates, CRLs, exports 和 route binding。 |
 | Domains | Central hostname registry、单个 node 或 ingress group 上的 nginx ingress placement、external 或 Cloudflare-managed DNS、validation、usage tracking 和 explicit ingress migration。 |
-| Databases | Saved PostgreSQL、key-value 和 ClickHouse connections，含 encrypted credentials、health history、browsing、scoped query consoles 和 capability-aware write operations；private-by-default managed Postgres、key-value store（兼容 Redis clients）和 ClickHouse instances 可通过 Console、AI Workspace 或 MCP 安全绑定到 Docker workloads。定时 native backups 和 restores 在选定的 Storage 节点上运行。Personal 及以上计划可用；自 2.11 起也包括 saved external connections。 |
-| Storage | 连接 AWS S3、Cloudflare R2、MinIO 及其他 S3-compatible endpoints、FTP、FTPS 和 SFTP 的 storage connections，以及 Storage 节点上默认私有的 managed SeaweedFS object storage，支持 bucket-scoped application bindings。Personal 及以上计划可用。 |
+| Databases | Saved PostgreSQL、key-value 和 ClickHouse connections，含 encrypted credentials、health history、browsing、scoped query consoles 和 capability-aware write operations；private-by-default managed Postgres、key-value store（兼容 Redis clients）和 ClickHouse instances 可通过 Console、AI Workspace 或 MCP 安全绑定到 Docker workloads。定时 native backups 和 restores 在选定的 Storage 节点上运行。Starter 及以上计划可用；自 2.11 起也包括 saved external connections。 |
+| Storage | 连接 AWS S3、Cloudflare R2、MinIO 及其他 S3-compatible endpoints、FTP、FTPS 和 SFTP 的 storage connections，以及 Storage 节点上默认私有的 managed SeaweedFS object storage，支持 bucket-scoped application bindings。Starter 及以上计划可用。 |
 | Monitoring | Node CPU, memory, disk, network, service status, capability-aware physical GPU telemetry, daemon runtime details, log streaming 和 update checks。 |
 | Logging | 可选的 ClickHouse-backed structured log ingestion，包含 schemas、retention、ingest tokens、rate limits、search、storage caps 和 health safeguards。 |
 | Automation | API tokens、OAuth 2.0 PKCE、提供 Ingress、Pages、Databases、Docker/Compose、source build 与 Build Worker scoped operations 及 internal Opfield documentation 读取能力的 remote MCP endpoint、CI/CD webhooks、webhook notifications 和 status pages。 |
-| Integrations | GitLab project、repository、CI/CD、variable、webhook、registry 和 sandbox workflows；GitHub repository 与 Actions workflows；generic Git connectors；external SSH connectors；以及 Cloudflare DNS/ACME automation。Connector credentials 会加密保存，访问受 scopes 限制。GitLab integration 需要 Personal 及以上计划。 |
+| Integrations | GitLab project、repository、CI/CD、variable、webhook、registry 和 sandbox workflows；GitHub repository 与 Actions workflows；generic Git connectors；external SSH connectors；以及 Cloudflare DNS/ACME automation。Connector credentials 会加密保存，访问受 scopes 限制。GitLab integration 需要 Starter 及以上计划。 |
 | Relay | Long-lived local relay 负责公开 `9443/tcp` 上的 daemon control 与 managed tunnel traffic。Relay Pool 可增加 remote supervisor/worker pairs、显式 placement/rebalancing、drain 与 rolling signed updates，同时保持一个逻辑 Secure Link。Opfield、local relay 和 remote relay 的证书在运行中自动续期。 |
-| AI Workspace | 可选的 intent-driven operations，包含引导式 Scenarios、Plan Mode、permission-aware tools、approvals、sandboxed execution、进度跟踪和最终验证。在明确确认之前，规划不会执行任何变更。Scenarios、Plan Mode 和 sandboxed execution 需要 Personal 及以上计划。 |
+| AI Workspace | 可选的 intent-driven operations，包含引导式 Scenarios、Plan Mode、permission-aware tools、approvals、sandboxed execution、进度跟踪和最终验证。在明确确认之前，规划不会执行任何变更。Scenarios、Plan Mode 和 sandboxed execution 需要 Starter 及以上计划。 |
 | Inference | 可选的 multi-provider model gateway，包含独立 tokens、usage controls、仅在 output 开始前进行的 capability-compatible cross-provider fallback，以及面向 Codex、Claude Code 和其他 harness 的 OpenAI/Anthropic-compatible APIs。 |
 | Administration | OIDC、password、email-code 和 passkey login，group-based 和 per-user additional permissions, scoped programmatic access, audit logs, setup state, updates 和 license controls。 |
 
@@ -261,9 +261,9 @@ Managed services 会继续运行。Existing nginx configs 会继续服务 traffi
 
 ## 产品计划与许可
 
-Opfield 提供四个产品计划。付费计划适用于一个 Opfield 实例，不按 managed node、用户或 custom permission group 额外收费。
+Opfield 提供五个产品计划：Community、Starter、Team、Business 和 Enterprise。付费计划适用于一个 Opfield 实例，不按 managed node 或 custom permission group 额外收费；Starter 和 Team 包含固定数量的用户。在 Starter 推出前售出的 Personal 密钥继续有效，具备 Starter 的全部功能且不限用户数。
 
-Opfield 源代码依据 [PolyForm Perimeter License 1.0.1](LICENSE.md) 发布。该许可证允许为非竞争性目的使用、修改和再分发代码，包括企业内部使用；但不允许向他人提供被宣传为 Opfield 替代品的产品。Personal、Business 或 Enterprise 密钥依据 [Paid Key Terms](COMMERCIAL-LICENSE.md) 解锁相应计划的功能与限制；普通付费密钥不会自动授予 OEM、白标、转售或竞争性托管服务的权利。
+Opfield 源代码依据 [PolyForm Perimeter License 1.0.1](LICENSE.md) 发布。该许可证允许为非竞争性目的使用、修改和再分发代码，包括企业内部使用；但不允许向他人提供被宣传为 Opfield 替代品的产品。Starter、Team、Business 或 Enterprise 密钥依据 [Paid Key Terms](COMMERCIAL-LICENSE.md) 解锁相应计划的功能与限制；普通付费密钥不会自动授予 OEM、白标、转售或竞争性托管服务的权利。
 
 本仓库是开放核心：前端、后端、节点守护进程、relay 和安装程序。付费计划的后端功能以商业核心的形式提供，这是一个单独签名、不在本仓库中的软件包。激活付费密钥后，Opfield 会通过签名更新机制安装与当前版本匹配的商业核心；Community 版仅凭本仓库即可构建和运行。详见 [Community and the commercial core](docs/commercial-core.md)。
 
@@ -275,22 +275,23 @@ Opfield 源代码依据 [PolyForm Perimeter License 1.0.1](LICENSE.md) 发布。
 | 计划 | 月付 | 年付 | 规模与重点 |
 |------|------|------|------------|
 | ![Community](docs/assets/license/opfield-community-24.png)<br>Community | $0 | $0 | 核心平台、AI Workspace 和 Opfield Inference，可用于内部及其他非竞争性用途；最多 25 个 managed nodes、3 个用户和 1 个 custom permission group；提供只读 Compose 项目发现、inventory、monitoring 和 logs；Pages、databases、storage、GitLab integration 以及 AI Workspace 的 Scenarios、Plan Mode 和 sandboxes 不可用。 |
-| ![Personal](docs/assets/license/opfield-personal-24.png)<br>Personal | $29 | $290 | managed nodes/users/groups 的 plan quotas 不限，并包含 Compose deployment 与 lifecycle management、container archive import/export、blue/green deployments、cross-node migration、managed databases 和带备份的 external database connections、storage connections 和 managed SeaweedFS object storage、GitLab integration、AI Workspace 的 Scenarios、Plan Mode 和 sandboxes、public status pages、Pages 静态站点托管和 registry discovery；多节点 Workload Availability 需要 Business 或 Enterprise。 |
-| ![Business](docs/assets/license/opfield-business-24.png)<br>Business | $189 | $1,890 | 包含 Personal（包括 Compose management 和 Pages）的全部功能，并增加面向 containers、blue/green deployments、Compose Projects 与 Pages、带隔离 Build Workers 和 build vulnerability policy 的 Git push-to-deploy、private internal registry 的可选 external access、Docker Secure Runtime、structured logging、audit export、guided onboarding 以及多节点 Workload Availability (HA)。 |
+| ![Starter](docs/assets/license/opfield-personal-24.png)<br>Starter | $39 | $429 | 5 个用户，managed nodes 和 permission groups 不限；包含 Compose deployment 与 lifecycle management、Git push-to-deploy、container archive import/export、blue/green deployments、cross-node migration、带备份的 managed databases 和 storage、external database 和 storage connections、Pages、public status pages、GitLab integration，以及 AI Workspace 的 Plan Mode、Scenarios 和 sandboxes。 |
+| ![Team](docs/assets/license/opfield-business-24.png)<br>Team | $119 | $1,309 | 包含 Starter 的全部功能，最多 20 个用户，并增加多节点 Workload Availability、多台服务器上的 managed databases 和 ingress，以及 structured logging。 |
+| ![Business](docs/assets/license/opfield-business-24.png)<br>Business | $299 | $3,289 | 包含 Team 的全部功能，用户数不限，并增加 Secure Runtime 隔离、build vulnerability policy、audit export、优先支持和 guided onboarding。 |
 | ![Enterprise](docs/assets/license/opfield-enterprise-24.png)<br>Enterprise | 询价 | 询价 | 包含 Business（包括 Pages）的全部功能，并增加 Internal PKI、SIEM export、专属技术联系人，以及部署和迁移协助。 |
 
-各套餐只列出现在已经可用的功能。计划中的工作（版本号是目标，不是承诺）：
+年付价格为 11 个月的月付价格。各套餐只列出现在已经可用的功能。计划中的工作（版本号是目标，不是承诺）：
 
 | 计划 | 目标版本 | 套餐 |
 |------|----------|------|
-| 通用 Opfield CLI | 2.13 | 所有套餐 |
+| 通用 Opfield CLI | 未定 | 所有套餐 |
 | 更广泛的工作负载漏洞与安全扫描 | 2.14 | Business、Enterprise |
 | 基于指标的自动扩缩容和同节点副本 | 未定 | Business、Enterprise |
 
-上述 Community 限制以及现在需要 Personal 及以上计划的功能自 2.11 起生效；2.10 的 Community 允许 100 个 managed nodes、10 个用户和 5 个 custom permission groups。计划限制只在创建时检查，因此已经超出限制的实例会保留现有节点、用户和组，但在仍处于或超过限制时无法再添加。
+上述 Community 限制以及现在需要付费计划的功能自 2.11 起生效；2.10 的 Community 允许 100 个 managed nodes、10 个用户和 5 个 custom permission groups。计划限制只在创建时检查，因此已经超出限制的实例会保留现有节点、用户和组，但在仍处于或超过限制时无法再添加。
 
 完整功能矩阵、可用性状态、许可证验证和 source-license 边界请参见[产品计划与许可](docs/licensing.md)。
 
-付费密钥到期后，Personal、Business 和 Enterprise 的技术 entitlements 分别继续有效 24 小时、3 天和 7 天。此后 Opfield 会阻止创建新的付费资源和其他新的付费操作，但不会停止或删除已经配置的基础设施。已撤销、已替换、无效或明确停用的密钥会单独处理。
+付费密钥到期后，技术 entitlements 在 Starter 上继续有效 24 小时，在 Team 和 Business 上继续有效 3 天，在 Enterprise 上继续有效 7 天。此后 Opfield 会阻止创建新的付费资源和其他新的付费操作，但不会停止或删除已经配置的基础设施。已撤销、已替换、无效或明确停用的密钥会单独处理。
 
 Copyright (c) 2021-2026 Wiolett Systems S.R.L.

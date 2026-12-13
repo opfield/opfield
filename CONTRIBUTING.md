@@ -55,4 +55,4 @@ Each release's notes are the message of its annotated tag, published on its [Git
 
 Opfield is published under [LICENSE.md](LICENSE.md). A pull request or other contribution does not itself transfer ownership of the contribution or other rights except as stated in applicable contribution terms.
 
-Use of Opfield remains subject to [LICENSE.md](LICENSE.md). Personal, Business, and Enterprise keys are additionally subject to the [Paid Key Terms](COMMERCIAL-LICENSE.md). Contributions accepted under separate written contribution terms may be licensed as part of Opfield.
+Use of Opfield remains subject to [LICENSE.md](LICENSE.md). Starter, Team, Business, and Enterprise keys (and Personal keys sold earlier) are additionally subject to the [Paid Key Terms](COMMERCIAL-LICENSE.md). Contributions accepted under separate written contribution terms may be licensed as part of Opfield.
