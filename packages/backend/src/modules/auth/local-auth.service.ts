@@ -1,5 +1,4 @@
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
-import bcrypt from 'bcryptjs';
 import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { inject, injectable } from 'tsyringe';
@@ -7,6 +6,7 @@ import { getEnv } from '@/config/env.js';
 import { TOKENS } from '@/container.js';
 import type { DrizzleClient } from '@/db/client.js';
 import { userPasswordCredentials, users } from '@/db/schema/index.js';
+import { passwordHashPool } from '@/lib/password-hash-pool.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import { resolveLiveUser } from '@/modules/auth/live-session-user.js';
@@ -193,25 +193,27 @@ export class LocalAuthService {
 
   async authenticatePassword(email: string, password: string, client: SignInClient = {}): Promise<User | null> {
     const methods = (await this.authSettingsService.getConfig()).methods;
-    if (!methods.password) return this.refusePassword(password);
+    // Nobody signs in with a password then: refused before any hashing.
+    if (!methods.password) return null;
     const user = await this.db.query.users.findFirst({ where: eq(users.email, normalizeEmail(email)) });
     // Counted per account (an unknown email by itself) and client address, see AccountSignInThrottle.
     const subject = user ? { userId: user.id } : { email };
     await this.signInThrottle.beginAttempt(subject, 'password', client);
-    if (!user || user.isBlocked || user.authMethod !== 'password') return this.refusePassword(password);
-    const credential = await this.db.query.userPasswordCredentials.findFirst({
-      where: eq(userPasswordCredentials.userId, user.id),
-    });
-    if (!credential) return this.refusePassword(password);
-    if (!(await bcrypt.compare(password, credential.passwordHash))) return null;
+    const credential =
+      user && !user.isBlocked && user.authMethod === 'password'
+        ? await this.db.query.userPasswordCredentials.findFirst({ where: eq(userPasswordCredentials.userId, user.id) })
+        : undefined;
+    // Without an account or password the dummy hash is compared, so a refusal takes as long either way. A password
+    // the full pool did not check is no failure: its attempt is given back.
+    const matches = await passwordHashPool
+      .compare(password, credential?.passwordHash ?? DUMMY_PASSWORD_HASH)
+      .catch(async (error: unknown) => {
+        await this.signInThrottle.attemptSucceeded(subject, client).catch(() => undefined);
+        throw error;
+      });
+    if (!credential || !matches) return null;
     await this.signInThrottle.attemptSucceeded(subject, client);
-    return resolveLiveUser(this.db, user.id);
-  }
-
-  /** A refused password sign-in that took a bcrypt comparison, like a wrong password of an existing account does. */
-  private async refusePassword(password: string): Promise<null> {
-    await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
-    return null;
+    return resolveLiveUser(this.db, user!.id);
   }
 
   async beginEmailSignIn(email: string, client: SignInClient = {}): Promise<EmailSignInContinuation> {
@@ -358,7 +360,7 @@ export class LocalAuthService {
     await this.validatePassword(password);
     const challenge = await this.consumeChallenge(challengeId, ['password_setup', 'password_reset'], secret);
     if (!challenge) throw new AppError(400, 'INVALID_RESET_TOKEN', 'Invalid or expired password link');
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await passwordHashPool.hash(password, 12);
     await this.db
       .insert(userPasswordCredentials)
       .values({ userId: challenge, passwordHash, changedAt: new Date() })
@@ -391,7 +393,7 @@ export class LocalAuthService {
     if (existing) throw new AppError(409, 'PASSWORD_ALREADY_SET', 'The setup password has already been created');
 
     await this.validatePassword(password);
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await passwordHashPool.hash(password, 12);
     await this.db.insert(userPasswordCredentials).values({ userId, passwordHash, changedAt: new Date() });
   }
 

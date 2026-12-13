@@ -1,6 +1,6 @@
 import 'reflect-metadata';
-import bcrypt from 'bcryptjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { passwordChecksBusy, passwordHashPool } from '@/lib/password-hash-pool.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { CacheService } from '@/services/cache.service.js';
 import { LocalAuthService } from './local-auth.service.js';
@@ -265,7 +265,7 @@ describe('LocalAuthService password sign-in (R1-04, R1-08)', () => {
   });
 
   it('spends a bcrypt comparison when the account or its password does not exist', async () => {
-    const compare = vi.spyOn(bcrypt, 'compare').mockResolvedValue(false as never);
+    const compare = vi.spyOn(passwordHashPool, 'compare').mockResolvedValue(false as never);
 
     await expect(setup({ user: null }).service.authenticatePassword('nobody@example.com', 'guess')).resolves.toBeNull();
     await expect(
@@ -282,8 +282,38 @@ describe('LocalAuthService password sign-in (R1-04, R1-08)', () => {
     for (const call of compare.mock.calls) expect(call[1]).toMatch(/^\$2[aby]\$12\$/);
   });
 
+  it('refuses a password sign-in without any hashing when password sign-in is disabled', async () => {
+    const compare = vi.spyOn(passwordHashPool, 'compare').mockResolvedValue(true as never);
+    const findUser = vi.fn().mockResolvedValue(PASSWORD_USER);
+    const service = new LocalAuthService(
+      { query: { users: { findFirst: findUser } } } as never,
+      { getClient: () => ({ eval: vi.fn() }) } as unknown as CacheService,
+      {} as never,
+      { getConfig: vi.fn().mockResolvedValue({ methods: { password: false, emailOtp: true } }) } as never,
+      {} as never,
+      {} as never
+    );
+
+    await expect(service.authenticatePassword('user@example.com', 'right')).resolves.toBeNull();
+    expect(compare).not.toHaveBeenCalled();
+    expect(findUser).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 when the password checks are full, without counting the attempt as a failure', async () => {
+    vi.spyOn(passwordHashPool, 'compare').mockRejectedValue(passwordChecksBusy());
+    const { service, redis } = setup();
+
+    await expect(
+      service.authenticatePassword('user@example.com', 'right', { ip: '198.51.100.7' })
+    ).rejects.toMatchObject({ statusCode: 503, code: 'PASSWORD_CHECKS_BUSY' });
+    expect(redis.counters.get('auth:sign-in:attempts:user:user-1:ip:198.51.100.7') ?? 0).toBe(0);
+    expect(redis.counters.get('auth:sign-in:attempts:user:user-1') ?? 0).toBe(0);
+  });
+
   it('locks an account for the client after 10 wrong passwords from it, also for the right one', async () => {
-    vi.spyOn(bcrypt, 'compare').mockImplementation((async (password: string) => password === 'right') as never);
+    vi.spyOn(passwordHashPool, 'compare').mockImplementation(
+      (async (password: string) => password === 'right') as never
+    );
     const { service, redis } = setup();
 
     for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -301,7 +331,9 @@ describe('LocalAuthService password sign-in (R1-04, R1-08)', () => {
   });
 
   it('lets the owner sign in from another address while a guesser is locked out', async () => {
-    vi.spyOn(bcrypt, 'compare').mockImplementation((async (password: string) => password === 'right') as never);
+    vi.spyOn(passwordHashPool, 'compare').mockImplementation(
+      (async (password: string) => password === 'right') as never
+    );
     const { service } = setup();
 
     for (let attempt = 0; attempt < 11; attempt += 1) {
@@ -316,7 +348,9 @@ describe('LocalAuthService password sign-in (R1-04, R1-08)', () => {
   });
 
   it('applies only the account-wide limit when the client address does not tell clients apart (M-03)', async () => {
-    vi.spyOn(bcrypt, 'compare').mockImplementation((async (password: string) => password === 'right') as never);
+    vi.spyOn(passwordHashPool, 'compare').mockImplementation(
+      (async (password: string) => password === 'right') as never
+    );
     const { service, redis } = setup();
 
     // Behind an untrusted proxy every client has the proxy's address, so the route passes no address.
@@ -331,7 +365,9 @@ describe('LocalAuthService password sign-in (R1-04, R1-08)', () => {
   });
 
   it('locks the account everywhere after 100 failures spread over many addresses', async () => {
-    vi.spyOn(bcrypt, 'compare').mockImplementation((async (password: string) => password === 'right') as never);
+    vi.spyOn(passwordHashPool, 'compare').mockImplementation(
+      (async (password: string) => password === 'right') as never
+    );
     const { service, redis } = setup();
 
     for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -348,7 +384,7 @@ describe('LocalAuthService password sign-in (R1-04, R1-08)', () => {
   });
 
   it('counts an IPv6 client by its /64 network', async () => {
-    vi.spyOn(bcrypt, 'compare').mockResolvedValue(false as never);
+    vi.spyOn(passwordHashPool, 'compare').mockResolvedValue(false as never);
     const { service, redis } = setup();
 
     for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -365,7 +401,9 @@ describe('LocalAuthService password sign-in (R1-04, R1-08)', () => {
   });
 
   it('lets a known device of the account through the account-wide lock, not through its own address lock', async () => {
-    vi.spyOn(bcrypt, 'compare').mockImplementation((async (password: string) => password === 'right') as never);
+    vi.spyOn(passwordHashPool, 'compare').mockImplementation(
+      (async (password: string) => password === 'right') as never
+    );
     const { service, redis } = setup();
     redis.locks.add('auth:sign-in:locked:user:user-1');
 
@@ -395,7 +433,7 @@ describe('LocalAuthService password sign-in (R1-04, R1-08)', () => {
   });
 
   it('keeps a lock per known-device token when the address does not tell clients apart', async () => {
-    vi.spyOn(bcrypt, 'compare').mockResolvedValue(false as never);
+    vi.spyOn(passwordHashPool, 'compare').mockResolvedValue(false as never);
     const { service, redis } = setup();
     const knownDevice = { userId: 'user-1', deviceKey: 'device-1' };
 
@@ -409,7 +447,9 @@ describe('LocalAuthService password sign-in (R1-04, R1-08)', () => {
   });
 
   it('does not count a correct password as a failure', async () => {
-    vi.spyOn(bcrypt, 'compare').mockImplementation((async (password: string) => password === 'right') as never);
+    vi.spyOn(passwordHashPool, 'compare').mockImplementation(
+      (async (password: string) => password === 'right') as never
+    );
     const { service, redis } = setup();
 
     for (let attempt = 0; attempt < 9; attempt += 1) {
@@ -427,7 +467,7 @@ describe('LocalAuthService password sign-in (R1-04, R1-08)', () => {
   });
 
   it('counts guesses for an unknown email under that email', async () => {
-    vi.spyOn(bcrypt, 'compare').mockResolvedValue(false as never);
+    vi.spyOn(passwordHashPool, 'compare').mockResolvedValue(false as never);
     const { service, redis } = setup({ user: null });
 
     for (let attempt = 0; attempt < 10; attempt += 1) {

@@ -1,4 +1,4 @@
-import bcrypt from 'bcryptjs';
+import { passwordHashPool } from '@/lib/password-hash-pool.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { accessIdentityUsable } from '@/modules/access-lists/access-policy-evaluator.js';
 import type { AccessDecide } from './access-decision.js';
@@ -135,7 +135,7 @@ export class AccessSignInFlowService {
       throw new AppError(400, 'ACCESS_METHOD_NOT_OFFERED', 'This site does not offer username sign-in');
     }
     const user = resolved.list.users.find((candidate) => candidate.username === username.trim());
-    const matches = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+    const matches = await passwordHashPool.compare(password, user?.passwordHash ?? DUMMY_HASH);
     if (!user || !matches) throw new AppError(401, 'ACCESS_SIGN_IN_FAILED', 'Wrong username or password');
     return this.completeSignIn(resolved, { m: 'password', sub: user.username }, target);
   }
@@ -145,7 +145,7 @@ export class AccessSignInFlowService {
     if (!resolved.list.signInMethods.includes('shared') || !resolved.list.sharedPasswordHash) {
       throw new AppError(400, 'ACCESS_METHOD_NOT_OFFERED', 'This site does not offer a shared password');
     }
-    if (!(await bcrypt.compare(password, resolved.list.sharedPasswordHash))) {
+    if (!(await passwordHashPool.compare(password, resolved.list.sharedPasswordHash))) {
       throw new AppError(401, 'ACCESS_SIGN_IN_FAILED', 'Wrong password');
     }
     return this.completeSignIn(resolved, { m: 'shared', sub: 'shared' }, target);

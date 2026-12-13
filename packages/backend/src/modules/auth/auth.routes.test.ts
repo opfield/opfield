@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { container, TOKENS } from '@/container.js';
 import type { DrizzleClient } from '@/db/client.js';
 import { LEGACY_INSTALL_DIR_NAME } from '@/lib/legacy-compat.js';
+import { passwordChecksBusy, passwordHashPool } from '@/lib/password-hash-pool.js';
 import { auditContextMiddleware } from '@/middleware/audit-context.js';
 import { AppError, errorHandler } from '@/middleware/error-handler.js';
 import { AuditService } from '@/modules/audit/audit.service.js';
@@ -746,6 +747,37 @@ describe('sign-in audit entries name the account', () => {
       resourceType: 'session',
       details: { method: 'password', email: 'admin@example.com' },
     });
+  });
+
+  it('answers a disabled password sign-in without hashing the password', async () => {
+    registerDependencies();
+    const compare = vi.spyOn(passwordHashPool, 'compare');
+    const findUser = vi.fn();
+    container.registerInstance(
+      LocalAuthService,
+      new LocalAuthService(
+        { query: { users: { findFirst: findUser } } } as never,
+        { getClient: () => ({ eval: vi.fn() }) } as never,
+        {} as never,
+        { getConfig: vi.fn().mockResolvedValue({ methods: { password: false, emailOtp: true } }) } as never,
+        {} as never,
+        {} as never
+      )
+    );
+    const response = await login(signInApp());
+    expect(response.status).toBe(401);
+    expect(compare).not.toHaveBeenCalled();
+    compare.mockRestore();
+  });
+
+  it('answers 503 with Retry-After while the password checks are full', async () => {
+    registerDependencies();
+    container.registerInstance(LocalAuthService, {
+      authenticatePassword: vi.fn().mockRejectedValue(passwordChecksBusy()),
+    } as unknown as LocalAuthService);
+    const response = await login(signInApp());
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('1');
   });
 
   it('records the user of a password sign-in still waiting for MFA', async () => {
