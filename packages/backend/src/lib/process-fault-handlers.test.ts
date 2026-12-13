@@ -23,10 +23,11 @@ function runServerProcess(script: string) {
 }
 
 describe('process fault handlers', () => {
-  it('log a stray rejection and exception and keep the process serving', () => {
+  it('log a stray rejection and exception once the server is ready and keep the process serving', () => {
     const result = runServerProcess(`
-      const { installProcessFaultHandlers } = await import(${moduleUrl('./process-fault-handlers.ts')});
+      const { installProcessFaultHandlers, markServerReady } = await import(${moduleUrl('./process-fault-handlers.ts')});
       installProcessFaultHandlers();
+      markServerReady();
       Promise.reject(new Error('stray rejection'));
       setTimeout(() => { throw new Error('stray exception'); }, 10);
       setTimeout(() => { console.log('STILL-SERVING'); process.exit(0); }, 300);
@@ -37,11 +38,40 @@ describe('process fault handlers', () => {
     expect(result.stdout).toContain('stray exception');
   });
 
+  it('end the process with a failure on a stray rejection before the server is ready', () => {
+    const result = runServerProcess(`
+      const { installProcessFaultHandlers } = await import(${moduleUrl('./process-fault-handlers.ts')});
+      installProcessFaultHandlers();
+      Promise.reject(new Error('rejection during startup'));
+      setTimeout(() => { console.log('STILL-RUNNING'); process.exit(0); }, 300);
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain('STILL-RUNNING');
+    expect(result.stdout).toContain('before the server was ready');
+  });
+
+  it('end the process with a failure when the listener fails before the server is ready', () => {
+    const result = runServerProcess(`
+      const { createServer } = await import('node:net');
+      const { installProcessFaultHandlers } = await import(${moduleUrl('./process-fault-handlers.ts')});
+      installProcessFaultHandlers();
+      const first = createServer().listen(0, '127.0.0.1', () => {
+        // A second listener on the same port fails late, with an error event nobody handles.
+        createServer().listen(first.address().port, '127.0.0.1');
+      });
+      setTimeout(() => { console.log('STILL-RUNNING'); process.exit(0); }, 1000);
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain('STILL-RUNNING');
+    expect(result.stdout).toContain('EADDRINUSE');
+  });
+
   it('keep the process up when an inference WebSocket frame is null', () => {
     const result = runServerProcess(`
       await import('reflect-metadata');
-      const { installProcessFaultHandlers } = await import(${moduleUrl('./process-fault-handlers.ts')});
+      const { installProcessFaultHandlers, markServerReady } = await import(${moduleUrl('./process-fault-handlers.ts')});
       installProcessFaultHandlers();
+      markServerReady();
       const { container, TOKENS } = await import(${moduleUrl('../container.ts')});
       const reply = [[null, 0], [null, 0], [null, 1], [null, 1]];
       const pipeline = { zremrangebyscore() {}, zcard() {}, zadd() {}, expire() {}, exec: async () => reply };

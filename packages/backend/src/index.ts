@@ -12,6 +12,7 @@ import '@/services/cache.service.js';
 import '@/services/session.service.js';
 import '@/modules/auth/auth.service.js';
 
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer as createHttpsServer } from 'node:https';
 import { resolve } from 'node:path';
@@ -29,7 +30,7 @@ import { RelayControlClient } from '@/grpc/relay-control.client.js';
 import { startGrpcServer, stopGrpcServer } from '@/grpc/server.js';
 import { LEGACY_LOCK_MIGRATIONS } from '@/lib/legacy-compat.js';
 import { closeApplicationLogger, logger } from '@/lib/logger.js';
-import { installProcessFaultHandlers } from '@/lib/process-fault-handlers.js';
+import { installProcessFaultHandlers, markServerReady } from '@/lib/process-fault-handlers.js';
 import { guardWebSocketUpgrades } from '@/lib/websocket-upgrade-guard.js';
 import { AISandboxService } from '@/modules/ai/ai.sandbox.service.js';
 import { AISandboxRunnerService } from '@/modules/ai/ai.sandbox-runner.service.js';
@@ -520,6 +521,10 @@ async function main() {
     };
     process.on('SIGTERM', requestShutdown);
     process.on('SIGINT', requestShutdown);
+
+    // Ready once the public listener is up: a fault before this, a listen error too, ends the process.
+    if (!server.listening) await once(server, 'listening');
+    markServerReady();
   } catch (error) {
     logger.error('Failed to start server', {
       error,
