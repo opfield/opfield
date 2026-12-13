@@ -3,10 +3,10 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import { CryptoService } from '@/services/crypto.service.js';
 import {
+  OidcSettingsService,
   OPFIELD_ACCOUNT_CLIENT_KEY,
   OPFIELD_ACCOUNT_MFA_ACR,
   OPFIELD_ACCOUNT_OIDC_SOURCE,
-  OidcSettingsService,
   type StoredOidcConfig,
 } from './oidc-settings.service.js';
 
