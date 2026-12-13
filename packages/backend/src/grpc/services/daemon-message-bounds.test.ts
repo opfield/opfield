@@ -4,6 +4,7 @@ import {
   createDaemonMessageGate,
   DAEMON_LOG_ENTRY_MAX_WEIGHT,
   DAEMON_MESSAGE_BOUNDS,
+  DOCKER_BUILD_LOG_RATE,
   HEALTH_REPORT_MAX_WEIGHT,
   REPORT_LARGE_LIST_MAX_ITEMS,
   REPORT_LIST_MAX_ITEMS,
@@ -97,6 +98,19 @@ describe('daemon message bounds', () => {
     expect(accepted()).toBe(perSecond);
     // Another kind has its own bucket.
     expect(gate(message({ healthReport: { nginxRunning: true } })).accepted).toBe(true);
+  });
+
+  it('keeps build heartbeats and status changes when build log chunks exceed their rate', () => {
+    const gate = createDaemonMessageGate(undefined, () => 0);
+    const event = (status: string) =>
+      message({ dockerBuildEvent: { buildId: 'b1', status, logChunk: Buffer.alloc(100) } });
+    const logs = Array.from({ length: 1000 }, () => gate(event('log'))).filter((verdict) => verdict.accepted).length;
+    expect(logs).toBe(DOCKER_BUILD_LOG_RATE.burst);
+    // The log bucket is empty; what keeps the build's lease still passes.
+    for (const status of ['heartbeat', 'running', 'heartbeat', 'pushing', 'succeeded']) {
+      expect(gate(event(status)).accepted).toBe(true);
+    }
+    expect(gate(event('log')).accepted).toBe(false);
   });
 
   it('leaves command results and exec output to the receive limit of the stream', () => {

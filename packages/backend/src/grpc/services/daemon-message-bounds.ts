@@ -54,11 +54,21 @@ export const DAEMON_MESSAGE_BOUNDS: Readonly<Record<BoundedKind, KindBounds>> = 
   statsReport: { maxWeight: REPORT_MAX_WEIGHT, trimmed: false, burst: 20, perSecond: 2 },
   relayRuntimeStatus: { maxWeight: REPORT_MAX_WEIGHT, trimmed: true, burst: 20, perSecond: 2 },
   dockerRuntimeStatus: { maxWeight: REPORT_MAX_WEIGHT, trimmed: false, burst: 50, perSecond: 5 },
-  dockerBuildEvent: { maxWeight: REPORT_MAX_WEIGHT, trimmed: false, burst: 200, perSecond: 50 },
+  // Heartbeats and status changes of builds: they keep a build's lease, so log chunks never take their share.
+  dockerBuildEvent: { maxWeight: REPORT_MAX_WEIGHT, trimmed: false, burst: 100, perSecond: 20 },
   daemonLog: { maxWeight: DAEMON_LOG_ENTRY_MAX_WEIGHT, trimmed: false, burst: 500, perSecond: 100 },
 };
 
+/** Log chunks of builds (status "log"), in a bucket of their own. */
+export const DOCKER_BUILD_LOG_RATE = { burst: 200, perSecond: 50 } as const;
+
 const BOUNDED_KINDS = Object.keys(DAEMON_MESSAGE_BOUNDS) as BoundedKind[];
+
+type BucketKey = BoundedKind | 'dockerBuildLog';
+
+function bucketKeyOf(kind: BoundedKind, message: DaemonMessage): BucketKey {
+  return kind === 'dockerBuildEvent' && message.dockerBuildEvent?.status === 'log' ? 'dockerBuildLog' : kind;
+}
 
 /** Weight left of `remaining` after `value`; negative once it is spent (the walk stops there). */
 function weigh(value: unknown, remaining: number): number {
@@ -145,7 +155,7 @@ export function createDaemonMessageGate(
   context: () => Record<string, unknown> = () => ({}),
   now: () => number = Date.now
 ) {
-  const buckets = new Map<BoundedKind, TokenBucket>();
+  const buckets = new Map<BucketKey, TokenBucket>();
   const warned = new Set<string>();
   const drop = (kind: BoundedKind, reason: 'too_large' | 'too_frequent'): DaemonMessageVerdict => {
     // Once per kind and reason and stream: a flood of dropped messages must not become a flood of log lines.
@@ -155,12 +165,12 @@ export function createDaemonMessageGate(
     }
     return { accepted: false, kind, reason };
   };
-  const bucketOf = (kind: BoundedKind) => {
-    let bucket = buckets.get(kind);
+  const bucketOf = (key: BucketKey) => {
+    let bucket = buckets.get(key);
     if (!bucket) {
-      const bounds = DAEMON_MESSAGE_BOUNDS[kind];
-      bucket = new TokenBucket(bounds.burst, bounds.perSecond, now);
-      buckets.set(kind, bucket);
+      const rate = key === 'dockerBuildLog' ? DOCKER_BUILD_LOG_RATE : DAEMON_MESSAGE_BOUNDS[key];
+      bucket = new TokenBucket(rate.burst, rate.perSecond, now);
+      buckets.set(key, bucket);
     }
     return bucket;
   };
@@ -170,7 +180,7 @@ export function createDaemonMessageGate(
       if (!content) continue;
       const bounds = DAEMON_MESSAGE_BOUNDS[kind];
       if (!weighsAtMost(content, bounds.maxWeight)) return drop(kind, 'too_large');
-      if (!bucketOf(kind).take()) return drop(kind, 'too_frequent');
+      if (!bucketOf(bucketKeyOf(kind, message)).take()) return drop(kind, 'too_frequent');
       if (bounds.trimmed) trimReport(content);
     }
     return { accepted: true, message };
