@@ -407,6 +407,9 @@ Type=simple
 ExecStart=%s run
 Restart=always
 RestartSec=5
+# A daemon that grows past this is ended and started again; it never takes the host's memory.
+MemoryMax=2G
+OOMPolicy=kill
 %s
 # Link sockets outlive a daemon restart in the file descriptor store.
 FileDescriptorStoreMax=4096

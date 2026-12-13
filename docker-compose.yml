@@ -6,6 +6,7 @@ services:
       dockerfile: Dockerfile
     image: ${OPFIELD_IMAGE_REF:-opfield:local}
     restart: unless-stopped
+    mem_limit: ${OPFIELD_APP_MEM_LIMIT:-6g}
     stop_grace_period: 60s
     labels:
       net.opfield.managed-service: app
@@ -78,6 +79,7 @@ services:
     image: ${OPFIELD_RELAY_IMAGE_REF:-opfield-relay:local}
     entrypoint: ["/opfield-relay"]
     restart: unless-stopped
+    mem_limit: ${OPFIELD_RELAY_MEM_LIMIT:-2g}
     labels:
       net.opfield.managed-service: relay
     environment:
