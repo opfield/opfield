@@ -231,6 +231,16 @@ func (h *Handler) applyConfig(cmd *pb.ApplyConfigCommand, result *pb.CommandResu
 	// The config with the names this node runs with: Opfield renders a node's configs with them, but a config
 	// rendered or stored before the node moved to the Opfield names may still carry the pre-Opfield ones.
 	cmd.ConfigContent = naming.Render(cmd.ConfigContent)
+	if cmd.TestOnly {
+		content, removeTempPaths, err := withTestOnlyTempPaths(cmd.ConfigContent)
+		if err != nil {
+			result.Success = false
+			result.Error = fmt.Sprintf("prepare config test: %v", err)
+			return
+		}
+		defer removeTempPaths()
+		cmd.ConfigContent = content
+	}
 	path := h.mgr.ConfigPath(cmd.HostId)
 
 	// Read old config for rollback

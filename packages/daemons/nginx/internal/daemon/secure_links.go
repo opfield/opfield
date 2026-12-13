@@ -98,6 +98,9 @@ type sourceLinkManager struct {
 	// loopbackFailed reports a loopback endpoint that could not listen (nil:
 	// not reported); the link's Unix socket serves on.
 	loopbackFailed func(linkID, address string, err error)
+	// loopbackClients tells whether a link's loopback client address is
+	// enforced (nil: always, once Opfield sent one).
+	loopbackClients *loopbackClientConfigs
 }
 
 type sourceLinkBinding struct {
@@ -136,6 +139,9 @@ type sourceLinkBinding struct {
 	loopAddr string
 	loop     net.Listener
 	loopKept string
+	// clientAddr is the only source address loop serves once the configs bind
+	// it ("": any; secure_link_loopback_client.go). Guarded by leaseMu.
+	clientAddr string
 }
 
 type sourceLinkStatus struct {
@@ -196,6 +202,7 @@ func (m *sourceLinkManager) sync(command *pb.SyncProxySecureLinksCommand) ([]sou
 	desired := make(map[string]*pb.ProxySecureLinkBinding, len(command.Bindings))
 	loopbackAddresses := make(map[string]string, len(command.Bindings))
 	loopbackOwners := make(map[string]string, len(command.Bindings))
+	clientAddresses := make(map[string]string, len(command.Bindings))
 	for _, binding := range command.Bindings {
 		if binding.Role != "source" || !secureLinkIDPattern.MatchString(binding.LinkId) || binding.ListenerPort > 65535 {
 			return nil, errors.New("invalid proxy secure-link source binding")
@@ -214,7 +221,12 @@ func (m *sourceLinkManager) sync(command *pb.SyncProxySecureLinksCommand) ([]sou
 			}
 			loopbackOwners[loopback] = binding.LinkId
 		}
+		client, err := parseSecureLinkLoopbackClientAddress(binding.GetLoopbackClientAddress())
+		if err != nil {
+			return nil, err
+		}
 		loopbackAddresses[binding.LinkId] = loopback
+		clientAddresses[binding.LinkId] = client
 		desired[binding.LinkId] = binding
 	}
 	desiredIDs := make([]string, 0, len(desired))
@@ -290,6 +302,7 @@ func (m *sourceLinkManager) sync(command *pb.SyncProxySecureLinksCommand) ([]sou
 			created.socketOnly = false
 		}
 		created.loopAddr = loopbackAddresses[id]
+		created.clientAddr = clientAddresses[id]
 		applyLeaseMetadata(created, binding)
 		staged[id] = created
 	}
@@ -430,6 +443,9 @@ func (m *sourceLinkManager) sync(command *pb.SyncProxySecureLinksCommand) ([]sou
 			// even if the control plane still has the pre-restart port; the
 			// returned status will reconcile that stale value without churn.
 			current.generation = binding.Generation
+			current.leaseMu.Lock()
+			current.clientAddr = clientAddresses[id]
+			current.leaseMu.Unlock()
 			if err := m.refreshLeaseMetadata(id, current, binding); err != nil && leaseErr == nil {
 				leaseErr = fmt.Errorf("reopen proxy secure-link socket %s: %w", id, err)
 			}
@@ -804,6 +820,10 @@ func (m *sourceLinkManager) serve(id string, binding *sourceLinkBinding, connect
 		firstByteWait = m.firstByteWait
 	}
 	if !m.authorizeWithin(connection, authorizeTimeout) {
+		_ = connection.Close()
+		return
+	}
+	if authorizePeer && tracked.loopback.Load() && !m.loopbackClientAllowed(binding, connection) {
 		_ = connection.Close()
 		return
 	}

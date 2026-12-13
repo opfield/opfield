@@ -12,6 +12,8 @@ import (
 	"github.com/opfield/opfield/nginx-daemon/internal/nginx"
 )
 
+const globalConfigFilesDisabledError = "file access is disabled in this node's daemon configuration, so nginx.conf cannot be changed (set files.enabled: true in the daemon config file and restart the daemon to enable it)"
+
 func (h *Handler) handleFullSync(cmd *pb.FullSyncCommand, result *pb.CommandResult) {
 	h.logger.Info("starting full sync", "hosts", len(cmd.Hosts), "certs", len(cmd.Certs))
 
@@ -277,6 +279,13 @@ func (h *Handler) finishFullSync(cmd *pb.FullSyncCommand, deletedStaleConfigs ma
 }
 
 func (h *Handler) handleUpdateGlobalConfig(cmd *pb.UpdateGlobalConfigCommand, result *pb.CommandResult) {
+	// nginx.conf is a host file a root nginx master loads: writing it is host
+	// file access, which the node's daemon config may disable.
+	if !h.cfg.Files.IsEnabled() {
+		result.Success = false
+		result.Error = globalConfigFilesDisabledError
+		return
+	}
 	// Backup current config
 	backup, err := nginx.ReadFile(h.cfg.Nginx.GlobalConfig)
 	if err != nil {

@@ -253,6 +253,7 @@ func (p *NginxPlugin) Init(baseCfg *lifecycle.BaseConfig, logger *slog.Logger) e
 	// connection's path.
 	go func() { _, _ = mgr.CachedPID() }()
 	p.secureLinks = newSourceLinkManager(p.openProxySecureLink, p.cfg.Nginx.Binary, p.mgr.CachedPID)
+	p.secureLinks.loopbackClients = newLoopbackClientConfigs(p.cfg.Nginx.ConfigDir)
 	p.registryLinks = newSourceLinkManagerAt(
 		p.openRegistrySecureLink,
 		registrySecureLinkSocketDir(),
@@ -342,6 +343,8 @@ func (p *NginxPlugin) Init(baseCfg *lifecycle.BaseConfig, logger *slog.Logger) e
 	// Clean up leftover .tmp files from potential crashes
 	nginx.CleanTmpFiles(p.cfg.Nginx.ConfigDir)
 	nginx.CleanTmpFiles(p.cfg.Nginx.CertsDir)
+	// Configs written by an earlier daemon were readable by every user of the node.
+	nginx.RestrictConfigFiles(p.cfg.Nginx.ConfigDir, p.cfg.Nginx.GlobalConfig)
 
 	globalConfigModified := false
 	configDirModified := false
