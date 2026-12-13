@@ -1,10 +1,28 @@
 #!/usr/bin/env bash
+# Builds and publishes a component release (relay, nginx, docker, monitoring, watchdog tags) for the Release workflow,
+# in two phases around the signing job, which runs scripts/release/sign-release.sh from the default branch:
+#
+#   scripts/github-release.sh build <build-dir>                  binaries, checksums, SBOMs and, for relay, the images
+#                                                                 pushed under the tag and their digests; no key
+#   scripts/github-release.sh publish <build-dir> <signed-dir>   the GitHub release with the signed manifests, and the
+#                                                                 version and latest tags of the relay images
+#
+# A release already published is not built again: build leaves <build-dir>/published and publish only checks its
+# assets. Opfield tags are released by the opfield jobs of the workflow itself.
 
 set -euo pipefail
 
+phase=${1:?usage: github-release.sh build <build-dir> | publish <build-dir> <signed-dir>}
+build_dir=${2:?usage: github-release.sh build <build-dir> | publish <build-dir> <signed-dir>}
+signed_dir=
+if [[ "$phase" == "publish" ]]; then
+  signed_dir=${3:?usage: github-release.sh publish <build-dir> <signed-dir>}
+elif [[ "$phase" != "build" ]]; then
+  printf 'Unknown phase %s\n' "$phase" >&2
+  exit 2
+fi
+
 tag=${GITHUB_REF_NAME:?GITHUB_REF_NAME is required}
-commit_sha=${GITHUB_SHA:?GITHUB_SHA is required}
-run_id=${GITHUB_RUN_ID:?GITHUB_RUN_ID is required}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
 # Image repository and the repository signed manifests name (installs pull it): see
 # scripts/release/image-repositories.sh.
@@ -13,25 +31,21 @@ source scripts/release/image-repositories.sh
 # shellcheck source=legacy-compat.sh
 source scripts/legacy-compat.sh
 opfield_image="$OPFIELD_IMAGE"
-signed_image="$OPFIELD_SIGNED_IMAGE"
 source_url="https://github.com/${repository}"
 
 release_notes_file=release-notes.md
 release_already_published=0
 
 source scripts/release-tag.sh
-# shellcheck source=release/manifest-download-base.sh
-source scripts/release/manifest-download-base.sh
 classify_release_tag "$tag"
-
-# Only a stable Opfield release is the repository's Latest: releases/latest/download serves the
-# Opfield installers, which a component release does not carry.
-latest_args=(--latest=false)
-if [[ "$RELEASE_KIND" == "opfield" && "$RELEASE_PRERELEASE" != "true" ]]; then
-  latest_args=(--latest)
+if [[ "$RELEASE_KIND" != "component" ]]; then
+  printf 'Tag %s is not a component release tag\n' "$tag" >&2
+  exit 1
 fi
+mkdir -p "$build_dir"
+build_dir=$(cd "$build_dir" && pwd)
 
-# Release notes: the tag message, one "- " line per change, and for a component a link to the Opfield release it ships
+# Release notes: the tag message, one "- " line per change, and a link to the Opfield release the component ships
 # with, so every release on GitHub reads the same way.
 write_release_notes() {
   local fallback=$1 app_tag
@@ -39,27 +53,27 @@ write_release_notes() {
   if ! grep -q '[^[:space:]]' "$release_notes_file"; then
     printf -- '- %s\n' "$fallback" > "$release_notes_file"
   fi
-  if [[ "$RELEASE_KIND" != "opfield" ]]; then
-    app_tag=${tag%-*}
-    printf '\nPart of [Opfield %s](https://github.com/opfield/opfield/releases/tag/%s).\n' "$app_tag" "$app_tag" >> "$release_notes_file"
-  fi
+  app_tag=${tag%-*}
+  printf '\nPart of [Opfield %s](https://github.com/opfield/opfield/releases/tag/%s).\n' "$app_tag" "$app_tag" >> "$release_notes_file"
+}
+
+# True when the tag's release is already published (not a draft).
+release_published() {
+  gh release view "$tag" >/dev/null 2>&1 && [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != "true" ]]
 }
 
 prepare_release() {
-  local title=$1 fallback=$2 is_draft
+  local title=$1 fallback=$2
   local release_args=(--title "$title" --notes-file "$release_notes_file")
   release_already_published=0
   write_release_notes "$fallback"
   if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
     release_args+=(--prerelease --latest=false)
-  elif [[ "$RELEASE_KIND" == "opfield" ]]; then
-    release_args+=(--prerelease=false)
   else
     release_args+=(--prerelease=false --latest=false)
   fi
   if gh release view "$tag" >/dev/null 2>&1; then
-    is_draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
-    if [[ "$is_draft" != "true" ]]; then
+    if release_published; then
       release_already_published=1
       return
     fi
@@ -91,7 +105,8 @@ complete_release() {
     gh release upload "$tag" "$@" --clobber
   fi
   verify_release_assets "$@"
-  gh release edit "$tag" --draft=false "${latest_args[@]}"
+  # Only a stable Opfield release is the repository's Latest; components never are.
+  gh release edit "$tag" --draft=false --latest=false
 }
 
 docker_login() {
@@ -99,13 +114,6 @@ docker_login() {
   # GHCR_PUSH_TOKEN (secret): a token that can write packages in the image repository's organization, needed while
   # the repository lives in another organization than opfield_image.
   printf '%s' "${GHCR_PUSH_TOKEN:-$GH_TOKEN}" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-}
-
-require_signing_key() {
-  test -n "${UPDATE_SIGNING_PRIVATE_KEY_PEM_B64:-}" || {
-    printf 'UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 is required for signed releases\n' >&2
-    exit 1
-  }
 }
 
 # Keyless image signatures and SBOMs (scripts/release/supply-chain.sh, docs/verify-releases.md), on when the
@@ -127,63 +135,46 @@ push_image_with_digest() {
   sh scripts/push-image-with-digest.sh "$image_ref" "$digest_file" "$label"
 }
 
-publish_opfield() {
-  local digest
-  local installers_dir=release-installers
-  ./scripts/stage-installers.sh "$tag" "$installers_dir"
-  # legacy-name: LEGACY_APP_IMAGE_MANIFEST_ASSET, the same manifest under the name updaters before 2.12.6 download —
-  # remove after every install runs v2.12.6
-  local assets=(CONTINUITY-GRANT.md opfield-image.update.json "$LEGACY_APP_IMAGE_MANIFEST_ASSET" "$installers_dir"/*)
-  prepare_release "Opfield ${tag}" "Opfield release ${tag}"
-  if [[ "$release_already_published" -eq 1 ]]; then
-    complete_release "${assets[@]}"
-    return
-  fi
-  require_signing_key
-  node scripts/verify-continuity-grant.mjs
-  docker_login
-  ./scripts/sync-update-trust-anchor.sh
-  docker build \
-    --tag "${opfield_image}:${tag}" \
-    --build-arg "APP_VERSION=${tag}" \
-    --label "org.opencontainers.image.source=${source_url}" \
-    .
-  push_image_with_digest "${opfield_image}:${tag}" opfield-image.digest "Opfield image"
-  digest=$(<opfield-image.digest)
-  (
-    cd packages/daemons
-    go run ./shared/cmd/update-trust sign \
-      --kind opfield-image \
-      --version "$tag" \
-      --tag "$tag" \
-      --image "$signed_image" \
-      --digest "$digest" \
-      --git-commit-sha "$commit_sha" \
-      --git-pipeline-id "$run_id" \
-      --out ../../opfield-image.update.json
-  )
-  cp opfield-image.update.json "$LEGACY_APP_IMAGE_MANIFEST_ASSET"
-  docker tag "${opfield_image}:${tag}" "${opfield_image}:${tag#v}"
-  docker push "${opfield_image}:${tag#v}"
-  if [[ "$RELEASE_PRERELEASE" != "true" ]]; then
-    docker tag "${opfield_image}:${tag}" "${opfield_image}:latest"
-    docker push "${opfield_image}:latest"
-  fi
-  complete_release "${assets[@]}"
+# Points <repository>:<tag> at the digest the release signed, without rebuilding.
+tag_image() {
+  local repository=$1 digest=$2 image_tag=$3
+  skopeo copy --all --preserve-digests "docker://${repository}@${digest}" "docker://${repository}:${image_tag}"
 }
 
-build_daemon_assets() {
-  local daemon_dir=$1 daemon_name=$2 daemon_suffix=$3 ldflags_version_pkg=$4
-  local version=${tag%-${daemon_suffix}}
-  local arch artifact sha
+# component_binary: the release binary of the tag's component.
+component_binary() {
+  case "$RELEASE_COMPONENT" in
+    relay) echo relay-supervisor ;;
+    nginx) echo nginx-daemon ;;
+    docker) echo docker-daemon ;;
+    monitoring) echo monitoring-daemon ;;
+    watchdog) echo lease-watchdog ;;
+  esac
+}
+
+component_label() {
+  case "$RELEASE_COMPONENT" in
+    relay) echo 'Opfield Relay' ;;
+    nginx) echo 'Opfield Nginx Daemon' ;;
+    docker) echo 'Opfield Docker Daemon' ;;
+    monitoring) echo 'Opfield Monitoring Daemon' ;;
+    # The lease watchdog is released independently of docker-daemon (A12.5).
+    watchdog) echo 'Opfield Lease Watchdog' ;;
+  esac
+}
+
+# build_binaries <daemon-dir> <daemon-name> <ldflags-version-package>
+build_binaries() {
+  local daemon_dir=$1 daemon_name=$2 ldflags_version_pkg=$3
+  local arch
 
   ./scripts/sync-update-trust-anchor.sh
   (
     cd "packages/daemons/${daemon_dir}"
     for arch in amd64 arm64; do
       CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build \
-        -ldflags "-s -w -X ${ldflags_version_pkg}.Version=${version}" \
-        -o "../../../${daemon_name}-linux-${arch}" \
+        -ldflags "-s -w -X ${ldflags_version_pkg}.Version=${RELEASE_VERSION}" \
+        -o "${build_dir}/${daemon_name}-linux-${arch}" \
         "./cmd/${daemon_name}"
     done
   )
@@ -192,122 +183,49 @@ build_daemon_assets() {
       (
         cd packages/relay
         CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build \
-          -ldflags "-s -w -X main.buildVersion=${version}" \
-          -o "../../relay-worker-linux-${arch}" \
+          -ldflags "-s -w -X main.buildVersion=${RELEASE_VERSION}" \
+          -o "${build_dir}/relay-worker-linux-${arch}" \
           ./cmd/opfield-relay
       )
     done
   fi
 
-  : > checksums.txt
-  for arch in amd64 arm64; do
-    sha256sum "${daemon_name}-linux-${arch}" >> checksums.txt
-  done
-  if [[ "$daemon_name" == "relay-supervisor" ]]; then
+  (
+    cd "$build_dir"
+    : > checksums.txt
     for arch in amd64 arm64; do
-      sha256sum "relay-worker-linux-${arch}" >> checksums.txt
+      sha256sum "${daemon_name}-linux-${arch}" >> checksums.txt
     done
-  fi
-
-  for arch in amd64 arm64; do
-    artifact="${daemon_name}-linux-${arch}"
-    sha=$(sha256sum "$artifact" | awk '{print $1}')
-    (
-      cd packages/daemons
-      go run ./shared/cmd/update-trust sign \
-        --kind daemon-binary \
-        --version "$version" \
-        --tag "$tag" \
-        --daemon-type "$daemon_suffix" \
-        --arch "$arch" \
-        --artifact-name "$artifact" \
-        --download-url "${MANIFEST_DOWNLOAD_BASE_URL}/${daemon_name}/${tag}/${artifact}" \
-        --sha256 "$sha" \
-        --git-commit-sha "$commit_sha" \
-        --git-pipeline-id "$run_id" \
-        --out "../../${artifact}.update.json"
-    )
-  done
-
-  if [[ "$daemon_name" == "relay-supervisor" ]]; then
-    for arch in amd64 arm64; do
-      artifact="relay-worker-linux-${arch}"
-      sha=$(sha256sum "$artifact" | awk '{print $1}')
-      (
-        cd packages/daemons
-        go run ./shared/cmd/update-trust sign \
-          --kind daemon-binary \
-          --version "$version" \
-          --tag "$tag" \
-          --daemon-type relay-worker \
-          --arch "$arch" \
-          --artifact-name "$artifact" \
-          --download-url "${MANIFEST_DOWNLOAD_BASE_URL}/relay-supervisor/${tag}/${artifact}" \
-          --sha256 "$sha" \
-          --git-commit-sha "$commit_sha" \
-          --git-pipeline-id "$run_id" \
-          --out "../../${artifact}.update.json"
-      )
-    done
-  fi
-}
-
-publish_daemon() {
-  local daemon_dir=$1 daemon_name=$2 daemon_suffix=$3 daemon_label=$4 ldflags_version_pkg=$5
-  local assets=(checksums.txt)
-  local arch
-  for arch in amd64 arm64; do
-    assets+=("${daemon_name}-linux-${arch}" "${daemon_name}-linux-${arch}.update.json")
-  done
-  prepare_release "${daemon_label} ${tag%-"$daemon_suffix"}" "Released with Opfield ${tag%-"$daemon_suffix"}."
-  if [[ "$release_already_published" -eq 1 ]]; then
-    complete_release "${assets[@]}"
-    return
-  fi
-  require_signing_key
-  ./scripts/sync-update-trust-anchor.sh
-  build_daemon_assets "$daemon_dir" "$daemon_name" "$daemon_suffix" "$ldflags_version_pkg"
+    if [[ "$daemon_name" == "relay-supervisor" ]]; then
+      for arch in amd64 arm64; do
+        sha256sum "relay-worker-linux-${arch}" >> checksums.txt
+      done
+    fi
+  )
   if signing_enabled; then
     for arch in amd64 arm64; do
-      binary_sboms "${daemon_name}-linux-${arch}"
-      assets+=("${daemon_name}-linux-${arch}.spdx.json")
+      binary_sboms "${build_dir}/${daemon_name}-linux-${arch}"
+      if [[ "$daemon_name" == "relay-supervisor" ]]; then
+        binary_sboms "${build_dir}/relay-worker-linux-${arch}"
+      fi
     done
   fi
-  complete_release "${assets[@]}"
 }
 
-publish_relay() {
-  local relay_version=${tag%-relay}
+build_relay_images() {
   local relay_image="${opfield_image}/relay"
   local secure_link_image="${opfield_image}/secure-link-connector"
-  local relay_digest secure_link_digest min_opfield_version arch
-  local assets=(relay-image.update.json checksums.txt)
+  local relay_digest secure_link_digest
 
-  for arch in amd64 arm64; do
-    assets+=(
-      "relay-supervisor-linux-${arch}"
-      "relay-supervisor-linux-${arch}.update.json"
-      "relay-worker-linux-${arch}"
-      "relay-worker-linux-${arch}.update.json"
-    )
-  done
-  prepare_release "Opfield Relay ${relay_version}" "Released with Opfield ${relay_version}."
-  if [[ "$release_already_published" -eq 1 ]]; then
-    complete_release "${assets[@]}"
-    return
-  fi
-
-  require_signing_key
   docker_login
   ./scripts/sync-update-trust-anchor.sh
-
   docker build \
     --file packages/relay/Dockerfile \
-    --build-arg "RELAY_BUILD_VERSION=${relay_version}" \
+    --build-arg "RELAY_BUILD_VERSION=${RELEASE_VERSION}" \
     --tag "${relay_image}:${tag}" \
     --label "org.opencontainers.image.source=${source_url}" \
     .
-  push_image_with_digest "${relay_image}:${tag}" relay-image.digest "relay image"
+  push_image_with_digest "${relay_image}:${tag}" "${build_dir}/relay-image.digest" "relay image"
 
   docker build \
     --file packages/daemons/secure-link-connector/Dockerfile \
@@ -315,66 +233,77 @@ publish_relay() {
     --tag "${secure_link_image}:${tag}" \
     --label "org.opencontainers.image.source=${source_url}" \
     packages/daemons
-  push_image_with_digest "${secure_link_image}:${tag}" secure-link-connector.digest "secure-link connector image"
+  push_image_with_digest "${secure_link_image}:${tag}" "${build_dir}/secure-link-connector.digest" "secure-link connector image"
+  cp config/relay/min-opfield-version "${build_dir}/min-opfield-version"
 
-  relay_digest=$(<relay-image.digest)
-  secure_link_digest=$(<secure-link-connector.digest)
-  min_opfield_version=$(<config/relay/min-opfield-version)
-  (
-    cd packages/daemons
-    go run ./shared/cmd/update-trust sign \
-      --kind relay-image \
-      --version "$relay_version" \
-      --tag "$tag" \
-      --image "${signed_image}/relay" \
-      --digest "$relay_digest" \
-      --relay-protocol-major 1 \
-      --min-opfield-version "$min_opfield_version" \
-      --secure-link-connector-image "${signed_image}/secure-link-connector@${secure_link_digest}" \
-      --git-commit-sha "$commit_sha" \
-      --git-pipeline-id "$run_id" \
-      --out ../../relay-image.update.json
-  )
-
-  build_daemon_assets relay relay-supervisor relay "main"
-  docker tag "${relay_image}:${tag}" "${relay_image}:${relay_version}"
-  docker push "${relay_image}:${relay_version}"
-  if [[ "$RELEASE_PRERELEASE" != "true" ]]; then
-    docker tag "${relay_image}:${tag}" "${relay_image}:latest"
-    docker push "${relay_image}:latest"
-  fi
   if signing_enabled; then
-    local binary
+    relay_digest=$(<"${build_dir}/relay-image.digest")
+    secure_link_digest=$(<"${build_dir}/secure-link-connector.digest")
     scripts/release/supply-chain.sh sign "${relay_image}@${relay_digest}" \
-      --sbom "relay-${tag}.spdx.json"
+      --sbom "${build_dir}/relay-${tag}.spdx.json"
     scripts/release/supply-chain.sh sign "${secure_link_image}@${secure_link_digest}" \
-      --sbom "secure-link-connector-${tag}.spdx.json"
-    # A multi-platform image writes one SBOM per platform (<name>-<tag>-<os>-<arch>.spdx.json).
-    assets+=("relay-${tag}"*.spdx.json "secure-link-connector-${tag}"*.spdx.json)
-    for arch in amd64 arm64; do
-      for binary in relay-supervisor relay-worker; do
-        binary_sboms "${binary}-linux-${arch}"
-        assets+=("${binary}-linux-${arch}.spdx.json")
-      done
+      --sbom "${build_dir}/secure-link-connector-${tag}.spdx.json"
+  fi
+}
+
+build_component() {
+  if release_published; then
+    printf 'GitHub Release %s is already published; nothing to build\n' "$tag"
+    : > "${build_dir}/published"
+    return
+  fi
+  case "$RELEASE_COMPONENT" in
+    relay)
+      build_relay_images
+      build_binaries relay relay-supervisor main
+      ;;
+    nginx) build_binaries nginx nginx-daemon github.com/opfield/opfield/nginx-daemon/internal/daemon ;;
+    docker) build_binaries docker docker-daemon main ;;
+    monitoring) build_binaries monitoring monitoring-daemon main ;;
+    watchdog) build_binaries lease-watchdog lease-watchdog main ;;
+  esac
+}
+
+publish_component() {
+  local binary arch
+  local assets=("${build_dir}/checksums.txt")
+  local binaries=("$(component_binary)")
+  if [[ "$RELEASE_COMPONENT" == "relay" ]]; then
+    binaries+=(relay-worker)
+    assets=("${signed_dir}/relay-image.update.json" "${assets[@]}")
+  fi
+  for arch in amd64 arm64; do
+    for binary in "${binaries[@]}"; do
+      assets+=("${build_dir}/${binary}-linux-${arch}" "${signed_dir}/${binary}-linux-${arch}.update.json")
+      if signing_enabled; then
+        assets+=("${build_dir}/${binary}-linux-${arch}.spdx.json")
+      fi
     done
+  done
+  if [[ "$RELEASE_COMPONENT" == "relay" ]] && signing_enabled; then
+    # A multi-platform image writes one SBOM per platform (<name>-<tag>-<os>-<arch>.spdx.json).
+    assets+=("${build_dir}/relay-${tag}"*.spdx.json "${build_dir}/secure-link-connector-${tag}"*.spdx.json)
+  fi
+
+  prepare_release "$(component_label) ${RELEASE_VERSION}" "Released with Opfield ${RELEASE_VERSION}."
+  if [[ "$release_already_published" -eq 1 ]]; then
+    complete_release "${assets[@]}"
+    return
+  fi
+  if [[ "$RELEASE_COMPONENT" == "relay" ]]; then
+    local relay_digest
+    relay_digest=$(<"${build_dir}/relay-image.digest")
+    docker_login
+    tag_image "${opfield_image}/relay" "$relay_digest" "$RELEASE_VERSION"
+    if [[ "$RELEASE_PRERELEASE" != "true" ]]; then
+      tag_image "${opfield_image}/relay" "$relay_digest" latest
+    fi
   fi
   complete_release "${assets[@]}"
 }
 
-if [[ "$RELEASE_KIND" == "opfield" ]]; then
-  publish_opfield
-elif [[ "$RELEASE_COMPONENT" == "relay" ]]; then
-  publish_relay
-elif [[ "$RELEASE_COMPONENT" == "nginx" ]]; then
-  publish_daemon nginx nginx-daemon nginx "Opfield Nginx Daemon" github.com/opfield/opfield/nginx-daemon/internal/daemon
-elif [[ "$RELEASE_COMPONENT" == "docker" ]]; then
-  publish_daemon docker docker-daemon docker "Opfield Docker Daemon" main
-elif [[ "$RELEASE_COMPONENT" == "monitoring" ]]; then
-  publish_daemon monitoring monitoring-daemon monitoring "Opfield Monitoring Daemon" main
-elif [[ "$RELEASE_COMPONENT" == "watchdog" ]]; then
-  # The lease watchdog is released independently of docker-daemon (A12.5).
-  publish_daemon lease-watchdog lease-watchdog watchdog "Opfield Lease Watchdog" main
+if [[ "$phase" == "build" ]]; then
+  build_component
 else
-  printf 'Tag %s is not a supported Opfield release tag\n' "$tag" >&2
-  exit 1
+  publish_component
 fi

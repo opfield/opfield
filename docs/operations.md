@@ -218,6 +218,8 @@ Without `--email` the link is for the owner (the first administrator); `--email`
 
 Opfield and daemon automatic updates require signed release manifests. Release CI must have `UPDATE_SIGNING_PRIVATE_KEY_PEM_B64` set to a base64-encoded Ed25519 private key PEM. The corresponding public key is compiled into Opfield and daemon binaries.
 
+Only the signing jobs read the key: in `.github/workflows/release.yml` the jobs bound to the GitHub environment `release`, in `license-endpoints.yml` the job bound to `license-endpoints`; the commercial core repository signs in its own `release` environment. A signing job takes the files and digests its build job produced, restores no cache and runs only tools of `main` (`scripts/release/sign-release.sh`), never scripts of the tagged commit. Keep the secret in those environments, not at repository or organization level, with required reviewers on `release` and deployments limited to `v*` tags (`main` for `license-endpoints` and for the commercial repository, whose release workflow runs on `main`).
+
 If `UPDATE_SIGNING_PRIVATE_KEY_PEM_B64` is missing, Opfield and daemon release jobs fail instead of publishing unsigned automatic-update artifacts.
 
 ### Update signing trust and key rotation

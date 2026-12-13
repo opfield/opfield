@@ -4,17 +4,19 @@ name: Release
 # stamps the version and the backup runner, signs the digest, packages the commercial core and
 # publishes the release. Main CI already ran the light suite on the commit; stable tags add the
 # backup-runner smoke before the image becomes :latest.
+#
+# Each release runs in three jobs. The build job checks that the tag names a commit main CI passed before any script of
+# the checkout runs, and builds without secrets. The signing job is the only one bound to the environment `release`,
+# which holds the update signing key and COMMERCIAL_CI_TOKEN: it receives the build job's files and digests, restores
+# no cache and runs only tools of the default branch (scripts/release/sign-release.sh), never the tagged tree. The
+# publish job uploads the signed manifests and publishes the GitHub release.
 on:
   push:
     tags:
       - 'v*'
 
 permissions:
-  actions: read
-  contents: write
-  # Keyless image signing (scripts/release/supply-chain.sh), only used when SIGN_IMAGES is true.
-  id-token: write
-  packages: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -41,20 +43,21 @@ jobs:
       endsWith(github.ref_name, '-docker') || endsWith(github.ref_name, '-monitoring') ||
       endsWith(github.ref_name, '-watchdog')) }}
     runs-on: ubuntu-latest
-    # The commercial core run, with its own verification when the CI marker is missing, is part of it.
-    timeout-minutes: 90
-    # The update signing key and COMMERCIAL_CI_TOKEN live in this environment.
-    environment: release
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      # Keyless image signing (scripts/release/supply-chain.sh), only used when SIGN_IMAGES is true.
+      id-token: write
+      packages: write
     env:
       GH_TOKEN: ${{ github.token }}
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
     steps:
       - name: Check out tagged revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: '24.22.1'
 
       # Before any script of the checkout runs: the tag must name a commit main CI passed.
       - name: Require successful main CI
@@ -74,6 +77,11 @@ jobs:
           echo "Main CI run ${run_id} passed for ${sha}"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
           echo "runner_tree=$(git rev-parse "${sha}:packages/daemons/backup-runner")" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24.22.1'
 
       - name: Resolve tag
         id: tag
@@ -100,21 +108,8 @@ jobs:
             exit 1
           fi
 
-      - name: Resolve image repositories
-        run: |
-          source scripts/release/image-repositories.sh
-          echo "OPFIELD_SIGNED_IMAGE=${OPFIELD_SIGNED_IMAGE}" >> "$GITHUB_ENV"
-          echo "Repository ${OPFIELD_IMAGE}, manifests name ${OPFIELD_SIGNED_IMAGE}"
-
       - name: Verify product continuity grant
         run: node scripts/verify-continuity-grant.mjs
-
-      # No module or build cache in a job that signs.
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        with:
-          go-version: '1.26.12'
-          cache: false
 
       - name: Log in to GHCR
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f
@@ -143,7 +138,7 @@ jobs:
           RUNNER_IMAGE: ${{ steps.images.outputs.runner }}
         run: |
           context="${RUNNER_TEMP}/stamp"
-          mkdir -p "$context"
+          mkdir -p "$context" "${RUNNER_TEMP}/release"
           node scripts/bundle-backup-runner.mjs "$GITHUB_REF_NAME" "$RUNNER_IMAGE" "${context}/backup-runner-image.json"
           docker buildx build \
             --file docker/release.Dockerfile \
@@ -157,6 +152,7 @@ jobs:
             --push "$context"
           digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "${RUNNER_TEMP}/image.metadata.json")
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$digest" > "${RUNNER_TEMP}/release/opfield-image.digest"
           docker buildx imagetools create --tag "${OPFIELD_IMAGE}/backup-runner:${GITHUB_REF_NAME}" "$RUNNER_IMAGE"
           echo "Published ${OPFIELD_IMAGE}@${digest}"
 
@@ -170,7 +166,7 @@ jobs:
           DIGEST: ${{ steps.image.outputs.digest }}
           RUNNER_IMAGE: ${{ steps.images.outputs.runner }}
         run: |
-          sboms="${RUNNER_TEMP}/sboms"
+          sboms="${RUNNER_TEMP}/release/sboms"
           mkdir -p "$sboms"
           scripts/release/supply-chain.sh sign "${OPFIELD_IMAGE}@${DIGEST}" \
             --sbom "${sboms}/opfield-${GITHUB_REF_NAME}.spdx.json"
@@ -184,41 +180,67 @@ jobs:
           RUNNER_IMAGE: ${{ steps.images.outputs.runner }}
         run: node scripts/test-backup-runner-release.mjs "${OPFIELD_IMAGE}@${DIGEST}" "$RUNNER_IMAGE"
 
-      - name: Sign update manifest
-        env:
-          UPDATE_SIGNING_PRIVATE_KEY_PEM_B64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 }}
-          DIGEST: ${{ steps.image.outputs.digest }}
-          SHA: ${{ steps.commit.outputs.sha }}
-        run: |
-          test -n "${UPDATE_SIGNING_PRIVATE_KEY_PEM_B64}" || {
-            echo 'UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 is required' >&2
-            exit 1
-          }
-          ./scripts/sync-update-trust-anchor.sh
-          source scripts/legacy-compat.sh
-          (
-            cd packages/daemons
-            go run ./shared/cmd/update-trust sign \
-              --kind opfield-image \
-              --version "$GITHUB_REF_NAME" \
-              --tag "$GITHUB_REF_NAME" \
-              --image "$OPFIELD_SIGNED_IMAGE" \
-              --digest "$DIGEST" \
-              --git-commit-sha "$SHA" \
-              --git-pipeline-id "$GITHUB_RUN_ID" \
-              --out ../../opfield-image.update.json
-          )
-          # legacy-name: the same manifest under the name updaters before 2.12.6 download — remove after every install
-          # runs v2.12.6
-          cp opfield-image.update.json "$LEGACY_APP_IMAGE_MANIFEST_ASSET"
-
       # Witness process binaries (a Keeper voter relays run for availability sets) ship with the
       # Opfield release, signed as kind witness-binary; relays fetch them through the update Worker.
-      - name: Build and sign witness artifacts
+      - name: Extract the witness binaries
+        env:
+          WITNESS_DRY_RUN: '1'
+        run: scripts/release/witness-artifacts.sh "$GITHUB_REF_NAME" "${RUNNER_TEMP}/release/witness-artifacts"
+
+      # Every installer the node setup commands of this release download, with their checksums.
+      - name: Stage the installers
+        run: scripts/stage-installers.sh "$GITHUB_REF_NAME" "${RUNNER_TEMP}/release/installers"
+
+      - name: Hand the build to the signing job
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: opfield-release-build
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 7
+
+  opfield-sign:
+    name: Sign the Opfield release
+    needs: opfield
+    runs-on: ubuntu-latest
+    # The commercial core run, with its own verification when the CI marker is missing, is part of it.
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      # Tools of the default branch only: nothing of the tagged tree runs where the key is.
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24.22.1'
+
+      - name: Take the build
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: opfield-release-build
+          path: ${{ runner.temp }}/release
+
+      - name: Sign the update manifests
         env:
           UPDATE_SIGNING_PRIVATE_KEY_PEM_B64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 }}
-          GIT_COMMIT_SHA: ${{ steps.commit.outputs.sha }}
-        run: scripts/release/witness-artifacts.sh "$GITHUB_REF_NAME" "${RUNNER_TEMP}/witness-artifacts"
+          GIT_COMMIT_SHA: ${{ needs.opfield.outputs.sha }}
+          GIT_PIPELINE_ID: ${{ github.run_id }}
+        run: |
+          echo "Signing tools from $(git rev-parse HEAD)"
+          scripts/release/sign-release.sh "$GITHUB_REF_NAME" "${RUNNER_TEMP}/release" "${RUNNER_TEMP}/signed"
 
       # The signed list of license service addresses (config/license-service.json) installations fetch daily; the
       # update Worker serves it from the latest stable release until .github/workflows/license-endpoints.yml re-signs a
@@ -227,49 +249,15 @@ jobs:
         if: ${{ vars.LICENSE_ENDPOINTS_PUBLISH == 'true' }}
         env:
           UPDATE_SIGNING_PRIVATE_KEY_PEM_B64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 }}
-        run: node scripts/release/license-endpoints.mjs "${RUNNER_TEMP}/license-endpoints/license-endpoints.json"
+        run: node scripts/release/license-endpoints.mjs "${RUNNER_TEMP}/signed/license-endpoints.json"
 
-      - name: Prepare the draft GitHub release
-        env:
-          RELEASE_PRERELEASE: ${{ steps.tag.outputs.prerelease }}
-        run: |
-          git for-each-ref "refs/tags/${GITHUB_REF_NAME}" --format='%(contents)' | awk '/^[[:space:]]*$/ || /^(- |  )/ { print; next } { print "- " $0 }' > release-notes.md
-          if ! grep -q '[^[:space:]]' release-notes.md; then
-            printf -- '- Maintenance release.\n' > release-notes.md
-          fi
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
-            args=(--title "Opfield ${GITHUB_REF_NAME}" --notes-file release-notes.md)
-            if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
-              args+=(--prerelease --latest=false)
-            else
-              args+=(--prerelease=false)
-            fi
-            gh release edit "$GITHUB_REF_NAME" "${args[@]}"
-          else
-            args=(--draft --verify-tag --title "Opfield ${GITHUB_REF_NAME}" --notes-file release-notes.md)
-            if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
-              args+=(--prerelease --latest=false)
-            fi
-            gh release create "$GITHUB_REF_NAME" "${args[@]}"
-          fi
-          # Every installer the node setup commands of this release download, with their checksums.
-          installers_dir="${RUNNER_TEMP}/installers"
-          scripts/stage-installers.sh "$GITHUB_REF_NAME" "$installers_dir"
-          source scripts/legacy-compat.sh
-          assets=(CONTINUITY-GRANT.md opfield-image.update.json "$LEGACY_APP_IMAGE_MANIFEST_ASSET" "$installers_dir"/* "${RUNNER_TEMP}/witness-artifacts"/*)
-          license_endpoints="${RUNNER_TEMP}/license-endpoints/license-endpoints.json"
-          if [[ -f "$license_endpoints" ]]; then
-            assets+=("$license_endpoints")
-          fi
-          if [[ -d "${RUNNER_TEMP}/sboms" ]]; then
-            assets+=("${RUNNER_TEMP}/sboms"/*.spdx.json)
-          fi
-          gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
-          uploaded=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')
-          for asset in "${assets[@]}"; do
-            grep -Fxq "$(basename "$asset")" <<<"$uploaded"
-          done
+      - name: Hand the signed manifests to the publish job
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: opfield-release-signed
+          path: ${{ runner.temp }}/signed
+          if-no-files-found: error
+          retention-days: 7
 
       # Packages the commercial core against this exact release and waits for it: that run installs
       # the core on the license server, so paid installs can update as soon as the release is public.
@@ -299,22 +287,58 @@ jobs:
           test -n "$run_id" || { echo '::error::The commercial core run did not start' >&2; exit 1; }
           echo "Commercial core run ${run_id} (private)"
           if ! gh run watch "$run_id" --repo "$COMMERCIAL_REPOSITORY" --interval 10 --exit-status > /dev/null; then
-            echo "::error::The commercial core run ${run_id} failed; the release stays a draft" >&2
+            echo "::error::The commercial core run ${run_id} failed; the release stays unpublished" >&2
             exit 1
           fi
 
+  opfield-publish:
+    name: Publish the Opfield release
+    needs: [opfield, opfield-sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_PRERELEASE: ${{ needs.opfield.outputs.prerelease }}
+    steps:
+      - name: Check out tagged revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Take the build
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: opfield-release-build
+          path: ${{ runner.temp }}/release
+
+      - name: Take the signed manifests
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: opfield-release-signed
+          path: ${{ runner.temp }}/signed
+
+      - name: Prepare the draft GitHub release
+        run: scripts/release/opfield-release-assets.sh "$GITHUB_REF_NAME" "${RUNNER_TEMP}/release" "${RUNNER_TEMP}/signed"
+
+      - name: Log in to GHCR
+        if: ${{ needs.opfield.outputs.prerelease != 'true' }}
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_PUSH_TOKEN || github.token }}
+
       - name: Point latest at the release image
-        if: ${{ steps.tag.outputs.prerelease != 'true' }}
-        env:
-          DIGEST: ${{ steps.image.outputs.digest }}
+        if: ${{ needs.opfield.outputs.prerelease != 'true' }}
         run: |
           # latest is the signed release digest itself.
-          skopeo copy --all --preserve-digests "docker://${OPFIELD_IMAGE}@${DIGEST}" "docker://${OPFIELD_IMAGE}:latest"
+          digest=$(<"${RUNNER_TEMP}/release/opfield-image.digest")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          skopeo copy --all --preserve-digests "docker://${OPFIELD_IMAGE}@${digest}" "docker://${OPFIELD_IMAGE}:latest"
 
       # A stable Opfield release is the repository's Latest: releases/latest/download serves its installers.
       - name: Publish GitHub release
-        env:
-          RELEASE_PRERELEASE: ${{ steps.tag.outputs.prerelease }}
         run: |
           if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
             gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
@@ -322,7 +346,7 @@ jobs:
             gh release edit "$GITHUB_REF_NAME" --draft=false --latest
           fi
 
-  component-release:
+  component-build:
     name: Component release
     if: >-
       ${{ endsWith(github.ref_name, '-relay') || endsWith(github.ref_name, '-nginx') ||
@@ -330,19 +354,27 @@ jobs:
       endsWith(github.ref_name, '-watchdog') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # The update signing key lives in this environment.
-    environment: release
+    permissions:
+      actions: read
+      contents: read
+      # Keyless image signing (scripts/release/supply-chain.sh), only used when SIGN_IMAGES is true.
+      id-token: write
+      packages: write
     env:
       GH_TOKEN: ${{ github.token }}
       GHCR_PUSH_TOKEN: ${{ secrets.GHCR_PUSH_TOKEN }}
-      UPDATE_SIGNING_PRIVATE_KEY_PEM_B64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 }}
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      published: ${{ steps.build.outputs.published }}
     steps:
       - name: Check out tagged revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
 
+      # Before any script of the checkout runs: the tag must name a commit main CI passed.
       - name: Require successful main CI
+        id: commit
         run: |
           sha=$(git rev-parse "${GITHUB_REF_NAME}^{commit}")
           run_id=$(
@@ -353,8 +385,9 @@ jobs:
             echo "::error::No successful main CI run exists for ${sha}" >&2
             exit 1
           fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
-      # No module or build cache in a job that signs.
+      # No module or build cache: what this job builds is signed next.
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
@@ -365,5 +398,101 @@ jobs:
         if: ${{ env.SIGN_IMAGES == 'true' }}
         run: scripts/release/supply-chain.sh install
 
-      - name: Build, sign, publish, and release component
-        run: scripts/github-release.sh
+      - name: Build the component
+        id: build
+        run: |
+          scripts/github-release.sh build "${RUNNER_TEMP}/release"
+          if [[ -f "${RUNNER_TEMP}/release/published" ]]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Hand the build to the signing job
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: component-release-build
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 7
+
+  component-sign:
+    name: Sign the component release
+    needs: component-build
+    if: ${{ needs.component-build.outputs.published != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      # Tools of the default branch only: nothing of the tagged tree runs where the key is.
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Take the build
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: component-release-build
+          path: ${{ runner.temp }}/release
+
+      - name: Sign the update manifests
+        env:
+          UPDATE_SIGNING_PRIVATE_KEY_PEM_B64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 }}
+          GIT_COMMIT_SHA: ${{ needs.component-build.outputs.sha }}
+          GIT_PIPELINE_ID: ${{ github.run_id }}
+        run: |
+          echo "Signing tools from $(git rev-parse HEAD)"
+          scripts/release/sign-release.sh "$GITHUB_REF_NAME" "${RUNNER_TEMP}/release" "${RUNNER_TEMP}/signed"
+
+      - name: Hand the signed manifests to the publish job
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: component-release-signed
+          path: ${{ runner.temp }}/signed
+          if-no-files-found: error
+          retention-days: 7
+
+  component-publish:
+    name: Publish the component release
+    needs: [component-build, component-sign]
+    # A release published by an earlier run is only checked.
+    if: >-
+      ${{ !cancelled() && needs.component-build.result == 'success' &&
+      (needs.component-sign.result == 'success' || needs.component-sign.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GHCR_PUSH_TOKEN: ${{ secrets.GHCR_PUSH_TOKEN }}
+    steps:
+      - name: Check out tagged revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Take the build
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: component-release-build
+          path: ${{ runner.temp }}/release
+
+      - name: Take the signed manifests
+        if: ${{ needs.component-sign.result == 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: component-release-signed
+          path: ${{ runner.temp }}/signed
+
+      - name: Publish the component
+        run: scripts/github-release.sh publish "${RUNNER_TEMP}/release" "${RUNNER_TEMP}/signed"
