@@ -198,10 +198,25 @@ export function reportedPolicySigningKeyIds(
   reported: string[] | undefined,
   state: string
 ): string[] {
-  const ids = reported ?? [];
+  const ids = boundedPolicySigningKeyIds(reported ?? []);
   const uninformative = ids.length === 0 || state === 'offline' || state === 'error';
   if (uninformative && previous && previous.length > 0) return previous;
   return ids;
+}
+
+/** A relay trusts a handful of policy signing keys; more ids than this in one report are not stored. */
+export const MAX_REPORTED_POLICY_SIGNING_KEY_IDS = 64;
+/** Key ids are short; a longer string is not a key id. */
+export const MAX_POLICY_SIGNING_KEY_ID_LENGTH = 128;
+
+/** The first distinct well-sized key ids of a report, at most MAX_REPORTED_POLICY_SIGNING_KEY_IDS. */
+function boundedPolicySigningKeyIds(reported: readonly unknown[]): string[] {
+  const ids = new Set<string>();
+  for (const id of reported) {
+    if (ids.size >= MAX_REPORTED_POLICY_SIGNING_KEY_IDS) break;
+    if (typeof id === 'string' && id.length > 0 && id.length <= MAX_POLICY_SIGNING_KEY_ID_LENGTH) ids.add(id);
+  }
+  return [...ids];
 }
 
 export interface RelayPolicyTrustAnchor {

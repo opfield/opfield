@@ -1,6 +1,7 @@
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  MAX_REPORTED_POLICY_SIGNING_KEY_IDS,
   RelayPolicySigningKeyService,
   relayPolicySigningKeyInternals,
   reportedPolicySigningKeyIds,
@@ -290,6 +291,16 @@ describe('Relay status report key ids', () => {
     expect(reportedPolicySigningKeyIds(['old'], ['old', 'current'], 'ready')).toEqual(['old', 'current']);
     expect(reportedPolicySigningKeyIds(undefined, [], 'offline')).toEqual([]);
     expect(reportedPolicySigningKeyIds(undefined, ['current'], 'ready')).toEqual(['current']);
+  });
+
+  it('stores at most the capped number of distinct, well-sized key ids', () => {
+    const many = Array.from({ length: 100_000 }, (_, index) => `key-${index % 1000}`);
+    const stored = reportedPolicySigningKeyIds(undefined, many, 'ready');
+    expect(stored).toHaveLength(MAX_REPORTED_POLICY_SIGNING_KEY_IDS);
+    expect(new Set(stored).size).toBe(stored.length);
+    expect(reportedPolicySigningKeyIds(undefined, ['k'.repeat(10_000), 'current', 'current'], 'ready')).toEqual([
+      'current',
+    ]);
   });
 });
 

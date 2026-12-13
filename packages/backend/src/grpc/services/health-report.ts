@@ -263,6 +263,11 @@ export function dockerEngineHealth(report: unknown): { dockerEngine?: NodeDocker
   };
 }
 
+/** A host has a few SSH host keys (one per algorithm); more are not stored. */
+export const MAX_SSH_HOST_KEY_FINGERPRINTS = 16;
+/** "SHA256:" and 43 base64 characters; a longer string is not a fingerprint. */
+const MAX_SSH_HOST_KEY_FINGERPRINT_LENGTH = 64;
+
 /**
  * The SHA256 fingerprints of the node's SSH host keys (HealthReport.ssh_host_key_fingerprints of daemons of 2.12.3 and
  * later). Stored with the report so an SSH connector pinned to a node's host key is refused, whatever address reaches
@@ -271,12 +276,17 @@ export function dockerEngineHealth(report: unknown): { dockerEngine?: NodeDocker
 export function sshHostKeyFingerprintsHealth(report: unknown): { sshHostKeyFingerprints?: string[] } {
   const raw = (report as { sshHostKeyFingerprints?: unknown } | null | undefined)?.sshHostKeyFingerprints;
   if (!Array.isArray(raw)) return {};
-  const fingerprints = [
-    ...new Set(
-      raw.filter(
-        (value): value is string => typeof value === 'string' && value.startsWith('SHA256:') && value.length > 7
-      )
-    ),
-  ];
-  return fingerprints.length > 0 ? { sshHostKeyFingerprints: fingerprints } : {};
+  const fingerprints = new Set<string>();
+  for (const value of raw) {
+    if (fingerprints.size >= MAX_SSH_HOST_KEY_FINGERPRINTS) break;
+    if (
+      typeof value === 'string' &&
+      value.startsWith('SHA256:') &&
+      value.length > 7 &&
+      value.length <= MAX_SSH_HOST_KEY_FINGERPRINT_LENGTH
+    ) {
+      fingerprints.add(value);
+    }
+  }
+  return fingerprints.size > 0 ? { sshHostKeyFingerprints: [...fingerprints] } : {};
 }

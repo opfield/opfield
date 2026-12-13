@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
 export interface RelayedLogEntry {
@@ -39,6 +40,8 @@ logRelay.setMaxListeners(100);
 
 const NGINX_LOG_BUFFER_SIZE = 300;
 const nginxLogBuffers = new Map<string, RelayedLogEntry[]>();
+/** Per host: the digest of each buffered entry, in buffer order. */
+const nginxLogKeys = new Map<string, Map<string, RelayedLogEntry>>();
 export const LOG_HISTORY_MAX_KEYS = 1024;
 export const LOG_HISTORY_IDLE_TTL_MS = 60 * 60 * 1000;
 const historyActivity = new Map<string, number>();
@@ -46,8 +49,10 @@ let historySweep: ReturnType<typeof setInterval> | null = null;
 
 function evictHistory(key: string): void {
   historyActivity.delete(key);
-  if (key.startsWith('nginx:')) nginxLogBuffers.delete(key.slice(6));
-  else daemonLogBuffers.delete(key.slice(7));
+  if (key.startsWith('nginx:')) {
+    nginxLogBuffers.delete(key.slice(6));
+    nginxLogKeys.delete(key.slice(6));
+  } else daemonLogBuffers.delete(key.slice(7));
 }
 
 function pruneHistory(): void {
@@ -97,13 +102,29 @@ logRelay.on('log', (entry: RelayedLogEntry) => {
     buf = [];
     nginxLogBuffers.set(entry.hostId, buf);
   }
-  const key = nginxLogEntryKey(entry);
-  if (buf.some((item) => nginxLogEntryKey(item) === key)) return;
+  let seen = nginxLogKeys.get(entry.hostId);
+  if (!seen) {
+    seen = new Map();
+    nginxLogKeys.set(entry.hostId, seen);
+  }
+  // A digest per buffered entry: one lookup per entry instead of comparing it with the whole buffer.
+  const key = createHash('sha256').update(nginxLogEntryKey(entry)).digest('base64');
+  if (seen.has(key)) return;
   buf.push(entry);
+  seen.set(key, entry);
   if (buf.length > NGINX_LOG_BUFFER_SIZE) {
-    buf.splice(0, buf.length - NGINX_LOG_BUFFER_SIZE);
+    for (const dropped of buf.splice(0, buf.length - NGINX_LOG_BUFFER_SIZE)) forgetNginxLogKey(seen, dropped);
   }
 });
+
+function forgetNginxLogKey(seen: Map<string, RelayedLogEntry>, dropped: RelayedLogEntry): void {
+  for (const [key, entry] of seen) {
+    if (entry === dropped) {
+      seen.delete(key);
+      return;
+    }
+  }
+}
 
 /** Get buffered nginx logs for a proxy host. */
 export function getNginxLogHistory(hostId: string): RelayedLogEntry[] {
@@ -113,6 +134,7 @@ export function getNginxLogHistory(hostId: string): RelayedLogEntry[] {
 
 export function resetNginxLogHistoryForTest(): void {
   nginxLogBuffers.clear();
+  nginxLogKeys.clear();
   daemonLogBuffers.clear();
   historyActivity.clear();
   if (historySweep) clearInterval(historySweep);

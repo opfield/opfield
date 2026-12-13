@@ -7,11 +7,21 @@ import type { LogStreamControl, LogStreamMessage } from '../generated/types.js';
 import { extractDaemonCertificateIdentity, normalizeCertificateSerial } from '../interceptors/auth.js';
 import { matchEnrolledNodeCertificate } from '../node-certificate.js';
 import type { GrpcServerDeps } from '../server.js';
+import { TokenBucket, weighsAtMost } from './daemon-message-bounds.js';
 
 const logger = createChildLogger('GrpcLogStream');
 const MAX_HOST_OWNERSHIP_CACHE_SIZE = 512;
 const HOST_OWNERSHIP_CACHE_TTL_MS = 5_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Distinct hosts a log stream may name that its node does not serve before the stream is closed. */
+export const MAX_UNKNOWN_HOST_IDS = 32;
+/** Host lookups one log stream may wait on at once; entries beyond them are dropped. */
+const MAX_HOST_LOOKUPS_IN_FLIGHT = 16;
+/** Log entries a stream may send at once, and how many more per second (only watched hosts are streamed). */
+const LOG_ENTRY_BURST = 5000;
+const LOG_ENTRIES_PER_SECOND = 1000;
+/** What one entry may weigh; nginx caps a request line far below this. */
+export const LOG_ENTRY_MAX_WEIGHT = 64 * 1024;
 
 type HostOwnershipCacheEntry = {
   allowed: boolean;
@@ -109,13 +119,47 @@ export function createLogStreamHandlers(deps: GrpcServerDeps) {
         logger.debug('Log stream associated with node', { nodeId });
 
         const hostOwnershipCache = new Map<string, HostOwnershipCacheEntry>();
+        const lookups = new Map<string, Promise<boolean | undefined>>();
+        const unknownHostIds = new Set<string>();
+        const entryRate = new TokenBucket(LOG_ENTRY_BURST, LOG_ENTRIES_PER_SECOND);
+        const warnedOnce = new Set<string>();
+        const warnOnce = (key: string, message: string, details: Record<string, unknown>) => {
+          if (warnedOnce.has(key) || warnedOnce.size >= MAX_UNKNOWN_HOST_IDS * 2) return;
+          warnedOnce.add(key);
+          logger.warn(message, { nodeId: authenticatedNodeId, ...details });
+        };
         const isCurrentLogStream = () => !!nodeId && !closed && deps.registry.getNode(nodeId)?.logStream === stream;
-        const isHostOwnedByNode = async (hostId: string): Promise<boolean> => {
+        // A daemon names the hosts it serves; one that keeps naming others is not served any longer.
+        const rejectHost = (hostId: string, message: string) => {
+          warnOnce(`host:${hostId}`, message, { hostId: hostId.slice(0, 64) });
+          if (unknownHostIds.has(hostId)) return;
+          unknownHostIds.add(hostId);
+          if (unknownHostIds.size >= MAX_UNKNOWN_HOST_IDS && !closed) {
+            closed = true;
+            logger.warn('Log stream closed: it named too many hosts the node does not serve', {
+              nodeId: authenticatedNodeId,
+            });
+            clearAssociatedLogStream();
+            stream.end();
+          }
+        };
+        /** Whether the node serves the host; undefined while the stream already waits on its share of lookups. */
+        const isHostOwnedByNode = async (hostId: string): Promise<boolean | undefined> => {
           if (!UUID_RE.test(hostId)) return false;
           const now = Date.now();
           const cached = hostOwnershipCache.get(hostId);
           if (cached && cached.expiresAt > now) return cached.allowed;
           if (cached) hostOwnershipCache.delete(hostId);
+          const pending = lookups.get(hostId);
+          if (pending) return pending;
+          // Lookups wait on the database; a stream may hold only a few of them at once.
+          if (lookups.size >= MAX_HOST_LOOKUPS_IN_FLIGHT) return undefined;
+          const lookup = lookUpHost(hostId).finally(() => lookups.delete(hostId));
+          lookups.set(hostId, lookup);
+          return lookup;
+        };
+        const lookUpHost = async (hostId: string): Promise<boolean | undefined> => {
+          const now = Date.now();
           if (hostOwnershipCache.size >= MAX_HOST_OWNERSHIP_CACHE_SIZE) hostOwnershipCache.clear();
 
           try {
@@ -128,12 +172,11 @@ export function createLogStreamHandlers(deps: GrpcServerDeps) {
             hostOwnershipCache.set(hostId, { allowed, expiresAt: now + HOST_OWNERSHIP_CACHE_TTL_MS });
             return allowed;
           } catch (error) {
-            logger.warn('Failed to verify nginx log host ownership', {
-              nodeId: authenticatedNodeId,
+            warnOnce('lookup-failed', 'Failed to verify nginx log host ownership', {
               hostId,
               error: error instanceof Error ? error.message : String(error),
             });
-            return false;
+            return undefined;
           }
         };
 
@@ -145,23 +188,27 @@ export function createLogStreamHandlers(deps: GrpcServerDeps) {
           }
           if (msg.subscribeAck) {
             const hostId = msg.subscribeAck.hostId;
-            if (!(await isHostOwnedByNode(hostId))) {
-              logger.warn('Rejected nginx log subscribe ack for host not owned by node', {
-                nodeId: authenticatedNodeId,
-                hostId,
-              });
+            const owned = await isHostOwnedByNode(hostId);
+            if (!owned) {
+              if (owned === false) rejectHost(hostId, 'Rejected nginx log subscribe ack for host not owned by node');
               return;
             }
             if (!isCurrentLogStream()) return;
             logger.debug('Log subscribe ack', { nodeId: authenticatedNodeId, hostId });
             logRelay.emit(NGINX_LOG_SUBSCRIBE_ACK_EVENT, { nodeId: authenticatedNodeId, hostId });
           } else if (msg.entry) {
+            if (!entryRate.take()) {
+              warnOnce('entry-rate', 'Dropped nginx log entries over the rate of a log stream', {});
+              return;
+            }
+            if (!weighsAtMost(msg.entry, LOG_ENTRY_MAX_WEIGHT)) {
+              warnOnce('entry-size', 'Dropped nginx log entries over their size', {});
+              return;
+            }
             const hostId = msg.entry.hostId;
-            if (!(await isHostOwnedByNode(hostId))) {
-              logger.warn('Rejected nginx log entry for host not owned by node', {
-                nodeId: authenticatedNodeId,
-                hostId,
-              });
+            const owned = await isHostOwnedByNode(hostId);
+            if (!owned) {
+              if (owned === false) rejectHost(hostId, 'Rejected nginx log entry for host not owned by node');
               return;
             }
             if (!isCurrentLogStream()) return;

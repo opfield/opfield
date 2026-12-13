@@ -10,7 +10,7 @@ import { createChildLogger } from '@/lib/logger.js';
 import { isMinorCompatible } from '@/lib/semver.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { syncAccessPolicyToNode } from '@/modules/access-signin/access-policy-sync.js';
-import { DockerRuntimeStatusSchema } from '@/modules/docker/docker.schemas.js';
+import { DOCKER_RUNTIME_MESSAGE_MAX_LENGTH, DockerRuntimeStatusSchema } from '@/modules/docker/docker.schemas.js';
 import { DockerBuildService } from '@/modules/docker/docker-build.service.js';
 import { DomainsService } from '@/modules/domains/domain.service.js';
 import { ingressHealthFromProto } from '@/modules/ingress-groups/ingress-health.js';
@@ -34,8 +34,10 @@ import { servedRelayServiceEndpoint } from '@/services/relay-service-endpoint.js
 import { sendControlPlanePins } from '../control-plane-pins.js';
 import type { DaemonMessage, OpfieldCommand } from '../generated/types.js';
 import { extractDaemonCertificateIdentity, normalizeCertificateSerial } from '../interceptors/auth.js';
+import { raiseReceiveLimit } from '../interceptors/receive-limit.js';
 import { matchEnrolledNodeCertificate, promotePendingNodeCertificate } from '../node-certificate.js';
 import type { GrpcServerDeps } from '../server.js';
+import { createDaemonMessageGate } from './daemon-message-bounds.js';
 import {
   decodeHealthDiskMounts,
   dockerEngineHealth,
@@ -102,7 +104,7 @@ export function mapDockerRuntimeStatus(raw: DaemonMessage['dockerRuntimeStatus']
     installedVersion: raw.installedVersion || undefined,
     targetVersion: raw.targetVersion || undefined,
     reasonCode: raw.reasonCode || undefined,
-    message: raw.message || undefined,
+    message: raw.message?.slice(0, DOCKER_RUNTIME_MESSAGE_MAX_LENGTH) || undefined,
     checkedAt: Number.isFinite(checkedAtMs) ? new Date(checkedAtMs).toISOString() : undefined,
     remoteInstallable: Boolean(raw.remoteInstallable),
     localInstallCommand: raw.localInstallCommand
@@ -716,6 +718,8 @@ export function createControlHandlers(deps: GrpcServerDeps) {
             nodeId = claimedNodeId;
             registering = false;
             clearPendingCommandRegistration(claimedNodeId, registrationToken);
+            // Until now the stream took 1 MiB per message; command results may be larger.
+            raiseReceiveLimit(stream);
             if (droppedDuringRegistration > 0) {
               logger.warn('Dropped daemon messages that exceeded the registration buffer', {
                 nodeId: claimedNodeId,
@@ -1562,8 +1566,10 @@ export function createControlHandlers(deps: GrpcServerDeps) {
 
       // Not tracked for shutdown: a message may await a long build rollout, which the orchestration
       // drain already bounds and durable recovery resumes; its periodic state is re-sent on reconnect.
+      const admitDaemonMessage = createDaemonMessageGate(() => ({ nodeId }));
       stream.on('data', (msg: DaemonMessage) => {
-        void handleMessage(msg);
+        const verdict = admitDaemonMessage(msg);
+        if (verdict.accepted) void handleMessage(verdict.message);
       });
 
       const handleDisconnect = async (details: Record<string, unknown>) => {

@@ -1,6 +1,12 @@
 import * as grpc from '@grpc/grpc-js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ANONYMOUS_MAX_MESSAGE_BYTES, receiveLimitInterceptor } from './receive-limit.js';
+import {
+  ANONYMOUS_MAX_MESSAGE_BYTES,
+  REGISTRATION_MAX_MESSAGE_BYTES,
+  raiseReceiveLimit,
+  receiveLimitInterceptor,
+  STREAM_MAX_MESSAGE_BYTES,
+} from './receive-limit.js';
 
 const identity = (value: Buffer) => value;
 const unary = {
@@ -129,19 +135,50 @@ describe('receive limit of a call with a client certificate', () => {
     maxReceiveMessageSize: BIG,
     stream: { session: { socket: { authorized, getPeerCertificate: () => ({}) } } },
   });
-  const limitFor = (descriptor: { requestStream: boolean }, call: ReturnType<typeof callOf>) => {
-    receiveLimitInterceptor(BIG)(descriptor as never, call as never);
+  const COMMAND_STREAM = '/opfield.v1.NodeControl/CommandStream';
+  const intercept = (descriptor: { requestStream: boolean; path?: string }, call: ReturnType<typeof callOf>) =>
+    receiveLimitInterceptor(BIG)({ path: '/opfield.v1.LogStream/StreamLogs', ...descriptor } as never, call as never);
+  const limitOf = (call: ReturnType<typeof callOf>) => {
     // The decoder checks the wire size, the call the decompressed size: both follow the same limit.
     expect(call.maxReceiveMessageSize).toBe(call.decoder.maxReadMessageLength);
     return call.decoder.maxReadMessageLength;
   };
+  const limitFor = (descriptor: { requestStream: boolean; path?: string }, call: ReturnType<typeof callOf>) => {
+    intercept(descriptor, call);
+    return limitOf(call);
+  };
 
-  it('keeps the large limit for a stream whose client certificate was verified', () => {
-    expect(limitFor({ requestStream: true }, callOf(true))).toBe(BIG);
+  it('holds a command stream to 1 MiB until its registration succeeded, then takes the large limit', () => {
+    const call = callOf(true);
+    const intercepted = intercept({ requestStream: true, path: COMMAND_STREAM }, call);
+    expect(limitOf(call)).toBe(REGISTRATION_MAX_MESSAGE_BYTES);
+    // The handler's stream holds the call the interceptor returned.
+    expect(raiseReceiveLimit({ call: intercepted })).toBe(true);
+    expect(limitOf(call)).toBe(BIG);
+  });
+
+  it('holds the command stream of the legacy package name to the same limits', () => {
+    const call = callOf(true);
+    const intercepted = intercept({ requestStream: true, path: '/nginxproxy.v1.NodeControl/CommandStream' }, call);
+    expect(limitOf(call)).toBe(REGISTRATION_MAX_MESSAGE_BYTES);
+    expect(raiseReceiveLimit({ call: intercepted })).toBe(true);
+    expect(limitOf(call)).toBe(BIG);
+  });
+
+  it('holds every other stream with a verified certificate to the stream limit, which no registration raises', () => {
+    const call = callOf(true);
+    const intercepted = intercept({ requestStream: true, path: '/opfield.v1.MigrationTransfer/Transfer' }, call);
+    expect(limitOf(call)).toBe(STREAM_MAX_MESSAGE_BYTES);
+    expect(raiseReceiveLimit({ call: intercepted })).toBe(false);
+    expect(limitOf(call)).toBe(STREAM_MAX_MESSAGE_BYTES);
   });
 
   it.each([false, undefined])('narrows a stream whose client certificate is not verified (%s)', (authorized) => {
-    expect(limitFor({ requestStream: true }, callOf(authorized))).toBe(ANONYMOUS_MAX_MESSAGE_BYTES);
+    const call = callOf(authorized);
+    const intercepted = intercept({ requestStream: true, path: COMMAND_STREAM }, call);
+    expect(limitOf(call)).toBe(ANONYMOUS_MAX_MESSAGE_BYTES);
+    expect(raiseReceiveLimit({ call: intercepted })).toBe(false);
+    expect(limitOf(call)).toBe(ANONYMOUS_MAX_MESSAGE_BYTES);
   });
 
   it('narrows a unary call even with a verified certificate', () => {

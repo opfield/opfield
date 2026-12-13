@@ -63,16 +63,19 @@ export const DockerRuntimeInstallStepSchema = z.enum([
   'verifying_runtime',
 ]);
 
+/** A daemon's runtime message (often an error text) is cut to this before it is stored. */
+export const DOCKER_RUNTIME_MESSAGE_MAX_LENGTH = 1000;
+
 export const DockerRuntimeStatusSchema = z
   .object({
     state: z.enum(['healthy', 'installable', 'unsupported', 'unknown', 'installing', 'failed']),
-    installedVersion: z.string().trim().min(1).optional(),
-    targetVersion: z.string().trim().min(1).optional(),
-    reasonCode: z.string().trim().min(1).optional(),
-    message: z.string().trim().min(1).optional(),
+    installedVersion: z.string().trim().min(1).max(64).optional(),
+    targetVersion: z.string().trim().min(1).max(64).optional(),
+    reasonCode: z.string().trim().min(1).max(64).optional(),
+    message: z.string().trim().min(1).max(DOCKER_RUNTIME_MESSAGE_MAX_LENGTH).optional(),
     checkedAt: z.string().datetime(),
     remoteInstallable: z.boolean().default(false),
-    localInstallCommand: z.string().trim().min(1).optional(),
+    localInstallCommand: z.string().trim().min(1).max(2048).optional(),
     step: DockerRuntimeInstallStepSchema.optional(),
     progressPercent: z.number().int().min(0).max(100).optional(),
   })
