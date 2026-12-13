@@ -179,7 +179,7 @@ Nodes do not need inbound management ports. Public traffic ports, such as `80` a
 
 Opfield is secure by default:
 
-- User login supports OIDC, password, email codes, and passkeys. Local authentication requires verified SMTP delivery, and group MFA policy is enforced after the primary credential.
+- User login supports OIDC, password, email codes, and passkeys. Local authentication requires verified SMTP delivery, and group MFA policy is enforced after the primary credential (for OIDC sign-in, on the second factor the ID token proves).
 - Managed nodes connect outbound to Opfield over gRPC with mTLS. First enrollment requires a one-time token plus the generated Opfield gRPC certificate fingerprint, and the daemon verifies the Opfield TLS leaf before sending the token. After enrollment, daemon commands require a client certificate issued by Opfield's internal node CA.
 - Each node certificate is bound to a node identity. Opfield checks the mTLS certificate identity before accepting control streams, log streams, and certificate renewal requests.
 - Nodes do not need inbound management ports. Losing Opfield access does not stop existing nginx configs or Docker containers; it only pauses centralized control.

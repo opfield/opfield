@@ -184,7 +184,7 @@ Opfield раз в час проверяет свои сертификаты gRPC
 
 Opfield безопасен по умолчанию:
 
-- Вход поддерживает OIDC, пароль, email-коды и passkeys. Local authentication требует проверенной SMTP-доставки, а group MFA policy применяется после primary credential.
+- Вход поддерживает OIDC, пароль, email-коды и passkeys. Local authentication требует проверенной SMTP-доставки, а group MFA policy применяется после primary credential (для входа через OIDC — по второму фактору, который подтверждает ID token).
 - Managed nodes подключаются к Opfield исходяще по gRPC с mTLS. Первая регистрация требует одноразовый token и сгенерированный fingerprint gRPC-сертификата Opfield, а daemon проверяет TLS leaf Opfield перед отправкой token. После enrollment daemon-команды требуют client certificate, выпущенный внутренней node CA Opfield.
 - Каждый node certificate привязан к node identity. Opfield проверяет mTLS certificate identity перед приемом control streams, log streams и certificate renewal requests.
 - Узлам не нужны входящие management-порты. Потеря доступа к Opfield не останавливает существующие nginx configs или Docker containers; она только приостанавливает centralized control.

@@ -184,7 +184,7 @@ Opfield 每小时检查其 gRPC、web 和 local relay 证书，并在到期前 3
 
 Opfield 默认安全：
 
-- 用户登录支持 OIDC、password、email code 和 passkeys。Local authentication 需要已验证的 SMTP delivery，group MFA policy 会在 primary credential 后生效。
+- 用户登录支持 OIDC、password、email code 和 passkeys。Local authentication 需要已验证的 SMTP delivery，group MFA policy 会在 primary credential 后生效（OIDC 登录则依据 ID token 证明的第二因素）。
 - Managed nodes 通过 gRPC 和 mTLS outbound 连接 Opfield。首次 enrollment 需要一次性 token 和生成的 Opfield gRPC certificate fingerprint，daemon 会在发送 token 前验证 Opfield TLS leaf。Enrollment 完成后，daemon commands 需要由 Opfield internal node CA 签发的 client certificate。
 - 每个 node certificate 都绑定到一个 node identity。Opfield 在接受 control streams、log streams 和 certificate renewal requests 前会检查 mTLS certificate identity。
 - 节点不需要入站 management 端口。失去 Opfield 访问不会停止现有 nginx configs 或 Docker containers；它只会暂停 centralized control。

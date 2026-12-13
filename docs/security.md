@@ -60,6 +60,15 @@ Password, email-code and second-factor checks are limited per account on top of 
 
 Opfield binds OIDC users by the provider subject (`sub`) after first login. Manually pre-created users are initially claimed by matching the email asserted by the configured OIDC provider, so this flow assumes the provider is enterprise-controlled and authoritative for email assignment. Administrators can enable **Require verified OIDC email** to require `email_verified=true` for future auto-created users and pre-created user claims. Existing subject-bound users continue to authenticate by `sub`; when verified-email mode is enabled, Opfield does not replace a stored email with a changed unverified email claim.
 
+### Second factor for OIDC sign-in
+
+A permission group with **Require two-factor authentication** (`require2fa`) applies to OIDC users too. Opfield cannot enrol a local factor for them, so it checks the verified ID token of each OIDC sign-in of a user in such a group and refuses the sign-in (no session is created) unless the token proves a second factor:
+
+- **Opfield account** (the provider set up by the setup wizard or **Use Opfield account**, also one kept after the cloud link ended): the token's `acr` must be `urn:opfield:acr:mfa`, which the account portal sends only after an authenticator app code or a passkey with user verification. A token without `acr` (an account portal that predates it) proves nothing. The first refusal sends the browser back to the portal once with `acr_values=urn:opfield:acr:mfa`, so the portal asks for the second factor; if the token still proves none, the sign-in page says that a second factor at the sign-in provider is required.
+- **Another OIDC provider**: name the values that prove a second factor in **Settings > Authentication > OIDC provider**: **Second factor acr values** (the token's `acr` is one of them) and/or **Second factor amr values** (the token's `amr` holds one of them, for example `mfa`). With acr values set, the retry after a refusal asks the provider for them (`acr_values`). Without values the provider proves nothing, and members of such groups are refused unless **Trust the provider's sign-in for a required second factor** is on. That switch accepts the provider's sign-in as it is (enforce the second factor at the provider then). It is off for a provider configured from this release on, and on for a provider saved by an earlier release, so an upgrade locks nobody out; turn it off once the values are set. API and MCP: `secondFactorAcrValues`, `secondFactorAmrValues` and `trustProviderSecondFactor` in the `oidc` object of the auth settings update; the switch is ignored for the Opfield account.
+
+Users whose groups do not require a second factor sign in as before. A sign-in whose token proves a second factor counts as satisfying MFA for its session. An OIDC session whose sign-in proved none (and whose provider is not trusted) is held to the rule like a local one: when a group of the user starts requiring a second factor, the session ends after the configured grace period and the next sign-in is checked. OIDC sessions from an earlier release keep running until they expire. New installations set up with the Opfield account require a second factor of the `system-admin` group; existing installations are not changed, so the rule applies only where a group already has it on. A locked-out administrator uses the admin recovery command.
+
 ## Node Trust Uses PKI And mTLS
 
 Managed hosts run small daemons for nginx, Docker, or monitoring. Those daemons do not expose a management API to the network. Instead, they connect outbound to Opfield's dedicated relay on the gRPC control-plane port, normally `9443/tcp`. Opfield daemon gRPC is always TLS; there is no plaintext development or production mode. The daemon keeps one control connection and one independent long-lived tunnel connection so an app-only restart does not tear down binding traffic.
@@ -224,7 +233,7 @@ Use this baseline for production:
 - Run Opfield on an isolated VM or dedicated host.
 - Do not run unrelated workloads on the same Docker host.
 - Use HTTPS for the UI/API.
-- Use an OIDC provider with MFA.
+- Use an OIDC provider with MFA, and turn on **Require two-factor authentication** for administrator groups with the provider's second-factor values set (or the Opfield account).
 - Protect `.env`, `PKI_MASTER_KEY`, database credentials, and OIDC client secret.
 - Keep Redis healthy and monitored. Opfield treats Redis as required security infrastructure for sessions and rate limiting; Redis-backed limiter failures fail closed with `503` instead of allowing unchecked traffic.
 - Back up PostgreSQL, Redis data if needed, ClickHouse data if logging is enabled, custom TLS files, and `PKI_MASTER_KEY`.
