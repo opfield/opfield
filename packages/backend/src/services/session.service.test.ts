@@ -7,6 +7,7 @@ import {
 } from '@/modules/settings/environment-settings.service.js';
 import type { SessionData, User } from '@/types.js';
 import { SessionService } from './session.service.js';
+import { sessionHandle, sessionStorageKey } from './session-keys.js';
 
 process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL = 'http://localhost/db';
@@ -55,15 +56,38 @@ class MemoryCache {
 
   async expire(): Promise<void> {}
 
-  async srem(key: string, member: string): Promise<void> {
-    this.sets.get(key)?.delete(member);
+  async ttl(key: string): Promise<number> {
+    return this.ttls.get(key) ?? -1;
+  }
+
+  async srem(key: string, ...members: string[]): Promise<number> {
+    let removed = 0;
+    for (const member of members) if (this.sets.get(key)?.delete(member)) removed += 1;
+    return removed;
   }
 
   async delete(key: string): Promise<void> {
     this.values.delete(key);
     this.sets.delete(key);
   }
+
+  async rename(from: string, to: string): Promise<boolean> {
+    if (!this.values.has(from)) return false;
+    this.values.set(to, this.values.get(from));
+    this.values.delete(from);
+    const ttl = this.ttls.get(from);
+    this.ttls.delete(from);
+    if (ttl !== undefined) this.ttls.set(to, ttl);
+    return true;
+  }
+
+  async scanKeys(pattern: string): Promise<string[]> {
+    const prefix = pattern.replace(/\*$/, '');
+    return [...this.values.keys()].filter((key) => key.startsWith(prefix));
+  }
 }
+
+const key = (sessionId: string) => sessionStorageKey(sessionId);
 
 function useSessionSettings(sessions: { expirySeconds?: number; absoluteLifetimeSeconds?: number | null }) {
   const snapshot = {
@@ -153,7 +177,9 @@ describe('SessionService', () => {
         id: expect.any(String),
       }),
     ]);
-    expect((await cache.get<SessionData>(`session:${sessionId}`))?.publicId).toEqual(sessions[0].id);
+    expect((await cache.get<SessionData>(key(sessionId)))?.publicId).toEqual(sessions[0].id);
+    expect(cache.values.has(`session:${sessionId}`)).toBe(false);
+    expect(cache.sets.get(`user_sessions:${user.id}`)).toEqual(new Set([sessionHandle(sessionId)]));
   });
 
   it('keeps impersonation sessions outside target session listing and bulk revocation', async () => {
@@ -203,9 +229,14 @@ describe('SessionService', () => {
     await expect(service.getSession(created.sessionId)).resolves.toMatchObject({
       purpose: 'impersonation',
       userId: subject.id,
-      impersonation: { actorUserId: actor.id, originalSessionId },
+      impersonation: { actorUserId: actor.id, originalSessionId: expect.stringMatching(/^sealed:v1:/) },
     });
     await expect(service.getSession(originalSessionId)).resolves.toBeTruthy();
+    const impersonating = await service.getSession(created.sessionId);
+    await expect(service.getOriginalSessionForImpersonation(impersonating!)).resolves.toMatchObject({
+      sessionId: originalSessionId,
+      session: { userId: actor.id },
+    });
   });
 });
 
@@ -228,11 +259,11 @@ describe('SessionService writes after a revocation (R1-01)', () => {
   it('does not bring back a session that was revoked between its read and the update', async () => {
     const cache = new MemoryCache();
     const service = new SessionService(cache as never);
-    cache.values.set('session:s1', storedSession());
-    cache.sets.set('user_sessions:user-1', new Set(['s1']));
+    cache.values.set(key('s1'), storedSession());
+    cache.sets.set('user_sessions:user-1', new Set([sessionHandle('s1')]));
     let revoked = false;
-    cache.afterGet = async (key) => {
-      if (key !== 'session:s1' || revoked) return;
+    cache.afterGet = async (readKey) => {
+      if (readKey !== key('s1') || revoked) return;
       revoked = true;
       await service.destroyAllUserSessions(user.id);
     };
@@ -240,7 +271,7 @@ describe('SessionService writes after a revocation (R1-01)', () => {
     await service.updateSession('s1', { ipAddress: '203.0.113.7' });
 
     expect(revoked).toBe(true);
-    expect(cache.values.has('session:s1')).toBe(false);
+    expect(cache.values.has(key('s1'))).toBe(false);
   });
 
   it('does not renew a session that was revoked while the renewal was decided', async () => {
@@ -252,33 +283,33 @@ describe('SessionService writes after a revocation (R1-01)', () => {
     await expect(service.refreshSession('s1', stale)).resolves.toBe(false);
     await service.touchSession('s1', stale);
 
-    expect(cache.values.has('session:s1')).toBe(false);
+    expect(cache.values.has(key('s1'))).toBe(false);
   });
 
   it('renews a live session with a fresh expiry from the stored copy, not the request snapshot', async () => {
     useSessionSettings({ expirySeconds: 3_600 });
     const cache = new MemoryCache();
     const service = new SessionService(cache as never);
-    cache.values.set('session:s1', storedSession({ csrfToken: 'fresh-csrf' }));
+    cache.values.set(key('s1'), storedSession({ csrfToken: 'fresh-csrf' }));
 
     await expect(service.refreshSession('s1', storedSession())).resolves.toBe(true);
 
-    const renewed = cache.values.get('session:s1') as SessionData;
+    const renewed = cache.values.get(key('s1')) as SessionData;
     expect(renewed.expiresAt).toBeGreaterThan(Date.now() + 3_500_000);
     expect(renewed.csrfToken).toBe('fresh-csrf');
-    expect(cache.ttls.get('session:s1')).toBeGreaterThan(3_500);
+    expect(cache.ttls.get(key('s1'))).toBeGreaterThan(3_500);
   });
 
   it('loads a session stored with IdP tokens and drops them when it is written back', async () => {
     const cache = new MemoryCache();
     const service = new SessionService(cache as never);
-    cache.values.set('session:s1', { ...storedSession(), accessToken: 'idp-access', refreshToken: 'idp-refresh' });
+    cache.values.set(key('s1'), { ...storedSession(), accessToken: 'idp-access', refreshToken: 'idp-refresh' });
 
     await expect(service.getSession('s1')).resolves.toMatchObject({ userId: user.id });
     await service.updateSession('s1', { lastSeenAt: Date.now() });
 
-    expect(cache.values.get('session:s1')).not.toHaveProperty('accessToken');
-    expect(cache.values.get('session:s1')).not.toHaveProperty('refreshToken');
+    expect(cache.values.get(key('s1'))).not.toHaveProperty('accessToken');
+    expect(cache.values.get(key('s1'))).not.toHaveProperty('refreshToken');
   });
 
   it('stores no IdP tokens in a new session', async () => {
@@ -287,7 +318,7 @@ describe('SessionService writes after a revocation (R1-01)', () => {
 
     const { sessionId } = await service.createSession(user, { authMethod: 'oidc' });
 
-    const stored = cache.values.get(`session:${sessionId}`) as Record<string, unknown>;
+    const stored = cache.values.get(key(sessionId)) as Record<string, unknown>;
     expect(stored).toMatchObject({ userId: user.id, authMethod: 'oidc' });
     expect(stored).not.toHaveProperty('accessToken');
     expect(stored).not.toHaveProperty('refreshToken');
@@ -301,7 +332,7 @@ describe('SessionService absolute lifetime (R1-12)', () => {
     useSessionSettings({ expirySeconds: 86_400, absoluteLifetimeSeconds: 3_600 });
     const cache = new MemoryCache();
     const service = new SessionService(cache as never);
-    cache.values.set('session:s1', {
+    cache.values.set(key('s1'), {
       userId: user.id,
       user,
       publicId: 'public-1',
@@ -311,7 +342,7 @@ describe('SessionService absolute lifetime (R1-12)', () => {
     cache.sets.set('user_sessions:user-1', new Set(['s1']));
 
     await expect(service.getSession('s1')).resolves.toBeNull();
-    expect(cache.values.has('session:s1')).toBe(false);
+    expect(cache.values.has(key('s1'))).toBe(false);
   });
 
   it('caps a new session and its renewals at the absolute lifetime', async () => {
@@ -330,15 +361,15 @@ describe('SessionService absolute lifetime (R1-12)', () => {
       createdAt: Date.now() - 7_000_000,
       expiresAt: Date.now() + 200_000,
     };
-    cache.values.set('session:s2', signedInLongAgo);
+    cache.values.set(key('s2'), signedInLongAgo);
     await expect(service.refreshSession('s2', signedInLongAgo)).resolves.toBe(false);
-    expect((cache.values.get('session:s2') as SessionData).expiresAt).toBe(signedInLongAgo.expiresAt);
+    expect((cache.values.get(key('s2')) as SessionData).expiresAt).toBe(signedInLongAgo.expiresAt);
   });
 
   it('keeps sliding sessions without an absolute lifetime (the default)', async () => {
     const cache = new MemoryCache();
     const service = new SessionService(cache as never);
-    cache.values.set('session:s1', {
+    cache.values.set(key('s1'), {
       userId: user.id,
       user,
       publicId: 'public-1',
@@ -347,5 +378,115 @@ describe('SessionService absolute lifetime (R1-12)', () => {
     } satisfies SessionData);
 
     await expect(service.getSession('s1')).resolves.toMatchObject({ userId: user.id });
+  });
+});
+
+describe('SessionService storage keys', () => {
+  const user = { id: 'user-1' } as User;
+
+  function legacySession(overrides: Partial<SessionData> = {}): SessionData {
+    return {
+      userId: user.id,
+      user,
+      publicId: 'public-1',
+      purpose: 'user',
+      createdAt: Date.now() - 60_000,
+      expiresAt: Date.now() + 60_000,
+      ...overrides,
+    };
+  }
+
+  it('stores a new session under a key and set member that differ from its cookie value', async () => {
+    const cache = new MemoryCache();
+    const service = new SessionService(cache as never);
+
+    const { sessionId } = await service.createSession(user);
+
+    expect([...cache.values.keys()].some((stored) => stored.includes(sessionId))).toBe(false);
+    expect(cache.values.has(key(sessionId))).toBe(true);
+    expect(cache.sets.get('user_sessions:user-1')).toEqual(new Set([sessionHandle(sessionId)]));
+    await expect(service.getSession(sessionId)).resolves.toMatchObject({ userId: user.id });
+  });
+
+  it('keeps a session of the previous release signed in and moves it to its new key with its expiry', async () => {
+    const cache = new MemoryCache();
+    const service = new SessionService(cache as never);
+    cache.values.set('session:old-cookie', legacySession());
+    cache.ttls.set('session:old-cookie', 600);
+    cache.sets.set('user_sessions:user-1', new Set(['old-cookie']));
+
+    await expect(service.getSession('old-cookie')).resolves.toMatchObject({ userId: user.id });
+
+    expect(cache.values.has('session:old-cookie')).toBe(false);
+    expect(cache.values.has(key('old-cookie'))).toBe(true);
+    expect(cache.ttls.get(key('old-cookie'))).toBe(600);
+    expect(cache.sets.get('user_sessions:user-1')).toEqual(new Set([sessionHandle('old-cookie')]));
+  });
+
+  it('moves every session of the previous release at start and leaves other keys alone', async () => {
+    const cache = new MemoryCache();
+    const service = new SessionService(cache as never);
+    cache.values.set('session:a', legacySession());
+    cache.values.set('session:b', legacySession({ publicId: 'public-2' }));
+    cache.values.set(key('c'), legacySession({ publicId: 'public-3' }));
+    cache.sets.set('user_sessions:user-1', new Set(['a', 'b', sessionHandle('c')]));
+
+    await expect(service.migrateLegacySessions()).resolves.toBe(2);
+
+    expect([...cache.values.keys()].sort()).toEqual([key('a'), key('b'), key('c')].sort());
+    expect(cache.sets.get('user_sessions:user-1')).toEqual(
+      new Set([sessionHandle('a'), sessionHandle('b'), sessionHandle('c')])
+    );
+    await expect(service.getUserSessions(user.id)).resolves.toHaveLength(3);
+  });
+
+  it('revokes sessions of the previous release listed by their cookie value', async () => {
+    const cache = new MemoryCache();
+    const service = new SessionService(cache as never);
+    cache.values.set('session:current', legacySession());
+    cache.values.set('session:other', legacySession({ publicId: 'public-2' }));
+    cache.sets.set('user_sessions:user-1', new Set(['current', 'other']));
+
+    await expect(service.revokeOtherUserSessions(user.id, 'current')).resolves.toBe(1);
+
+    await expect(service.getSession('other')).resolves.toBeNull();
+    await expect(service.getSession('current')).resolves.toMatchObject({ userId: user.id });
+  });
+
+  it('ends a session of the previous release on logout before it was ever read', async () => {
+    const cache = new MemoryCache();
+    const service = new SessionService(cache as never);
+    cache.values.set('session:old-cookie', legacySession());
+    cache.sets.set('user_sessions:user-1', new Set(['old-cookie']));
+
+    await service.destroySession('old-cookie');
+
+    expect(cache.values.size).toBe(0);
+    expect(cache.sets.get('user_sessions:user-1')?.size ?? 0).toBe(0);
+  });
+
+  it('returns to the administrator session stored before references were sealed', async () => {
+    const cache = new MemoryCache();
+    const service = new SessionService(cache as never);
+    cache.values.set('session:admin-cookie', legacySession());
+
+    const original = await service.getOriginalSessionForImpersonation({
+      ...legacySession({ userId: 'subject-1', purpose: 'impersonation' }),
+      impersonation: { actorUserId: user.id, originalSessionId: 'admin-cookie' },
+    });
+
+    expect(original).toMatchObject({ sessionId: 'admin-cookie', session: { userId: user.id } });
+  });
+
+  it('does not return to a session named by a reference that was not sealed by this server', async () => {
+    const cache = new MemoryCache();
+    const service = new SessionService(cache as never);
+
+    const original = await service.getOriginalSessionForImpersonation({
+      ...legacySession({ userId: 'subject-1', purpose: 'impersonation' }),
+      impersonation: { actorUserId: user.id, originalSessionId: 'sealed:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' },
+    });
+
+    expect(original).toBeNull();
   });
 });

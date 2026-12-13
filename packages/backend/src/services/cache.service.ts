@@ -129,6 +129,29 @@ export class CacheService {
     }
   }
 
+  /** Moves a key with its value and expiry; false when there is no key to move. */
+  async rename(from: string, to: string): Promise<boolean> {
+    try {
+      await this.redis.rename(from, to);
+      return true;
+    } catch (error) {
+      if (error instanceof Error && /no such key/i.test(error.message)) return false;
+      throw error;
+    }
+  }
+
+  /** The keys that match a pattern, read in batches without blocking the store. */
+  async scanKeys(pattern: string): Promise<string[]> {
+    const keys: string[] = [];
+    let cursor = '0';
+    do {
+      const [next, batch] = await this.redis.scan(cursor, 'MATCH', pattern, 'COUNT', 500);
+      cursor = next;
+      keys.push(...batch);
+    } while (cursor !== '0');
+    return keys;
+  }
+
   async exists(key: string): Promise<boolean> {
     const result = await this.redis.exists(key);
     return result === 1;

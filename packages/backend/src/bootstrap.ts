@@ -395,6 +395,10 @@ export async function initializeContainer(): Promise<void> {
 
   const sessionService = new SessionService(cacheService);
   container.registerInstance(SessionService, sessionService);
+  // Sessions of earlier releases move to their new keys; one not moved yet moves when it is first read.
+  void sessionService
+    .migrateLegacySessions()
+    .catch((error) => logger.warn('Could not move the sessions of the previous release', { error }));
   container.registerInstance(RuntimeRestartService, new RuntimeRestartService());
 
   const cryptoService = new CryptoService(env.PKI_MASTER_KEY);

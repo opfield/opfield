@@ -5,8 +5,17 @@ import { bumpKnownDeviceEpoch } from '@/modules/auth/known-device-epoch.js';
 import { getEnvironmentSettingsSnapshot } from '@/modules/settings/environment-settings.service.js';
 import type { AuthMethod, PublicSession, SessionData, User } from '@/types.js';
 import type { CacheService } from './cache.service.js';
+import {
+  isSessionHandle,
+  LEGACY_SESSION_PREFIX,
+  legacySessionIdFromKey,
+  legacySessionKey,
+  openSessionReference,
+  sealSessionReference,
+  sessionHandle,
+  sessionKeyForHandle,
+} from './session-keys.js';
 
-const SESSION_PREFIX = 'session:';
 const USER_SESSIONS_PREFIX = 'user_sessions:';
 
 /** When a session created at `createdAt` must end under the absolute lifetime setting (null: no such limit). */
@@ -28,6 +37,11 @@ function withoutLegacyIdpTokens(session: SessionData): SessionData {
   return stored;
 }
 
+/**
+ * Sessions in the key-value store. Callers name a session by its cookie value; the store and the per-user sets
+ * know it only by its handle (see `session-keys.ts`). A session stored by an earlier release under its cookie value
+ * is moved to its handle the first time it is read, by the boot sweep, or when a per-user set that lists it is read.
+ */
 @injectable()
 export class SessionService {
   constructor(private readonly cache: CacheService) {}
@@ -47,6 +61,7 @@ export class SessionService {
   ): Promise<{ sessionId: string; expiresAt: number }> {
     const settings = getEnvironmentSettingsSnapshot().sessions;
     const sessionId = nanoid(32);
+    const handle = sessionHandle(sessionId);
     const createdAt = Date.now();
     const expiresAt = Math.min(
       metadata.expiresAt ?? Number.POSITIVE_INFINITY,
@@ -70,10 +85,10 @@ export class SessionService {
       expiresAt,
     };
 
-    await this.cache.set(`${SESSION_PREFIX}${sessionId}`, sessionData, remainingSeconds(expiresAt));
+    await this.cache.set(sessionKeyForHandle(handle), sessionData, remainingSeconds(expiresAt));
 
     if (sessionData.purpose !== 'impersonation') {
-      await this.cache.sadd(`${USER_SESSIONS_PREFIX}${user.id}`, sessionId);
+      await this.cache.sadd(`${USER_SESSIONS_PREFIX}${user.id}`, handle);
       await this.cache.expire(`${USER_SESSIONS_PREFIX}${user.id}`, settings.expirySeconds + 86400);
     }
 
@@ -103,7 +118,8 @@ export class SessionService {
       purpose: 'impersonation',
       impersonation: {
         actorUserId: actor.id,
-        originalSessionId,
+        // The administrator's cookie value, kept so stopping the impersonation can return to it.
+        originalSessionId: sealSessionReference(originalSessionId),
       },
       expiresAt: originalSession.expiresAt,
     });
@@ -114,7 +130,9 @@ export class SessionService {
   ): Promise<{ sessionId: string; session: SessionData } | null> {
     if (session.purpose !== 'impersonation' || !session.impersonation) return null;
 
-    const { actorUserId, originalSessionId } = session.impersonation;
+    const { actorUserId } = session.impersonation;
+    const originalSessionId = openSessionReference(session.impersonation.originalSessionId);
+    if (!originalSessionId) return null;
     const originalSession = await this.getSession(originalSessionId);
     const originalUserId = originalSession?.userId ?? originalSession?.user?.id;
     if (
@@ -129,43 +147,25 @@ export class SessionService {
   }
 
   async getSession(sessionId: string): Promise<SessionData | null> {
-    const session = await this.cache.get<SessionData>(`${SESSION_PREFIX}${sessionId}`);
-
-    if (!session) return null;
-
-    // The absolute lifetime counts from sign-in and also ends sessions created before it was set.
-    const now = Date.now();
-    const absoluteLifetimeSeconds = getEnvironmentSettingsSnapshot().sessions.absoluteLifetimeSeconds;
-    if (session.expiresAt < now || absoluteDeadline(session.createdAt, absoluteLifetimeSeconds) <= now) {
-      await this.destroySession(sessionId);
-      return null;
-    }
-
-    // Sessions created before browser-session management was introduced do not
-    // have a public identifier. Keep an authenticated browser visible rather
-    // than silently filtering it from /me/sessions until it expires.
-    if (!session.publicId) {
-      session.publicId = nanoid(18);
-      session.authMethod ??= session.user?.authMethod ?? 'oidc';
-      await this.writeSession(sessionId, session);
-    }
-
-    return session;
+    return this.readSession(sessionHandle(sessionId), sessionId);
   }
 
   async updateSession(sessionId: string, updates: Partial<SessionData>): Promise<void> {
-    const session = await this.getSession(sessionId);
-    if (!session) return;
-
-    await this.writeSession(sessionId, { ...session, ...updates });
+    await this.updateByHandle(sessionHandle(sessionId), updates, sessionId);
   }
 
   /**
-   * Rewrites a session only while it still exists (one atomic Redis step): a request that read the session before a
-   * logout or revocation deleted it cannot bring it back. Without `ttlSeconds` the stored key keeps its TTL.
+   * Moves every session an earlier release stored under its cookie value to its handle. Run once at start; a
+   * session missed here (written by an older app still running during the update) moves when it is next read.
    */
-  private async writeSession(sessionId: string, session: SessionData, ttlSeconds?: number): Promise<boolean> {
-    return this.cache.setIfExists(`${SESSION_PREFIX}${sessionId}`, withoutLegacyIdpTokens(session), ttlSeconds);
+  async migrateLegacySessions(): Promise<number> {
+    const keys = await this.cache.scanKeys(`${LEGACY_SESSION_PREFIX}*`);
+    let moved = 0;
+    for (const key of keys) {
+      const sessionId = legacySessionIdFromKey(key);
+      if (sessionId && (await this.moveLegacySession(sessionId))) moved += 1;
+    }
+    return moved;
   }
 
   async setUserSessionsMfaGraceExpiresAt(userId: string, mfaGraceExpiresAt: number): Promise<void> {
@@ -174,11 +174,6 @@ export class SessionService {
 
   async clearUserSessionsMfaGraceExpiresAt(userId: string): Promise<void> {
     await this.updateUserSessions(userId, { mfaGraceExpiresAt: undefined });
-  }
-
-  private async updateUserSessions(userId: string, updates: Partial<SessionData>): Promise<void> {
-    const sessionIds = await this.cache.smembers(`${USER_SESSIONS_PREFIX}${userId}`);
-    await Promise.all(sessionIds.map((sessionId) => this.updateSession(sessionId, updates)));
   }
 
   async ensureCsrfToken(sessionId: string, session?: SessionData | null): Promise<string | null> {
@@ -226,7 +221,7 @@ export class SessionService {
     const current = await this.getSession(sessionId);
     if (!current) return false;
     const refreshed = await this.writeSession(
-      sessionId,
+      sessionHandle(sessionId),
       { ...current, expiresAt: newExpiresAt },
       remainingSeconds(newExpiresAt)
     );
@@ -244,44 +239,29 @@ export class SessionService {
   }
 
   async destroySession(sessionId: string): Promise<void> {
-    const session = await this.cache.get<SessionData>(`${SESSION_PREFIX}${sessionId}`);
-
-    if (session) {
-      await this.cache.srem(`${USER_SESSIONS_PREFIX}${session.userId}`, sessionId);
-    }
-
-    await this.cache.delete(`${SESSION_PREFIX}${sessionId}`);
+    // A legacy record not read since the update goes too.
+    await this.destroyByHandle(sessionHandle(sessionId), sessionId);
   }
 
   async destroyAllUserSessions(userId: string): Promise<void> {
     // A security reset: known-device cookies of the account stop counting too.
     await bumpKnownDeviceEpoch(this.cache, userId);
-    const sessionIds = await this.cache.smembers(`${USER_SESSIONS_PREFIX}${userId}`);
+    const members = await this.cache.smembers(`${USER_SESSIONS_PREFIX}${userId}`);
 
-    for (const sessionId of sessionIds) {
-      await this.cache.delete(`${SESSION_PREFIX}${sessionId}`);
+    for (const member of members) {
+      if (isSessionHandle(member)) {
+        await this.cache.delete(sessionKeyForHandle(member));
+      } else {
+        await this.cache.delete(legacySessionKey(member));
+        await this.cache.delete(sessionKeyForHandle(sessionHandle(member)));
+      }
     }
 
     await this.cache.delete(`${USER_SESSIONS_PREFIX}${userId}`);
   }
 
   async getUserSessions(userId: string): Promise<SessionData[]> {
-    const sessionIds = await this.cache.smembers(`${USER_SESSIONS_PREFIX}${userId}`);
-    const sessions: SessionData[] = [];
-    const expired: string[] = [];
-
-    for (const sessionId of sessionIds) {
-      const session = await this.getSession(sessionId);
-      if (session) {
-        sessions.push(session);
-      } else {
-        expired.push(sessionId);
-      }
-    }
-    // Ids of sessions that expired stay in the set (it lives as long as the newest session): drop them here.
-    if (expired.length > 0) await this.cache.srem(`${USER_SESSIONS_PREFIX}${userId}`, ...expired).catch(() => 0);
-
-    return sessions;
+    return (await this.userSessionEntries(userId)).map((entry) => entry.session);
   }
 
   async listPublicUserSessions(userId: string, currentSessionId: string): Promise<PublicSession[]> {
@@ -308,12 +288,10 @@ export class SessionService {
     publicId: string,
     options: { excludeSessionId?: string } = {}
   ): Promise<boolean> {
-    const sessionIds = await this.cache.smembers(`${USER_SESSIONS_PREFIX}${userId}`);
-    for (const sessionId of sessionIds) {
-      if (sessionId === options.excludeSessionId) continue;
-      const session = await this.getSession(sessionId);
-      if (session?.publicId !== publicId) continue;
-      await this.destroySession(sessionId);
+    const excluded = options.excludeSessionId ? sessionHandle(options.excludeSessionId) : null;
+    for (const { handle, session } of await this.userSessionEntries(userId)) {
+      if (handle === excluded || session.publicId !== publicId) continue;
+      await this.destroyByHandle(handle);
       return true;
     }
     return false;
@@ -321,11 +299,11 @@ export class SessionService {
 
   async revokeOtherUserSessions(userId: string, currentSessionId: string): Promise<number> {
     await bumpKnownDeviceEpoch(this.cache, userId);
-    const sessionIds = await this.cache.smembers(`${USER_SESSIONS_PREFIX}${userId}`);
+    const current = sessionHandle(currentSessionId);
     let revoked = 0;
-    for (const sessionId of sessionIds) {
-      if (sessionId === currentSessionId) continue;
-      await this.destroySession(sessionId);
+    for (const handle of await this.userSessionHandles(userId)) {
+      if (handle === current) continue;
+      await this.destroyByHandle(handle);
       revoked += 1;
     }
     return revoked;
@@ -337,12 +315,132 @@ export class SessionService {
   }
 
   async destroySetupSessions(userId: string, setupSessionId?: string): Promise<void> {
-    const sessionIds = await this.cache.smembers(`${USER_SESSIONS_PREFIX}${userId}`);
-    for (const sessionId of sessionIds) {
-      const session = await this.getSession(sessionId);
-      if (session?.purpose !== 'setup') continue;
+    for (const { handle, session } of await this.userSessionEntries(userId)) {
+      if (session.purpose !== 'setup') continue;
       if (setupSessionId && session.setupSessionId !== setupSessionId) continue;
-      await this.destroySession(sessionId);
+      await this.destroyByHandle(handle);
     }
+  }
+
+  /**
+   * Reads a session by its handle. With the cookie value, a record an earlier release stored under it is moved to
+   * the handle first, so the session survives the update.
+   */
+  private async readSession(handle: string, legacySessionId?: string): Promise<SessionData | null> {
+    let session = await this.cache.get<SessionData>(sessionKeyForHandle(handle));
+    if (!session && legacySessionId && (await this.moveLegacySession(legacySessionId))) {
+      session = await this.cache.get<SessionData>(sessionKeyForHandle(handle));
+    }
+
+    if (!session) return null;
+
+    // The absolute lifetime counts from sign-in and also ends sessions created before it was set.
+    const now = Date.now();
+    const absoluteLifetimeSeconds = getEnvironmentSettingsSnapshot().sessions.absoluteLifetimeSeconds;
+    if (session.expiresAt < now || absoluteDeadline(session.createdAt, absoluteLifetimeSeconds) <= now) {
+      await this.destroyByHandle(handle, legacySessionId);
+      return null;
+    }
+
+    // Sessions created before browser-session management was introduced do not
+    // have a public identifier. Keep an authenticated browser visible rather
+    // than silently filtering it from /me/sessions until it expires.
+    if (!session.publicId) {
+      session.publicId = nanoid(18);
+      session.authMethod ??= session.user?.authMethod ?? 'oidc';
+      await this.writeSession(handle, session);
+    }
+
+    return session;
+  }
+
+  private async updateByHandle(handle: string, updates: Partial<SessionData>, legacySessionId?: string) {
+    const session = await this.readSession(handle, legacySessionId);
+    if (!session) return;
+
+    await this.writeSession(handle, { ...session, ...updates });
+  }
+
+  /**
+   * Rewrites a session only while it still exists (one atomic Redis step): a request that read the session before a
+   * logout or revocation deleted it cannot bring it back. Without `ttlSeconds` the stored key keeps its TTL.
+   */
+  private async writeSession(handle: string, session: SessionData, ttlSeconds?: number): Promise<boolean> {
+    return this.cache.setIfExists(sessionKeyForHandle(handle), withoutLegacyIdpTokens(session), ttlSeconds);
+  }
+
+  private async destroyByHandle(handle: string, legacySessionId?: string): Promise<void> {
+    const key = sessionKeyForHandle(handle);
+    const session =
+      (await this.cache.get<SessionData>(key)) ??
+      (legacySessionId ? await this.cache.get<SessionData>(legacySessionKey(legacySessionId)) : null);
+
+    if (session) {
+      await this.cache.srem(`${USER_SESSIONS_PREFIX}${session.userId}`, handle);
+      if (legacySessionId) await this.cache.srem(`${USER_SESSIONS_PREFIX}${session.userId}`, legacySessionId);
+    }
+
+    await this.cache.delete(key);
+    if (legacySessionId) await this.cache.delete(legacySessionKey(legacySessionId));
+  }
+
+  /**
+   * Moves a session stored under its cookie value to its handle (an atomic rename that keeps the expiry) and lists
+   * the handle in its user's set in place of the cookie value. False when there is no such record.
+   */
+  private async moveLegacySession(sessionId: string): Promise<boolean> {
+    const handle = sessionHandle(sessionId);
+    if (!(await this.cache.rename(legacySessionKey(sessionId), sessionKeyForHandle(handle)))) return false;
+    const session = await this.cache.get<SessionData>(sessionKeyForHandle(handle));
+    if (session?.userId && session.purpose !== 'impersonation') {
+      const setKey = `${USER_SESSIONS_PREFIX}${session.userId}`;
+      await this.cache.sadd(setKey, handle);
+      // A set that had expired comes back without an expiry: it lives as long as the sessions it lists.
+      if ((await this.cache.ttl(setKey)) === -1) {
+        await this.cache.expire(setKey, getEnvironmentSettingsSnapshot().sessions.expirySeconds + 86400);
+      }
+    }
+    if (session?.userId) await this.cache.srem(`${USER_SESSIONS_PREFIX}${session.userId}`, sessionId);
+    return true;
+  }
+
+  /** The handles a user's set lists; cookie values listed by an earlier release are moved to handles. */
+  private async userSessionHandles(userId: string): Promise<string[]> {
+    const members = await this.cache.smembers(`${USER_SESSIONS_PREFIX}${userId}`);
+    const handles: string[] = [];
+    for (const member of members) {
+      if (isSessionHandle(member)) {
+        handles.push(member);
+        continue;
+      }
+      await this.moveLegacySession(member);
+      // A cookie value whose record is gone (expired) is no longer listed.
+      await this.cache.srem(`${USER_SESSIONS_PREFIX}${userId}`, member);
+      handles.push(sessionHandle(member));
+    }
+    return [...new Set(handles)];
+  }
+
+  private async userSessionEntries(userId: string): Promise<Array<{ handle: string; session: SessionData }>> {
+    const entries: Array<{ handle: string; session: SessionData }> = [];
+    const expired: string[] = [];
+
+    for (const handle of await this.userSessionHandles(userId)) {
+      const session = await this.readSession(handle);
+      if (session) {
+        entries.push({ handle, session });
+      } else {
+        expired.push(handle);
+      }
+    }
+    // Handles of sessions that expired stay in the set (it lives as long as the newest session): drop them here.
+    if (expired.length > 0) await this.cache.srem(`${USER_SESSIONS_PREFIX}${userId}`, ...expired).catch(() => 0);
+
+    return entries;
+  }
+
+  private async updateUserSessions(userId: string, updates: Partial<SessionData>): Promise<void> {
+    const handles = await this.userSessionHandles(userId);
+    await Promise.all(handles.map((handle) => this.updateByHandle(handle, updates)));
   }
 }
