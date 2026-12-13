@@ -57,6 +57,9 @@ type Coordinator struct {
 
 	mu      sync.Mutex
 	streams map[string][]*memberStream
+	// observers are the lease policies each non-member client may watch
+	// (access.go), from the relay's policy.
+	observers map[string]map[string]bool
 	// lastFreezeWall and lastFreeze describe the last freeze or suspend of
 	// this host, for reports (A17). The node keeps gates closed after a
 	// freeze until a fresh promise (D4).
@@ -273,6 +276,12 @@ func (c *Coordinator) ApplyPolicy(snapshot *policy.Snapshot) {
 			c.logger.Warn("availability lease refused a pinned policy key", "key_id", key.KeyID, "error", err)
 		}
 		c.view.trust(key.KeyID, key.PublicKey)
+	}
+	if snapshot != nil {
+		observers := policyObservers(snapshot)
+		c.mu.Lock()
+		c.observers = observers
+		c.mu.Unlock()
 	}
 	changed := false
 	c.seedOnce.Do(func() { changed = c.ingest(c.seedLinks, c.seedBlocks, false) })

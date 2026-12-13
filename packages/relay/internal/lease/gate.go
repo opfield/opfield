@@ -88,7 +88,7 @@ func (c *Coordinator) gateViews(policyIDs []string) []*relayv1.LeaseGateView {
 		if !ok {
 			continue
 		}
-		for slot := uint32(0); slot < manifest.slots; slot++ {
+		for slot := uint32(0); slot < manifest.slots && slot < maxWatchSlots; slot++ {
 			views = append(views, c.gateView(availabilitylease.Key{PolicyID: policyID, Slot: slot}))
 		}
 	}

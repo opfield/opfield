@@ -19,13 +19,14 @@ const (
 	maxFramePayload = 1 << 20
 	// streamBuffer frames wait per member stream; beyond that frames drop,
 	// which the protocol tolerates like any message loss.
-	streamBuffer = 256
-	// authorizeWithin is how long a stream whose client is not yet a known
-	// member may stay open waiting for a frame whose blocks name it.
-	authorizeWithin = 30 * time.Second
-	watchInterval   = 250 * time.Millisecond
-	watchRefresh    = time.Second
+	streamBuffer  = 256
+	watchInterval = 250 * time.Millisecond
+	watchRefresh  = time.Second
 )
+
+// authorizeWithin is how long a stream whose client is not yet a known
+// member may stay open waiting for blocks that name it; tests shorten it.
+var authorizeWithin = 30 * time.Second
 
 type memberStream struct {
 	id         string
@@ -40,8 +41,9 @@ func (s *memberStream) revoke() { s.revokeOnce.Do(func() { close(s.revoked) }) }
 // member. The client certificate CN is the member id; it must be a member of
 // the signed voter config or a candidate of a signed manifest (D3). Frames
 // addressed to the relay reach its acceptor; others are routed by
-// destination_id to that member's newest stream. Blocks carried by any frame
-// are adopted first, so a new candidate's first frame can authorize it.
+// destination_id to that member's newest stream. Blocks carried by a
+// member's frame are adopted first; a client becomes a member only through
+// blocks the relay already holds (its policy, or another member's frames).
 func (c *Coordinator) Coordinate(stream relayv1.TunnelBroker_CoordinateServer) error {
 	client, err := peer.Require(stream.Context())
 	if err != nil {
@@ -103,6 +105,15 @@ func (c *Coordinator) Coordinate(stream relayv1.TunnelBroker_CoordinateServer) e
 			if len(frame.GetPayload()) > maxFramePayload || frame.GetDestinationId() == "" {
 				return status.Error(codes.InvalidArgument, "coordination frame is invalid")
 			}
+			// Only a member's frames are read: a client the relay's policy
+			// does not name yet waits (until deadline) and its frames are
+			// dropped before any of their signatures is checked.
+			if !c.view.authorized(member.id) {
+				if registered {
+					return status.Error(codes.PermissionDenied, "client is no longer an availability lease member")
+				}
+				continue
+			}
 			c.ingestFrame(frame)
 			if !c.view.authorized(member.id) {
 				return status.Error(codes.PermissionDenied, "client is not an availability lease member")
@@ -119,11 +130,11 @@ func (c *Coordinator) Coordinate(stream relayv1.TunnelBroker_CoordinateServer) e
 // ingestFrame adopts the blocks and rotation links a frame carries. Frames
 // that do not decode are still routed: the recipient verifies them.
 func (c *Coordinator) ingestFrame(frame *relayv1.CoordinationFrame) {
-	batch := &relayv1.LeaseBatch{}
-	if proto.Unmarshal(frame.GetPayload(), batch) != nil || (len(batch.GetBlocks()) == 0 && len(batch.GetKeyRotations()) == 0) {
+	links, blocks, ok := frameBatch(frame)
+	if !ok {
 		return
 	}
-	if c.ingest(batch.GetKeyRotations(), batch.GetBlocks(), true) {
+	if c.ingest(links, blocks, true) {
 		c.revalidateStreams()
 		c.kick()
 	}
@@ -204,25 +215,36 @@ func (c *Coordinator) revalidateStreams() {
 	}
 }
 
-// WatchLeaseGates streams this relay's gate views to any client with a
-// verified certificate (T5: nginx daemons open a Secure Link member socket
-// only while a fresh view says its holder's gate is open). nginx daemons are
-// observers and never manifest members (A18), and a gate view is read-only
-// and holds no secret, so membership is required only on Coordinate. Views go
-// out on every change and at least once a second; remaining_ms is the relay's
-// local time left.
+// WatchLeaseGates streams this relay's gate views (T5: nginx daemons open a
+// Secure Link member socket only while a fresh view says its holder's gate is
+// open). nginx daemons are observers and never manifest members (A18): a
+// client may watch the policies whose manifest names it and those the relay's
+// policy binds to its routes or endpoints, and is refused when there are none.
+// A request names at most maxWatchPolicies ids; none means every policy the
+// client may watch. Views go out on every change and at least once a second;
+// remaining_ms is the relay's local time left.
 func (c *Coordinator) WatchLeaseGates(request *relayv1.LeaseGateWatchRequest, stream relayv1.TunnelBroker_WatchLeaseGatesServer) error {
-	if _, err := peer.Require(stream.Context()); err != nil {
+	client, err := peer.Require(stream.Context())
+	if err != nil {
 		return status.Error(codes.Unauthenticated, err.Error())
 	}
-	policyIDs := append([]string(nil), request.GetPolicyIds()...)
-	sort.Strings(policyIDs)
+	if len(request.GetPolicyIds()) > maxWatchPolicies {
+		return status.Error(codes.InvalidArgument, "too many availability lease policies requested")
+	}
+	requested := append([]string(nil), request.GetPolicyIds()...)
 	ticker := time.NewTicker(watchInterval)
 	defer ticker.Stop()
 	var last []*relayv1.LeaseGateView
 	var sentAt time.Time
 	for {
-		views := c.gateViews(policyIDs)
+		allowed := c.watchablePolicies(client.SubjectID)
+		if len(allowed) == 0 {
+			return status.Error(codes.PermissionDenied, "client is not an availability lease member or observer")
+		}
+		views := []*relayv1.LeaseGateView{}
+		if ids := watchedPolicies(requested, allowed); len(ids) > 0 {
+			views = c.gateViews(ids)
+		}
 		if time.Since(sentAt) >= watchRefresh || !sameGates(last, views) {
 			snapshot := &relayv1.LeaseGateSnapshot{RelayMemberId: c.id, RelayIncarnation: c.node.Incarnation(), Gates: views}
 			if err := stream.Send(snapshot); err != nil {

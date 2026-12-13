@@ -132,7 +132,17 @@ func TestCoordinateBeaconsAMemberOnConnect(t *testing.T) {
 	}
 }
 
+// shortenAuthorization makes a stream of a client that is not a member end
+// soon instead of after authorizeWithin.
+func shortenAuthorization(t *testing.T) {
+	t.Helper()
+	previous := authorizeWithin
+	authorizeWithin = 300 * time.Millisecond
+	t.Cleanup(func() { authorizeWithin = previous })
+}
+
 func TestCoordinateRequiresClientCertificateAndMembership(t *testing.T) {
+	shortenAuthorization(t)
 	h := newHarness(t, true)
 	if err := h.relay.Coordinate(newCoordinateStream(context.Background())); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("anonymous Coordinate = %v", err)
@@ -149,6 +159,7 @@ func TestCoordinateRequiresClientCertificateAndMembership(t *testing.T) {
 }
 
 func TestCoordinateRoutesByDestinationAndFollowsSignedBlocks(t *testing.T) {
+	shortenAuthorization(t)
 	h := newHarness(t, true)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -160,13 +171,10 @@ func TestCoordinateRoutesByDestinationAndFollowsSignedBlocks(t *testing.T) {
 	d1.in <- frame
 	waitFrame(t, d2, frame)
 
-	// d3 is named only by a newer manifest that its first frame carries; the
+	// d3 is named only by a newer manifest that d1, a member, forwards; the
 	// manifest also drops d2, whose stream ends.
 	next := h.signManifest([]string{"d1", "d3"}, false)
-	d3, d3Result := serve(h, clientContext("d3"))
-	announce := h.frame("d3", "d1", next)
-	d3.in <- announce
-	waitFrame(t, d1, announce)
+	d1.in <- h.frame("d1", "d2", next)
 	waitCode(t, d2Result, codes.PermissionDenied)
 	if !h.relay.view.authorized("d3") || h.relay.view.authorized("d2") {
 		t.Fatal("member view did not follow the forwarded manifest")
@@ -174,14 +182,23 @@ func TestCoordinateRoutesByDestinationAndFollowsSignedBlocks(t *testing.T) {
 	if version := h.relay.node.ManifestVersion(policyID); version != 2 {
 		t.Fatalf("relay node manifest version = %d, want the forwarded 2", version)
 	}
+	d3, d3Result := serve(h, clientContext("d3"))
+	announce := h.frame("d3", "d1")
+	d3.in <- announce
+	waitFrame(t, d1, announce)
 
-	// A forged manifest (bad policy-key signature) authorizes nobody.
+	// A forged manifest (bad policy-key signature) forwarded by a member
+	// authorizes nobody.
 	forged := h.signManifest([]string{"d1", "d4"}, false)
 	forged.Signature[0] ^= 0xff
+	d1.in <- h.frame("d1", "d3", forged)
 	h.keys["d4"] = h.keys["d1"]
 	d4, d4Result := serve(h, clientContext("d4"))
-	d4.in <- h.frame("d4", "d1", forged)
+	d4.in <- h.frame("d4", "d1")
 	waitCode(t, d4Result, codes.PermissionDenied)
+	if h.relay.view.authorized("d4") {
+		t.Fatal("a forged manifest authorized a client")
+	}
 
 	cancel()
 	close(d1.in)
@@ -259,7 +276,7 @@ func (s *watchStream) SendHeader(metadata.MD) error { return nil }
 func (s *watchStream) SetTrailer(metadata.MD)       {}
 
 // nginx daemons are observers (A18): never manifest members or candidates,
-// yet they must receive gate views. Only an unauthenticated client is refused.
+// yet they must receive gate views of the policies their routes are bound to.
 func TestWatchLeaseGatesStreamsTheGateViewToObservers(t *testing.T) {
 	h := newHarness(t, true)
 	h.ready("d1", "d2")
@@ -271,6 +288,10 @@ func TestWatchLeaseGatesStreamsTheGateViewToObservers(t *testing.T) {
 	if h.relay.view.authorized("nginx-1") {
 		t.Fatal("the observer is a manifest member; the test would not cover observers")
 	}
+	// The relay's policy binds a route of nginx-1 to the lease policy.
+	snapshot := h.snapshot()
+	snapshot.Routes = map[string]*relayv1.RoutePolicy{"route-1": {RouteId: "route-1", SourceId: "nginx-1", LeasePolicyId: policyID}}
+	h.relay.ApplyPolicy(snapshot)
 	ctx, cancel := context.WithCancel(clientContext("nginx-1"))
 	defer cancel()
 	stream := &watchStream{ctx: ctx, sent: make(chan *relayv1.LeaseGateSnapshot, 4)}
@@ -290,4 +311,65 @@ func TestWatchLeaseGatesStreamsTheGateViewToObservers(t *testing.T) {
 	}
 	cancel()
 	<-result
+}
+
+func TestWatchLeaseGatesRefusesClientsWithoutAPolicyAndBoundsTheRequest(t *testing.T) {
+	h := newHarness(t, true)
+	h.ready("d1", "d2")
+	acquire(t, h, "d1")
+	stranger := &watchStream{ctx: clientContext("stranger"), sent: make(chan *relayv1.LeaseGateSnapshot, 1)}
+	if err := h.relay.WatchLeaseGates(&relayv1.LeaseGateWatchRequest{PolicyIds: []string{policyID}}, stranger); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("watch of a client no policy names = %v, want PermissionDenied", err)
+	}
+	tooMany := make([]string, maxWatchPolicies+1)
+	for index := range tooMany {
+		tooMany[index] = policyID
+	}
+	member := &watchStream{ctx: clientContext("d1"), sent: make(chan *relayv1.LeaseGateSnapshot, 1)}
+	if err := h.relay.WatchLeaseGates(&relayv1.LeaseGateWatchRequest{PolicyIds: tooMany}, member); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("watch of %d policy ids = %v, want InvalidArgument", len(tooMany), err)
+	}
+
+	// A member gets each policy it may watch once, however often it is named,
+	// and nothing of a policy it may not watch.
+	h.signPolicy("policy-2", []string{"x"}, []string{"v1", "v2", "v3"}, false)
+	h.relay.ApplyPolicy(h.snapshot())
+	ctx, cancel := context.WithCancel(clientContext("d1"))
+	defer cancel()
+	stream := &watchStream{ctx: ctx, sent: make(chan *relayv1.LeaseGateSnapshot, 4)}
+	result := make(chan error, 1)
+	go func() {
+		result <- h.relay.WatchLeaseGates(&relayv1.LeaseGateWatchRequest{PolicyIds: []string{policyID, policyID, "policy-2"}}, stream)
+	}()
+	select {
+	case snapshot := <-stream.sent:
+		if gates := snapshot.GetGates(); len(gates) != 1 || gates[0].GetPolicyId() != policyID {
+			t.Fatalf("gate snapshot = %v, want the one gate of %s", snapshot, policyID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no gate snapshot")
+	}
+	cancel()
+	<-result
+}
+
+func TestCoordinateChecksNoSignatureForAClientThatIsNotAMember(t *testing.T) {
+	shortenAuthorization(t)
+	h := newHarness(t, true)
+	// A validly signed manifest that names the client, carried by the client
+	// itself: the relay must not read it.
+	naming := h.signManifest([]string{"d1", "d2", "stranger"}, false)
+	h.keys["stranger"] = h.keys["d1"]
+	before := h.relay.view.verifications.Load()
+	stranger, result := serve(h, clientContext("stranger"))
+	for range 3 {
+		stranger.in <- h.frame("stranger", "d1", naming)
+	}
+	waitCode(t, result, codes.PermissionDenied)
+	if checked := h.relay.view.verifications.Load() - before; checked != 0 {
+		t.Fatalf("the relay checked %d signatures of a client that is not a member, want 0", checked)
+	}
+	if h.relay.view.authorized("stranger") {
+		t.Fatal("a client authorized itself with a manifest it carried")
+	}
 }

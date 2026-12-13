@@ -8,6 +8,7 @@ import (
 	"github.com/opfield/opfield/daemon-shared/legacycompat"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	relayv1 "github.com/opfield/opfield/daemon-shared/relayv1"
 	"google.golang.org/protobuf/proto"
@@ -32,6 +33,8 @@ type memberView struct {
 	keys      map[string]ed25519.PublicKey
 	links     map[string]*relayv1.LeasePolicyKeyRotation
 	manifests map[string]viewManifest
+	// verifications counts the policy-key signatures the view checked.
+	verifications atomic.Int64
 }
 
 type viewManifest struct {
@@ -99,7 +102,7 @@ func (v *memberView) adoptLinksLocked() {
 			}
 			delete(v.links, signature)
 			if len(link.GetPublicKey()) != ed25519.PublicKeySize || keyFingerprint(link.GetPublicKey()) != link.GetPublicKeyFingerprint() ||
-				!ed25519.Verify(previous, rotationMessage(id, link.GetPublicKey()), link.GetSignature()) {
+				!v.verify(previous, rotationMessage(id, link.GetPublicKey()), link.GetSignature()) {
 				continue
 			}
 			v.keys[id] = append(ed25519.PublicKey(nil), link.GetPublicKey()...)
@@ -117,10 +120,16 @@ func (v *memberView) adoptBlock(block *relayv1.LeaseSignedBlock) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	publicKey, ok := v.keys[block.GetSigningKeyId()]
-	if !ok || len(block.GetSignature()) != ed25519.SignatureSize || !ed25519.Verify(publicKey, blockMessage(domainManifest, block.GetPayload()), block.GetSignature()) {
+	if !ok || len(block.GetSignature()) != ed25519.SignatureSize || !v.verify(publicKey, blockMessage(domainManifest, block.GetPayload()), block.GetSignature()) {
 		return false
 	}
 	return v.adoptManifestLocked(block.GetPayload())
+}
+
+// verify checks one policy-key signature and counts it.
+func (v *memberView) verify(publicKey ed25519.PublicKey, message, signature []byte) bool {
+	v.verifications.Add(1)
+	return ed25519.Verify(publicKey, message, signature)
 }
 
 func (v *memberView) adoptManifestLocked(payload []byte) bool {
@@ -164,6 +173,23 @@ func (v *memberView) authorized(id string) bool {
 		}
 	}
 	return false
+}
+
+// namingPolicies lists the policies whose manifest names id as a member or a
+// candidate.
+func (v *memberView) namingPolicies(id string) map[string]bool {
+	policies := map[string]bool{}
+	if id == "" {
+		return policies
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	for policyID, manifest := range v.manifests {
+		if manifest.names(id) {
+			policies[policyID] = true
+		}
+	}
+	return policies
 }
 
 // shares reports whether one policy manifest the relay holds names both a
