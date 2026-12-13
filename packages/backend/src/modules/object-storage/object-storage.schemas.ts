@@ -31,28 +31,39 @@ const basePathSchema = z
     message: 'Base path contains an illegal character',
   });
 
+/**
+ * Connection settings other than PEM text are single values handed to storage
+ * tools and protocol commands, where a line break would start a new setting.
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the pattern matches control characters on purpose
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+const singleLine = <T extends z.ZodTypeAny>(schema: T) =>
+  schema.refine((value: unknown) => typeof value !== 'string' || !CONTROL_CHARACTERS.test(value), {
+    message: 'Must not contain line breaks or other control characters',
+  });
+
 const connectionFields = z.object({
   // S3
-  endpoint: z.string().trim().max(512).optional().nullable(),
-  region: z.string().trim().min(1).max(128).optional(),
-  accessKeyId: z.string().trim().min(1).max(255).optional(),
-  secretAccessKey: z.string().max(4096).optional(),
-  sessionToken: z.string().max(8192).optional().nullable(),
-  defaultBucket: z.string().trim().max(255).optional().nullable(),
+  endpoint: singleLine(z.string().trim().max(512)).optional().nullable(),
+  region: singleLine(z.string().trim().min(1).max(128)).optional(),
+  accessKeyId: singleLine(z.string().trim().min(1).max(255)).optional(),
+  secretAccessKey: singleLine(z.string().max(4096)).optional(),
+  sessionToken: singleLine(z.string().max(8192)).optional().nullable(),
+  defaultBucket: singleLine(z.string().trim().max(255)).optional().nullable(),
   forcePathStyle: z.boolean().optional(),
   // File protocols (ftp/ftps/sftp)
   hostKeyFingerprint: z
     .string()
     .regex(/^SHA256:[A-Za-z0-9+/]{43}=?$/)
     .optional(),
-  host: z.string().trim().min(1).max(255).optional(),
+  host: singleLine(z.string().trim().min(1).max(255)).optional(),
   port: z.number().int().min(1).max(65_535).optional().nullable(),
-  username: z.string().trim().max(255).optional(),
-  password: z.string().max(4096).optional(),
+  username: singleLine(z.string().trim().max(255)).optional(),
+  password: singleLine(z.string().max(4096)).optional(),
   privateKey: z.string().max(32_768).optional(),
-  passphrase: z.string().max(4096).optional(),
+  passphrase: singleLine(z.string().max(4096)).optional(),
   caPem: z.string().max(32_768).optional().nullable(),
-  basePath: basePathSchema.optional().nullable(),
+  basePath: singleLine(basePathSchema).optional().nullable(),
   implicitTls: z.boolean().optional(),
 });
 
