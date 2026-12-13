@@ -3570,9 +3570,6 @@ Group=${RUN_GROUP}
 ExecStart=${DOCKER_DAEMON_BIN_LINK} run
 Restart=always
 RestartSec=5
-# A daemon that grows past this is ended and started again; it never takes the host's memory.
-MemoryMax=2G
-OOMPolicy=kill
 LimitNOFILE=65536
 # Link sockets outlive a daemon restart in the file descriptor store.
 FileDescriptorStoreMax=4096

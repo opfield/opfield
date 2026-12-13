@@ -10,15 +10,19 @@ import (
 	"github.com/opfield/opfield/docker-daemon/internal/config"
 )
 
-// The daemon's unit bounds its memory, both as the daemon writes it and as the installer writes it.
-func TestDockerDaemonUnitBoundsItsMemory(t *testing.T) {
+// Image scanners of build mode run inside the daemon's unit: neither the unit the daemon writes nor the one the
+// installer writes may cap its memory, or scanning a large image would end the whole daemon.
+func TestDockerDaemonUnitLeavesMemoryUncapped(t *testing.T) {
+	capped := regexp.MustCompile(`(?m)^(MemoryMax|MemoryHigh|OOMPolicy)=`)
 	for _, unit := range []string{
 		dockerDaemonSystemdUnitForDockerUnit(config.Instance(""), "docker.service"),
 		dockerDaemonSystemdUnitForDockerUnit(config.Instance(""), ""),
 	} {
-		service := unit[strings.Index(unit, "[Service]"):strings.Index(unit, "[Install]")]
-		if !strings.Contains(service, "\nMemoryMax=2G\n") || !strings.Contains(service, "\nOOMPolicy=kill\n") {
-			t.Fatalf("generated unit has no memory bound in [Service]:\n%s", unit)
+		if !strings.Contains(unit, "[Service]") {
+			t.Fatalf("generated unit has no [Service] section:\n%s", unit)
+		}
+		if capped.MatchString(unit) {
+			t.Fatalf("generated unit caps the daemon's memory:\n%s", unit)
 		}
 	}
 
@@ -30,7 +34,7 @@ func TestDockerDaemonUnitBoundsItsMemory(t *testing.T) {
 	if installed == nil {
 		t.Fatal("installer writes no docker-daemon unit")
 	}
-	if !strings.Contains(string(installed), "\nMemoryMax=2G\n") || !strings.Contains(string(installed), "\nOOMPolicy=kill\n") {
-		t.Fatalf("installed unit has no memory bound:\n%s", installed)
+	if capped.Match(installed) {
+		t.Fatalf("installed unit caps the daemon's memory:\n%s", installed)
 	}
 }
