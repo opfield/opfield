@@ -110,26 +110,32 @@ func (w *simWorld) injectClock(from, to string, clock time.Duration, echo bool) 
 // T-2: a sender forges a freeze of the holder's host: a batch that echoes the
 // holder's clock, so it forms the freeze reference, then 600 ms later one
 // whose clock jumped an hour. From x, a candidate of another policy only,
-// the holder drops both and keeps its lease. From r1, a member of the
-// holder's policy, the clock is trusted by design (D4) and the holder
-// fences: the batches are a real freeze signal.
+// the holder drops both and keeps its lease. From r1 alone, a member of the
+// holder's policy, the jump is one peer's claim that the other relays
+// contradict: the holder keeps its lease (D4). From r1 and r2, a majority of
+// the peers the holder hears, the batches are a freeze signal and the holder
+// fences.
 func TestForeignSenderCannotForgeAFreeze(t *testing.T) {
 	for _, tc := range []struct {
-		sender string
-		fence  bool
-	}{{"x", false}, {"r1", true}} {
-		t.Run(tc.sender, func(t *testing.T) {
+		name    string
+		senders []string
+		fence   bool
+	}{{"x", []string{"x"}, false}, {"one member", []string{"r1"}, false}, {"a majority", []string{"r1", "r2"}, true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			w, _ := foreignWorld(t, "x")
 			since := w.now
-			sender := w.nodes[tc.sender]
-			w.injectClock(tc.sender, "d1", sender.local(), true)
+			for _, sender := range tc.senders {
+				w.injectClock(sender, "d1", w.nodes[sender].local(), true)
+			}
 			w.runUntil(w.now + 600*time.Millisecond)
-			w.injectClock(tc.sender, "d1", sender.local()+time.Hour, false)
+			for _, sender := range tc.senders {
+				w.injectClock(sender, "d1", w.nodes[sender].local()+time.Hour, false)
+			}
 			w.runUntil(w.now + 10*time.Second)
 			fences := w.fencesSince("d1", keyP1, since)
 			if tc.fence {
 				if fences == 0 {
-					t.Fatal("the forged clock jump from a member did not fence: the test does not reach the detector")
+					t.Fatal("the clock jump shown by a majority did not fence: the test does not reach the detector")
 				}
 				return
 			}

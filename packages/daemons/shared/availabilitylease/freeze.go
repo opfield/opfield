@@ -43,6 +43,16 @@ import (
 // known freeze and change nothing: leases acquired after a detected freeze are
 // never fenced for it. Freezes shorter than the budget stay inside the timing
 // margins of the lease term (doc.go).
+//
+// One peer's clock alone is not proof: any member could claim a clock far
+// ahead. A drop shown by one peer is a suspicion, confirmed when it is shown
+// by a majority of the peers this node has a reference for, or by two peers
+// while no peer contradicts it, or when FreezeCollect passed and the peers
+// that show it outnumber those that contradict it. A peer contradicts with a
+// batch that answers a batch of ours sent after the suspicion began and shows
+// no drop. So a frozen host that reaches only one peer after its resume still
+// detects the freeze, and a single peer that claims a jump of its clock does
+// not fence anything while the other peers keep answering.
 const (
 	// DefaultFreezeSkewBudget is how far the offset to a peer's lease clock
 	// may drop below the window's reference before it is a freeze. The lease
@@ -67,6 +77,13 @@ const (
 	// signed batch, so a resumed host sees a peer's clock within a second of
 	// reaching any relay.
 	BeaconInterval = time.Second
+	// FreezeCollect is how long a suspected freeze that fewer peers confirm
+	// waits for answers to this node's own batches sent after it began:
+	// beacons go both ways every BeaconInterval, so a peer that saw no
+	// freeze answers within two intervals and a round trip.
+	FreezeCollect = 3 * BeaconInterval
+	// freezeSuspicionTTL ends a suspicion nothing confirmed.
+	freezeSuspicionTTL = freezeWindow
 )
 
 type clockSample struct {
@@ -86,6 +103,15 @@ type peerClock struct {
 	// echoed back so the sender can bound our batches' delay.
 	newest   time.Duration
 	newestAt time.Duration
+	// suspect is set while this sender's latest batch showed a freeze of this
+	// host that is not confirmed yet: the drop it showed, and the local time
+	// of its batch before the first one that showed it. contradicts is set
+	// while its latest batch answered one of ours sent after the suspicion
+	// began and showed no drop.
+	suspect      bool
+	suspectDrop  time.Duration
+	suspectSince time.Duration
+	contradicts  bool
 }
 
 // FreezeEvent reports a freeze of this host detected from a peer's clock.
@@ -119,23 +145,100 @@ func (n *Node) observePeerClock(from string, batch *pb.LeaseBatch, now time.Dura
 		n.peerClocks[from] = pc
 	}
 	pc.prune(now)
+	bounded := n.roundTripBounded(batch, now)
+	dropped := false
 	if len(pc.samples) > 0 {
 		reference := pc.samples[0].offset - n.driftAllowance(now-pc.samples[0].at)
 		for _, sample := range pc.samples[1:] {
 			reference = min(reference, sample.offset-n.driftAllowance(now-sample.at))
 		}
 		if drop := reference - offset; drop > n.freezeBudget {
-			n.onFreeze(FreezeEvent{Peer: from, Frozen: drop, Since: pc.lastAt, At: now})
+			dropped = true
+			n.suspectFreeze(pc, drop, now)
+		} else if n.freezeSuspected && bounded && time.Duration(batch.GetEchoClockMs())*time.Millisecond >= n.freezeSuspectedAt {
+			pc.suspect, pc.contradicts = false, true
 		}
 	}
 	pc.lastAt = now
 	if senderClock > pc.newest {
 		pc.newest, pc.newestAt = senderClock, now
 	}
-	if n.roundTripBounded(batch, now) {
+	// A batch that shows an unconfirmed freeze is not a sample: once the
+	// freeze is confirmed every reference moves by it (onFreeze).
+	if bounded && !dropped {
 		pc.add(now, offset)
 	}
 	n.sweepPeerClocks(now)
+	n.settleFreeze(now)
+}
+
+// suspectFreeze records that pc's latest batch showed a freeze of this host.
+func (n *Node) suspectFreeze(pc *peerClock, drop, now time.Duration) {
+	if !pc.suspect {
+		pc.suspectSince = pc.lastAt
+	}
+	pc.suspect, pc.suspectDrop, pc.contradicts = true, drop, false
+	if !n.freezeSuspected {
+		n.freezeSuspected, n.freezeSuspectedAt = true, now
+	}
+}
+
+// settleFreeze confirms a suspected freeze of this host, or ends a suspicion
+// nothing confirmed (see the rules above).
+func (n *Node) settleFreeze(now time.Duration) {
+	if !n.freezeSuspected {
+		return
+	}
+	if now-n.freezeSuspectedAt > freezeSuspicionTTL {
+		n.clearFreezeSuspicion()
+		return
+	}
+	witnesses, against := 0, 0
+	var suspects []string
+	for _, id := range sortedKeys(n.peerClocks) {
+		pc := n.peerClocks[id]
+		switch {
+		case pc.suspect:
+			suspects = append(suspects, id)
+		case pc.contradicts:
+			against++
+		}
+		if pc.suspect || pc.hasReference(now) {
+			witnesses++
+		}
+	}
+	confirmed := len(suspects)*2 > witnesses ||
+		(len(suspects) >= 2 && against == 0) ||
+		(now >= n.freezeSuspectedAt+FreezeCollect && len(suspects) > against)
+	if len(suspects) == 0 || !confirmed {
+		return
+	}
+	// The smallest drop shown is the estimate: every suspect lost at least
+	// that much of its view of this host's time.
+	first := n.peerClocks[suspects[0]]
+	event := FreezeEvent{Peer: suspects[0], Frozen: first.suspectDrop, Since: first.suspectSince, At: now}
+	for _, id := range suspects[1:] {
+		pc := n.peerClocks[id]
+		event.Frozen = min(event.Frozen, pc.suspectDrop)
+		if pc.suspectSince < event.Since {
+			event.Peer, event.Since = id, pc.suspectSince
+		}
+	}
+	n.clearFreezeSuspicion()
+	n.onFreeze(event)
+}
+
+func (n *Node) clearFreezeSuspicion() {
+	n.freezeSuspected, n.freezeSuspectedAt = false, 0
+	for _, pc := range n.peerClocks {
+		pc.suspect, pc.suspectDrop, pc.suspectSince, pc.contradicts = false, 0, 0, false
+	}
+}
+
+// hasReference reports whether pc has a sample inside the window: a peer
+// whose clock this node could compare.
+func (pc *peerClock) hasReference(now time.Duration) bool {
+	return len(pc.samples) > 0 && now-pc.samples[len(pc.samples)-1].at <= freezeWindow
 }
 
 // roundTripBounded reports whether the batch echoes a recent batch of ours:

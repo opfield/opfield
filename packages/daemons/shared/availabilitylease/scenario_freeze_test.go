@@ -26,7 +26,8 @@ func fenceReasons(w *simWorld, node string) []FenceReason {
 // B-11 (scenario i2): the frozen holder resumes behind a firewall that lets it
 // reach only a relay that missed the failover. The relay is no voter and has
 // no newer commit, so no NACK comes back; its clock alone tells the holder it
-// was frozen, and the copy stops at once instead of after the frozen budget.
+// was frozen once no other peer contradicted it for FreezeCollect, and the
+// copy stops then instead of after the frozen budget.
 func TestFreezeResumedHolderReachingOnlyAStaleRelayFencesAtOnce(t *testing.T) {
 	w := hafoWorld(t)
 	log := w.watchContainers()
@@ -62,8 +63,8 @@ func TestFreezeResumedHolderReachingOnlyAStaleRelayFencesAtOnce(t *testing.T) {
 	if !ok {
 		t.Fatalf("resumed holder's copy never stopped\n%s", w.dumpTrace(80))
 	}
-	if died-firstFromR2 > 1500*time.Millisecond {
-		t.Fatalf("copy stopped %s after the first frame from the stale relay, want about a second", died-firstFromR2)
+	if died-firstFromR2 > FreezeCollect+1500*time.Millisecond {
+		t.Fatalf("copy stopped %s after the first frame from the stale relay, want about %s", died-firstFromR2, FreezeCollect+time.Second)
 	}
 	if reasons := fenceReasons(w, "d1"); len(reasons) == 0 || reasons[len(reasons)-1] != FenceFrozen {
 		t.Fatalf("fence reasons %v, want %q", reasons, FenceFrozen)

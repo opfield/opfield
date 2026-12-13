@@ -221,10 +221,12 @@ func (n *Node) onStatus(from string, msg *pb.LeaseStatus, now time.Duration) {
 // policy reports as promised (a status or a NACK). Members are listed in the
 // policy's own signed manifest (A18); a node or relay of another policy is
 // not, so it cannot move this policy's rounds, for example to the top of the
-// range where they would wrap.
+// range where they would wrap. A member cannot either: a round far above
+// every round this node knows of the key is not adopted, because acceptors
+// refuse the ballots it would lead to (maxBallotJump).
 func (n *Node) observeRound(pk *proposerKey, from string, promised *pb.LeaseBallot) {
 	config := n.policyConfig(pk.key.PolicyID)
-	if config == nil || !config.isMember(from) {
+	if config == nil || !config.isMember(from) || roundFarAbove(promised.GetRound(), pk.knownRound()) {
 		return
 	}
 	pk.maxRound = max(pk.maxRound, promised.GetRound())
@@ -378,6 +380,9 @@ func (n *Node) nextWakeup(now time.Duration) time.Duration {
 		}
 	}
 	consider(n.renewAt)
+	if n.freezeSuspected {
+		consider(n.freezeSuspectedAt + FreezeCollect)
+	}
 	for _, pk := range n.proposers {
 		if r := pk.round; r != nil {
 			consider(r.deadline)

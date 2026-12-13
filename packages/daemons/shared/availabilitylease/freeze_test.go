@@ -133,32 +133,88 @@ func TestFreezeDetectorIgnoresPeerSideJumps(t *testing.T) {
 	}
 }
 
-func TestFreezeDetectedByOnePeerIsExplainedForTheOthers(t *testing.T) {
-	n, clock := newDetectorNode(t)
-	relay, voter := 10_000*time.Second, 77_000*time.Second
+// threePeers warms the detector up on three peers whose frames answer ours.
+func threePeers(n *Node, clock *manualClock) map[string]time.Duration {
+	peers := map[string]time.Duration{"relay": 10_000 * time.Second, "relay2": 40_000 * time.Second, "voter": 77_000 * time.Second}
+	origins := map[string]uint64{"relay": 1, "relay2": 3, "voter": 2}
 	for i := 0; i < 20; i++ {
 		clock.now += time.Second
-		relay += time.Second
-		voter += time.Second
-		peerFrame(n, "relay", relay, 1, clock.now-20*time.Millisecond, 0)
-		peerFrame(n, "voter", voter, 2, clock.now-20*time.Millisecond, 0)
+		for _, id := range sortedKeys(peers) {
+			peers[id] += time.Second
+			peerFrame(n, id, peers[id], origins[id], clock.now-20*time.Millisecond, 0)
+		}
 	}
+	return peers
+}
+
+func TestFreezeConfirmedByTwoPeersIsExplainedForTheOthers(t *testing.T) {
+	n, clock := newDetectorNode(t)
+	peers := threePeers(n, clock)
 	lastSent := clock.now - 20*time.Millisecond
-	// Frozen for 90 s; the relay's beacon arrives first, the voter's frame
-	// 12 s of local time later. Both echo the last frame of ours they had.
-	relay += 90 * time.Second
-	voter += 90 * time.Second
+	// Frozen for 90 s; the relays' beacons arrive first, the voter's frame
+	// 12 s of local time later. All echo the last frame of ours they had.
+	for id := range peers {
+		peers[id] += 90 * time.Second
+	}
 	clock.now += 100 * time.Millisecond
-	relay += 100 * time.Millisecond
-	peerFrame(n, "relay", relay, 1, lastSent, 90*time.Second)
-	if freezes := n.DrainFreezes(); len(freezes) != 1 || freezes[0].Peer != "relay" {
-		t.Fatalf("relay frame did not reveal the freeze: %+v", freezes)
+	peers["relay"] += 100 * time.Millisecond
+	peerFrame(n, "relay", peers["relay"], 1, lastSent, 90*time.Second)
+	if freezes := n.DrainFreezes(); len(freezes) != 0 {
+		t.Fatalf("one peer's clock alone was taken for a freeze: %+v", freezes)
+	}
+	clock.now += 300 * time.Millisecond
+	peers["relay2"] += 400 * time.Millisecond
+	peerFrame(n, "relay2", peers["relay2"], 3, lastSent, 90*time.Second)
+	freezes := n.DrainFreezes()
+	if len(freezes) != 1 || freezes[0].Peer != "relay" || freezes[0].Frozen < 89*time.Second {
+		t.Fatalf("two relay frames did not reveal the freeze: %+v", freezes)
 	}
 	clock.now += 12 * time.Second
-	voter += 12*time.Second + 100*time.Millisecond
-	peerFrame(n, "voter", voter, 2, lastSent, 102*time.Second)
+	peers["voter"] += 12*time.Second + 400*time.Millisecond
+	peerFrame(n, "voter", peers["voter"], 2, lastSent, 102*time.Second)
 	if freezes := n.DrainFreezes(); len(freezes) != 0 {
 		t.Fatalf("the voter's first frame after the freeze was taken for a second freeze: %+v", freezes)
+	}
+}
+
+// One peer that claims its clock jumped is contradicted by the others, whose
+// frames answer frames of ours sent after the claim: nothing is fenced, also
+// when it keeps claiming.
+func TestFreezeShownByOnePeerAndContradictedByTheOthersIsNoFreeze(t *testing.T) {
+	n, clock := newDetectorNode(t)
+	peers := threePeers(n, clock)
+	peers["relay"] += time.Hour
+	for i := 0; i < 40; i++ {
+		clock.now += time.Second
+		for _, id := range sortedKeys(peers) {
+			peers[id] += time.Second
+		}
+		peerFrame(n, "relay", peers["relay"]+time.Duration(i)*time.Minute, 1, clock.now-20*time.Millisecond, 0)
+		peerFrame(n, "relay2", peers["relay2"], 3, clock.now-20*time.Millisecond, 0)
+		peerFrame(n, "voter", peers["voter"], 2, clock.now-20*time.Millisecond, 0)
+	}
+	if freezes := n.DrainFreezes(); len(freezes) != 0 {
+		t.Fatalf("one peer's claimed clock fenced: %+v", freezes)
+	}
+}
+
+// A host that reaches only one of its peers after a freeze still detects it,
+// once that peer's frames went uncontradicted for FreezeCollect.
+func TestFreezeShownByTheOnlyReachablePeerIsConfirmedAfterCollecting(t *testing.T) {
+	n, clock := newDetectorNode(t)
+	peers := threePeers(n, clock)
+	lastSent := clock.now - 20*time.Millisecond
+	peers["relay"] += 90 * time.Second
+	clock.now += 100 * time.Millisecond
+	peers["relay"] += 100 * time.Millisecond
+	peerFrame(n, "relay", peers["relay"], 1, lastSent, 90*time.Second)
+	if freezes := n.DrainFreezes(); len(freezes) != 0 {
+		t.Fatalf("detected before the others could answer: %+v", freezes)
+	}
+	clock.now += FreezeCollect
+	n.Tick()
+	if freezes := n.DrainFreezes(); len(freezes) != 1 || freezes[0].Peer != "relay" || freezes[0].Frozen < 89*time.Second {
+		t.Fatalf("freeze shown by the only reachable peer not detected: %+v", freezes)
 	}
 }
 

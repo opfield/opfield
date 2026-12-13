@@ -106,6 +106,10 @@ type Node struct {
 	// relay gate stays closed for accepts anchored at or before it.
 	freezeBoundary time.Duration
 	frozeOnce      bool
+	// freezeSuspected is set while a peer's clock shows a freeze of this host
+	// that is not confirmed yet, since freezeSuspectedAt.
+	freezeSuspected   bool
+	freezeSuspectedAt time.Duration
 
 	// rawSend bypasses sealing; the simulator uses it for speed.
 	rawSend func(to string, batch *pb.LeaseBatch)
@@ -290,7 +294,10 @@ func (n *Node) run(fn func(now time.Duration)) {
 
 // Tick drives timers. Call it at NextWakeup or at least every 250 ms.
 func (n *Node) Tick() {
-	n.run(func(now time.Duration) { n.tickProposers(now) })
+	n.run(func(now time.Duration) {
+		n.settleFreeze(now)
+		n.tickProposers(now)
+	})
 }
 
 // NextWakeup returns the local clock value at which Tick is next needed.
@@ -303,6 +310,10 @@ func (n *Node) NextWakeup() time.Duration {
 func (n *Node) receiveLocked(batch *pb.LeaseBatch, now time.Duration) {
 	from := batch.GetSenderId()
 	if id := batch.GetMessageId(); id != "" {
+		if foreignMessageID(id, from, batch.GetSenderIncarnation()) {
+			return
+		}
+		id = dedupKey(from, id)
 		if _, dup := n.seen[id]; dup {
 			return
 		}

@@ -146,7 +146,8 @@
 //     command for the policy's placements unless HolderStatus.MayStart (A5).
 //   - BeaconRelays every BeaconInterval: an empty batch that carries only
 //     the clock, so relays detect their own freezes (D4). Freezes of this
-//     host are detected from the peers' clocks in every batch (freeze.go):
+//     host are detected from the peers' clocks in every batch (freeze.go),
+//     confirmed by more than one peer or not contradicted by the others:
 //     every key held when one is detected fences at once (FenceFrozen) with
 //     its deadline moved back by the frozen time; DrainFreezes reports them.
 //     The wall clock is never evidence of a freeze.
@@ -364,9 +365,11 @@
 // an eligible successor and a KNOWN majority without the dead holder. When a
 // majority of the voters lost their memory, or no member is eligible, only a
 // forced acquisition (data loss accepted) makes progress. Residual (A2.5): a VM whose clocks froze may run
-// its container after resuming until the first frame from a peer whose clock
-// it knew before the freeze (a relay beacon, within a second of reaching any
-// relay), or until its frozen budget ends when it reaches nobody; relays
+// its container after resuming until the frames of two peers whose clocks it
+// knew before the freeze show it (relay beacons, within a second of reaching
+// them), or a few seconds after the first such frame when it reaches only one
+// peer (FreezeCollect), or until its frozen budget ends when it reaches
+// nobody; relays
 // refuse its traffic throughout. A frozen relay may keep a stale gate until
 // the first member frame after its resume (a daemon beacon, within a
 // second). Freezes shorter than the skew budget (2 s) stay inside the timing

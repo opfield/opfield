@@ -60,8 +60,9 @@ func TestFrozenHolderFencesAtTheFirstFrameAfterResume(t *testing.T) {
 
 // Scenario i2 (B-11): the resumed holder reaches only a relay that missed the
 // failover. No voter answers and the relay has no newer commit, so only its
-// clock tells: the holder stops within about a second, not after its
-// remaining budget.
+// clock tells, once no other peer contradicted it for FreezeCollect: the
+// holder stops a few seconds after the resume, not after its remaining
+// budget.
 func TestFrozenHolderReachingOnlyAStaleRelayStopsAtOnce(t *testing.T) {
 	w := newWorld(t, worldSpec{
 		relays: []string{"r1", "r2"}, daemons: []string{"d1", "d2", "d3"},
@@ -93,7 +94,10 @@ func TestFrozenHolderReachingOnlyAStaleRelayStopsAtOnce(t *testing.T) {
 		t.Fatalf("no takeover during the freeze\n%s", w.dump())
 	}
 	resumed := w.clock.now
-	if !w.runUntil(1500*time.Millisecond, func() bool { return !d1.engine.running() }) {
+	// One peer's clock is a freeze once uncontradicted for FreezeCollect: the
+	// A2.5 residual lasts that much longer here.
+	d1.residualUntil = resumed + availabilitylease.FreezeCollect + 1500*time.Millisecond
+	if !w.runUntil(availabilitylease.FreezeCollect+1500*time.Millisecond, func() bool { return !d1.engine.running() }) {
 		t.Fatalf("resumed holder reaching only a stale relay still runs %s after the resume\n%s", w.clock.now-resumed, w.dump())
 	}
 	w.run(20 * time.Second)
