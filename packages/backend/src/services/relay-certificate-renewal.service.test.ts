@@ -5,6 +5,7 @@ import {
   RELAY_CERTIFICATE_RENEW_BEFORE_MS,
   RelayCertificateRenewalService,
 } from './relay-certificate-renewal.service.js';
+import { operatorRelayAddresses, reportedRelayServiceEndpoint } from './relay-service-endpoint.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
@@ -37,7 +38,12 @@ function relay(overrides: Record<string, unknown> = {}) {
 }
 
 function harness(
-  options: { dispatchResult?: { success: boolean; error?: string }; connected?: boolean; rows?: unknown[] } = {}
+  options: {
+    dispatchResult?: { success: boolean; error?: string };
+    connected?: boolean;
+    rows?: unknown[];
+    controlPlaneNames?: string[];
+  } = {}
 ) {
   const renewedExpiry = new Date(Date.now() + 365 * DAY);
   const lifecycle = {
@@ -76,7 +82,10 @@ function harness(
   const service = new RelayCertificateRenewalService(
     db as never,
     lifecycle as never,
-    { getSystemCAId: vi.fn().mockResolvedValue('ca-1') },
+    {
+      getSystemCAId: vi.fn().mockResolvedValue('ca-1'),
+      controlPlaneServerNames: vi.fn().mockResolvedValue(options.controlPlaneNames ?? ['opfield.example.test']),
+    },
     dispatch as never,
     policy,
     { log: vi.fn().mockResolvedValue(true) }
@@ -160,6 +169,46 @@ describe('RelayCertificateRenewalService', () => {
     expect(lifecycle.issuePending).not.toHaveBeenCalled();
     expect(dispatch.renewRelayIdentity).not.toHaveBeenCalled();
     expect(service.describeCertificates([relay()] as never).get('relay-1')?.state).toBe('renewal_failed');
+  });
+
+  it('keeps the names of a relay that reports a new address until an operator confirms it', async () => {
+    const listed = { servicePort: 9443, advertisedAddresses: ['relay.example.test'] };
+    // The relay reports Opfield's own host as its address: Opfield records no change.
+    expect(
+      reportedRelayServiceEndpoint(listed, { servicePort: 9443, advertisedAddresses: ['opfield.example.test'] })
+    ).toBeNull();
+    expect(reportedRelayServiceEndpoint(listed, { servicePort: 9444, advertisedAddresses: ['203.0.113.20'] })).toEqual({
+      servicePort: 9444,
+      advertisedAddresses: ['relay.example.test'],
+    });
+
+    const first = harness();
+    await expect(first.service.renewDue()).resolves.toBe(1);
+    const names = (first.lifecycle.issuePending.mock.calls[0] as unknown as [{ sans: string[] }])[0].sans;
+    expect(names).toContain('relay.example.test');
+    expect(names).not.toContain('opfield.example.test');
+    expect(names).not.toContain('203.0.113.20');
+
+    // An operator confirms the new address; Opfield's own names stay refused.
+    expect(() => operatorRelayAddresses(['opfield.example.test'], ['opfield.example.test'])).toThrow(/reserved/);
+    const confirmed = operatorRelayAddresses([' 203.0.113.20 '], ['opfield.example.test']);
+    const second = harness({ rows: [relay({ advertisedAddresses: confirmed })] });
+    await expect(second.service.renewDue()).resolves.toBe(1);
+    expect((second.lifecycle.issuePending.mock.calls[0] as unknown as [{ sans: string[] }])[0].sans).toContain(
+      '203.0.113.20'
+    );
+  });
+
+  it('leaves names reserved for Opfield out of a renewed relay certificate', async () => {
+    const { service, lifecycle } = harness({
+      rows: [relay({ advertisedAddresses: ['relay.example.test', 'app', 'opfield.example.test'] })],
+      controlPlaneNames: ['opfield.example.test'],
+    });
+    await expect(service.renewDue()).resolves.toBe(1);
+    const names = (lifecycle.issuePending.mock.calls[0] as unknown as [{ sans: string[] }])[0].sans;
+    expect(names).toContain('relay.example.test');
+    expect(names).not.toContain('app');
+    expect(names).not.toContain('opfield.example.test');
   });
 
   it('does not renew again before daemons had a day to receive the last renewal', async () => {

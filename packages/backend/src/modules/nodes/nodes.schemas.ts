@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isValidNodeServiceAddress } from './node-service-address.js';
+import { reservedRelayServiceNameMessage, reservedRelayServiceNames } from './reserved-service-names.js';
 
 export const NODE_APPEARANCE_COLORS = ['blue', 'red', 'green', 'yellow', 'purple', 'pink', 'orange'] as const;
 
@@ -41,6 +42,15 @@ export const CreateNodeSchema = z
       context.addIssue({
         code: z.ZodIssueCode.custom,
         message: 'Relay nodes require at least one advertised service address',
+        path: ['serviceAddresses'],
+      });
+    }
+    // Opfield's own names; the names on its gRPC listener certificate are refused when the node is created.
+    const reserved = input.type === 'relay' ? reservedRelayServiceNames(input.serviceAddresses ?? []) : [];
+    if (reserved.length) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: reservedRelayServiceNameMessage(reserved),
         path: ['serviceAddresses'],
       });
     }

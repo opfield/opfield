@@ -83,6 +83,11 @@ interface IssueCertificateOptions {
   /** End the leaf with its CA instead of failing when the requested validity outlives the CA. */
   clampToCaValidity?: boolean;
   /**
+   * Internal callers only: certify this key (PKCS#8 PEM, of the input's key algorithm) instead of a new one. Opfield's
+   * gRPC listener keeps its key across reissues, because daemons pin it.
+   */
+  privateKeyPem?: string;
+  /**
    * Reserved for the lifecycle service. Issuing a system leaf starts as
    * report-only `unknown` until its owner swap is committed.
    */
@@ -163,7 +168,15 @@ export class CertService {
     const template = await this.requireTemplate(input.templateId);
 
     const serialNumber = this.cryptoService.generateSerialNumber();
-    const { publicKeyPem, privateKeyPem } = this.cryptoService.generateKeyPair(input.keyAlgorithm);
+    const { publicKeyPem, privateKeyPem } = options?.privateKeyPem
+      ? {
+          privateKeyPem: options.privateKeyPem,
+          publicKeyPem: crypto
+            .createPublicKey(crypto.createPrivateKey(options.privateKeyPem))
+            .export({ type: 'spki', format: 'pem' })
+            .toString(),
+        }
+      : this.cryptoService.generateKeyPair(input.keyAlgorithm);
 
     const caAlgorithm = this.caService.getAlgorithm(ca.keyAlgorithm);
     const leafAlgorithm = this.caService.getAlgorithm(input.keyAlgorithm);

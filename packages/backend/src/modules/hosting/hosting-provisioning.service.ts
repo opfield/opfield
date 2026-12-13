@@ -19,6 +19,7 @@ import { isSshOperationCancelled } from '@/modules/integrations/external-ssh-tra
 import { createNodeEnrollmentToken, nodeEnrollmentTokenExpiresAt } from '@/modules/nodes/node-enrollment-token.js';
 import { CreateNodeSchema } from '@/modules/nodes/nodes.schemas.js';
 import type { NodesService } from '@/modules/nodes/nodes.service.js';
+import { assertRelayNodeAuthority } from '@/modules/nodes/relay-node-authority.js';
 import type { CryptoService } from '@/services/crypto.service.js';
 import type { NodeDispatchService } from '@/services/node-dispatch.service.js';
 import { DEFAULT_RELAY_SERVICE_PORT } from '@/services/relay-service-endpoint.js';
@@ -183,6 +184,7 @@ export class HostingProvisioningService {
   async create(input: HostingProvisionInput, user: User) {
     assertHostingScope(user.scopes, 'hosting:resources:create', input.connectorId);
     await this.assertNodeCreationDestination(user.scopes, input.folderId);
+    assertRelayNodeAuthority(user.scopes, input.role);
     const replay = await this.operations.findIntent({
       connectorId: input.connectorId,
       actorId: user.id,
@@ -649,6 +651,7 @@ export class HostingProvisioningService {
       assertHostingScope(actor.scopes, 'hosting:resources:create', connector.id);
       const requestedFolder = typeof row.request?.folderId === 'string' ? row.request.folderId : null;
       await this.assertNodeCreationDestination(actor.scopes, requestedFolder);
+      assertRelayNodeAuthority(actor.scopes, typeof row.request?.role === 'string' ? row.request.role : null);
       if (row.nodeId) {
         const [node] = await this.db
           .select({ folderId: nodes.folderId })

@@ -2,6 +2,7 @@ import { createHash, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Env } from '@/config/env.js';
 import { createChildLogger } from '@/lib/logger.js';
+import { certificateSpkiSha256 } from './grpc-listener-key.js';
 import { validateGrpcServerCertificate } from './grpc-server-certificate.js';
 import type { SystemCAService } from './system-ca.service.js';
 
@@ -48,6 +49,15 @@ export class GrpcIdentityService {
       this.remember(await this.load(options));
       return this.identity!;
     });
+  }
+
+  /**
+   * The identities daemons pin for the gRPC listener: the key of the certificate it serves, which the local relay
+   * serves as its copy. The auto-managed certificate keeps its key across reissues (grpc-listener-key.ts).
+   */
+  async getControlPlaneSpkiSet(): Promise<string[]> {
+    const identity = await this.resolve();
+    return [certificateSpkiSha256(readFileSync(identity.certPath))];
   }
 
   /** Records that daemons are now served the certificate with this fingerprint. */

@@ -34,6 +34,8 @@ export interface EnrollResponse {
   relayServerCertificate: Buffer;
   relayServerKey: Buffer;
   relayServerIdentity: string;
+  /** Identities ("sha256:<hex>" of the SubjectPublicKeyInfo) Opfield's gRPC listener may serve. */
+  controlPlaneSpkiSha256?: string[];
 }
 
 export interface RenewCertRequest {
@@ -537,6 +539,8 @@ export interface OpfieldCommand {
   availabilityLeaseHandoff?: AvailabilityLeaseHandoffCommand;
   /** Daemons with LEGACY_HOST_MOVE_CAPABILITY: the address Opfield moves to. */
   setOpfieldNextAddress?: SetOpfieldNextAddressCommand;
+  /** Daemons with control_plane_pins_v1: the identities Opfield's gRPC listener may serve. */
+  setControlPlanePins?: SetControlPlanePinsCommand;
   /** Nginx daemons with nginx_log_budget_v1: how long rotated nginx logs are kept (Housekeeping "Nginx Logs"). */
   configureNginxLogs?: ConfigureNginxLogsCommand;
   syncDockerRegistryBindings?: SyncDockerRegistryBindingsCommand;
@@ -694,6 +698,11 @@ export interface UpdateRelayWorkerCommand {
 /** The address Opfield moves to (host:port); empty clears it. */
 export interface SetOpfieldNextAddressCommand {
   address: string;
+}
+
+/** Identities ("sha256:<hex>" of the SubjectPublicKeyInfo) Opfield's gRPC listener may serve. */
+export interface SetControlPlanePinsCommand {
+  spkiSha256: string[];
 }
 
 export interface ConfigureNginxLogsCommand {

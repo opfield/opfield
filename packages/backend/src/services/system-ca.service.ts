@@ -8,10 +8,12 @@ import type { DrizzleClient } from '@/db/client.js';
 import { certificateAuthorities, certificates } from '@/db/schema/index.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { getPublicIPs } from '@/modules/domains/dns.utils.js';
+import { relayCertificateAddresses } from '@/modules/nodes/reserved-service-names.js';
 import type { CAService } from '@/modules/pki/ca.service.js';
 import type { CertService } from '@/modules/pki/cert.service.js';
 import type { GeneralSettingsService } from '@/modules/settings/general-settings.service.js';
 import type { CryptoService } from './crypto.service.js';
+import { grpcListenerKeyToKeep } from './grpc-listener-key.js';
 import {
   OPFIELD_GRPC_CERTIFICATE_FINAL_RENEW_BEFORE_MS,
   OPFIELD_IDENTITY_RENEW_BEFORE_MS,
@@ -390,16 +392,24 @@ export class SystemCAService {
       keyAlgorithm: 'ecdsa-p256' as const,
       validityDays: 365,
     };
+    // Daemons pin the gRPC listener's key: a reissue certifies the same key.
+    const keptKey = listener === 'gRPC' ? await grpcListenerKeyToKeep(this.db, this._certService, keyPath) : null;
     const result = await this.requireSystemCertificateLifecycle().issueCurrent(
       issueInput,
       SYSTEM_USER_ID,
       { type: 'opfield_listener', id: listener === 'gRPC' ? 'grpc' : 'web' },
       async (_tx, certificate) =>
-        installListenerMaterial(certPath, keyPath, certificate.certificatePem, certificate.privateKeyPem)
+        installListenerMaterial(certPath, keyPath, certificate.certificatePem, certificate.privateKeyPem),
+      keptKey ? { privateKeyPem: keptKey } : {}
     );
 
     logger.info(`${listener} server cert issued`, { serial: result.certificate.serialNumber, certPath });
     return { certPath, keyPath };
+  }
+
+  /** The names Opfield's gRPC listener certificate carries: no relay certificate may name them. */
+  async controlPlaneServerNames(): Promise<string[]> {
+    return this.collectGrpcServerSans();
   }
 
   private async collectGrpcServerSans(): Promise<string[]> {
@@ -483,7 +493,8 @@ export class SystemCAService {
   ): Promise<{ certPem: string; keyPem: string; serial: string; expiresAt: Date; identity: string }> {
     const caId = await this.getSystemCAId();
     const identity = `relay-${relayInstanceId}`;
-    const sans = [...new Set([identity, ...advertisedAddresses].map(normalizeGrpcServerSan).filter(Boolean))];
+    const addresses = relayCertificateAddresses(advertisedAddresses, await this.controlPlaneServerNames());
+    const sans = [...new Set([identity, ...addresses].map(normalizeGrpcServerSan).filter(Boolean))];
     const result = await this.requireSystemCertificateLifecycle().issueCurrent(
       {
         caId,

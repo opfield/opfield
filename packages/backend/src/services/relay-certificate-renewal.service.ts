@@ -5,6 +5,7 @@ import { relayInstances } from '@/db/schema/index.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
+import { relayCertificateAddresses } from '@/modules/nodes/reserved-service-names.js';
 import type { EventBusService } from './event-bus.service.js';
 import type { NodeDispatchService } from './node-dispatch.service.js';
 import type { RelayPolicyService } from './relay-policy.service.js';
@@ -82,7 +83,8 @@ export class RelayCertificateRenewalService {
   constructor(
     private readonly db: DrizzleClient,
     private readonly lifecycle: Pick<SystemCertificateLifecycleService, 'issuePending' | 'promotePending'>,
-    private readonly systemCA: Pick<SystemCAService, 'getSystemCAId'>,
+    private readonly systemCA: Pick<SystemCAService, 'getSystemCAId'> &
+      Partial<Pick<SystemCAService, 'controlPlaneServerNames'>>,
     private readonly dispatch: Pick<NodeDispatchService, 'renewRelayIdentity' | 'isNodeConnected'>,
     private readonly policy: Pick<RelayPolicyService, 'refreshAllNodeGrantsIfDue'>,
     private readonly audit: Pick<AuditService, 'log'>,
@@ -190,7 +192,13 @@ export class RelayCertificateRenewalService {
     }
     const owner = { type: 'relay_node_server', id: instance.id } as const;
     const identity = `relay-${instance.id}-${randomBytes(4).toString('hex')}`;
-    const sans = [...new Set([identity, ...instance.advertisedAddresses].map(normalizeSan).filter(Boolean))];
+    // The addresses an operator configured or confirmed (a relay's own reports never change them), without Opfield's
+    // own names.
+    const addresses = relayCertificateAddresses(
+      instance.advertisedAddresses,
+      (await this.systemCA.controlPlaneServerNames?.()) ?? []
+    );
+    const sans = [...new Set([identity, ...addresses].map(normalizeSan).filter(Boolean))];
     try {
       // A staged leaf is reused while it has most of its validity left, so a retry after a
       // lost response hands the relay the same certificate again.

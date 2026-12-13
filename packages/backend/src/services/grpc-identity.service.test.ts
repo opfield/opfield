@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -107,6 +107,19 @@ describe('GrpcIdentityService', () => {
 
     service.markServed(next.opfieldCertSha256);
     await expect(service.getOpfieldCertSha256()).resolves.toBe(next.opfieldCertSha256);
+  });
+
+  it('names the key of the served certificate as the identity daemons pin', async () => {
+    const { certPath, keyPath } = writeTlsFiles(pair.certPem);
+    const systemCA = {
+      ensureGrpcServerCert: vi.fn().mockResolvedValue({ certPath, keyPath }),
+      getSystemCACertPem: vi.fn(),
+    };
+    const service = new GrpcIdentityService({ GRPC_TLS_AUTO_DIR: '/tmp/opfield-tls' } as any, systemCA as any);
+    const spki = new X509Certificate(pair.certPem).publicKey.export({ type: 'spki', format: 'der' });
+    await expect(service.getControlPlaneSpkiSet()).resolves.toEqual([
+      `sha256:${createHash('sha256').update(spki).digest('hex')}`,
+    ]);
   });
 
   it('keeps the current identity when a refresh fails', async () => {

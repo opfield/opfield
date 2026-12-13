@@ -6,6 +6,7 @@ import { createChildLogger } from '@/lib/logger.js';
 import { validateEnrollmentDaemonProfile } from '@/modules/nodes/node-daemon-profile.js';
 import { bumpRelayPolicyRevision } from '@/services/relay-policy-reconciler.js';
 import { requestedRelayServicePort } from '@/services/relay-service-endpoint.js';
+import { controlPlanePinSet } from '../control-plane-pins.js';
 import type { EnrollRequest, EnrollResponse, RenewCertRequest, RenewCertResponse } from '../generated/types.js';
 import { extractDaemonCertificateIdentity, normalizeCertificateSerial } from '../interceptors/auth.js';
 import { matchEnrolledNodeCertificate } from '../node-certificate.js';
@@ -254,6 +255,7 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps) {
         });
 
         logger.info('Node enrolled with PKI cert', { nodeId, hostname: req.hostname, serial: certResult.serial });
+        const controlPlaneSpkiSha256 = await controlPlanePinSet();
         callback(null, {
           nodeId,
           caCertificate: Buffer.from(certResult.caCertPem),
@@ -269,6 +271,7 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps) {
           relayServerCertificate: relayBundle?.serverCertificate ?? Buffer.alloc(0),
           relayServerKey: relayBundle?.serverKey ?? Buffer.alloc(0),
           relayServerIdentity: relayBundle?.serverIdentity ?? '',
+          controlPlaneSpkiSha256,
         });
         await deps.relayPolicy
           ?.refreshNodeIdentity(nodeId, certificateFingerprint(certResult.certPem))

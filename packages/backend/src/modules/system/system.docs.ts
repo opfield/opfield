@@ -144,6 +144,22 @@ export const updateDaemonRoute = appRoute({
 const RelayInstanceParamSchema = pathParamSchema('instanceId');
 const RelayConfirmSchema = z.object({ confirm: z.literal(true).describe('Must be true') });
 const RELAY_ADMIN = 'Needs admin:system.';
+export const RelayInstanceSettingsSchema = z
+  .object({
+    witnessHostingAllowed: z.boolean().optional(),
+    advertisedAddresses: z
+      .array(z.string().trim().min(1).max(255))
+      .min(1)
+      .max(10)
+      .optional()
+      .describe(
+        'The addresses daemons dial for this remote relay; its certificate names them from its next renewal. A relay does not change them itself.'
+      ),
+  })
+  .strict()
+  .refine((body) => body.witnessHostingAllowed !== undefined || body.advertisedAddresses !== undefined, {
+    message: 'Provide witnessHostingAllowed or advertisedAddresses',
+  });
 const RELAY_POOL_ANSWER = 'Answers the relay pool snapshot after the change (the same data as GET /system/relay).';
 
 export const getRelayPoolRoute = appRoute({
@@ -215,10 +231,10 @@ export const updateRelayInstanceRoute = appRoute({
   path: '/relay/instances/{instanceId}',
   tags: ['System'],
   summary: 'Change relay instance settings',
-  description: `Whether availability witnesses (database and storage sets) may run on this relay. Answers the relay instance. ${RELAY_ADMIN}`,
+  description: `Whether availability witnesses (database and storage sets) may run on this relay, and the addresses daemons dial for it. Answers the relay instance. ${RELAY_ADMIN}`,
   request: {
     params: RelayInstanceParamSchema,
-    ...jsonBody(z.object({ witnessHostingAllowed: z.boolean() }).strict()),
+    ...jsonBody(RelayInstanceSettingsSchema),
   },
   responses: okJson(UnknownDataResponseSchema),
 });

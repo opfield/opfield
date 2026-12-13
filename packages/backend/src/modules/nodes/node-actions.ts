@@ -2,9 +2,12 @@ import { container } from '@/container.js';
 import { hasScope, hasScopeBase, hasScopeForCreation } from '@/lib/permissions.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { assertNodeDomainDnsUpdateAccess } from '@/modules/domains/domain-dns-access.js';
+import { SystemCAService } from '@/services/system-ca.service.js';
 import { NodeFolderService } from './node-folders.service.js';
 import type { CreateNodeInput, UpdateNodeInput } from './nodes.schemas.js';
 import { NodesService } from './nodes.service.js';
+import { assertRelayNodeAuthority } from './relay-node-authority.js';
+import { reservedRelayServiceNameMessage, reservedRelayServiceNames } from './reserved-service-names.js';
 
 /**
  * Node creation and edits shared by /api/nodes and the AI/MCP tools, so both
@@ -16,10 +19,22 @@ export interface NodeActor {
   scopes: string[];
 }
 
+/** Refuses relay service addresses that name Opfield itself, including the names on its gRPC listener certificate. */
+async function assertRelayServiceAddressesFree(input: CreateNodeInput): Promise<void> {
+  if (input.type !== 'relay' || !input.serviceAddresses?.length) return;
+  const controlPlaneNames = await container.resolve(SystemCAService).controlPlaneServerNames();
+  const reserved = reservedRelayServiceNames(input.serviceAddresses, controlPlaneNames);
+  if (reserved.length) {
+    throw new AppError(400, 'RESERVED_SERVICE_ADDRESS', reservedRelayServiceNameMessage(reserved));
+  }
+}
+
 export async function createNodeForActor(actor: NodeActor, input: CreateNodeInput, nodesService?: NodesService) {
   if (!hasScopeForCreation(actor.scopes, 'nodes:create', input.folderId)) {
     throw new AppError(403, 'FORBIDDEN', 'Missing nodes:create permission for the selected destination');
   }
+  assertRelayNodeAuthority(actor.scopes, input.type);
+  await assertRelayServiceAddressesFree(input);
   if (input.folderId) await container.resolve(NodeFolderService).assertFolderExists(input.folderId);
   const result = await (nodesService ?? container.resolve(NodesService)).create(input, actor.id);
   // The caller gets the token itself once; the stored selector and hash stay server-side, as on every other read.
@@ -36,18 +51,24 @@ export async function createNodeForActor(actor: NodeActor, input: CreateNodeInpu
 export async function regenerateNodeEnrollmentTokenForActor(actor: NodeActor, id: string, nodesService?: NodesService) {
   const denied = () => new AppError(403, 'FORBIDDEN', `Missing required scope: nodes:create:${id}`);
   const service = nodesService ?? container.resolve(NodesService);
-  if (hasScope(actor.scopes, `nodes:manage:${id}`)) return service.regenerateEnrollmentToken(id, actor.id);
+  if (hasScope(actor.scopes, `nodes:manage:${id}`)) {
+    // A relay's new token enrolls a host into the Relay Pool.
+    assertRelayNodeAuthority(actor.scopes, (await service.get(id)).type);
+    return service.regenerateEnrollmentToken(id, actor.id);
+  }
   // Without any creation grant the node is not even looked up, so its existence stays hidden.
   if (!hasScopeBase(actor.scopes, 'nodes:create')) throw denied();
   let folderId: string | null;
   let metadata: Record<string, unknown> | null;
+  let type: string | null | undefined;
   try {
-    ({ folderId, metadata } = await service.get(id));
+    ({ folderId, metadata, type } = await service.get(id));
   } catch (error) {
     if (!hasScope(actor.scopes, 'nodes:create')) throw denied();
     throw error;
   }
   if (!hasScopeForCreation(actor.scopes, 'nodes:create', folderId, id)) throw denied();
+  assertRelayNodeAuthority(actor.scopes, type);
   // Nodes created before the creator was recorded need nodes:manage.
   if (metadata?.createdById !== actor.id) {
     throw new AppError(

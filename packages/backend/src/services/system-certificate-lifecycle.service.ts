@@ -45,6 +45,8 @@ const PENDING_REUSE_MIN_REMAINING_MS = 30 * 24 * 60 * 60 * 1000;
 export interface SystemLeafOptions {
   /** Extended key usages instead of the type's (e.g. serverAuth and clientAuth). */
   extKeyUsage?: readonly string[];
+  /** The key to certify instead of a new one (PKCS#8 PEM of the input's key algorithm). */
+  privateKeyPem?: string;
 }
 
 export class SystemCertificateLifecycleService {
@@ -69,6 +71,7 @@ export class SystemCertificateLifecycleService {
     const issued = await this.certService.issueCertificate(input, issuedById, {
       allowSystem: true,
       ...(leaf.extKeyUsage ? { extKeyUsage: leaf.extKeyUsage } : {}),
+      ...(leaf.privateKeyPem ? { privateKeyPem: leaf.privateKeyPem } : {}),
       systemLifecycle: { ownerType: owner.type, ownerId: owner.id, state: 'unknown' },
     });
     const now = new Date();

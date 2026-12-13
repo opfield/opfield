@@ -1,4 +1,6 @@
+import { AppError } from '@/middleware/error-handler.js';
 import { isValidNodeServiceAddress } from '@/modules/nodes/node-service-address.js';
+import { reservedRelayServiceNameMessage, reservedRelayServiceNames } from '@/modules/nodes/reserved-service-names.js';
 
 /** The relay worker's default service port: the relay installer binds it unless given --service-port. */
 export const DEFAULT_RELAY_SERVICE_PORT = 9443;
@@ -30,30 +32,41 @@ export interface RelayServiceEndpoint {
 /**
  * Where a relay supervisor's runtime status says daemons reach its worker, when that differs from what Opfield holds;
  * null when it does not. The supervisor reports the port its worker listens on, and that port is what daemons must
- * dial, whatever was chosen when the node was created. An operator may list more addresses than the one the installer
- * advertised (a NAT address, a second interface), so Opfield keeps its list while the report names only addresses on
- * it. A report naming an address Opfield does not list means the relay was installed again with another address: the
- * reported addresses replace the list.
+ * dial, whatever was chosen when the node was created.
+ *
+ * The addresses stay the ones an operator configured: when the relay was created, or confirmed later in its settings
+ * (setRelayAdvertisedAddresses). The relay's server certificate names them and daemons are sent to them, so a relay
+ * must not choose them itself; the addresses a report names are only observations.
  */
 export function reportedRelayServiceEndpoint(
   current: { servicePort: number; advertisedAddresses: readonly string[] },
   report: { servicePort?: number | null; advertisedAddresses?: readonly string[] | null }
 ): RelayServiceEndpoint | null {
   const servicePort = isRelayServicePort(report.servicePort) ? report.servicePort : current.servicePort;
-  const reported = [...new Set((report.advertisedAddresses ?? []).map((address) => address.trim()))];
-  const reportedValid =
-    reported.length > 0 &&
-    reported.length <= MAX_ADVERTISED_ADDRESSES &&
-    reported.every((address) => address.length <= 255 && isValidNodeServiceAddress(address));
-  const advertisedAddresses =
-    reportedValid && reported.some((address) => !current.advertisedAddresses.includes(address))
-      ? reported
-      : [...current.advertisedAddresses];
-  const addressesChanged =
-    advertisedAddresses.length !== current.advertisedAddresses.length ||
-    advertisedAddresses.some((address, index) => address !== current.advertisedAddresses[index]);
-  if (servicePort === current.servicePort && !addressesChanged) return null;
-  return { servicePort, advertisedAddresses };
+  if (servicePort === current.servicePort) return null;
+  return { servicePort, advertisedAddresses: [...current.advertisedAddresses] };
+}
+
+/**
+ * The addresses an operator gives a relay, trimmed and without repeats; throws a 400 for an invalid list or one naming
+ * Opfield itself (controlPlaneNames: the names on its gRPC listener certificate).
+ */
+export function operatorRelayAddresses(addresses: readonly string[], controlPlaneNames: Iterable<string>): string[] {
+  const unique = [...new Set(addresses.map((address) => address.trim()))];
+  if (!unique.length || unique.length > MAX_ADVERTISED_ADDRESSES) {
+    throw new AppError(
+      400,
+      'INVALID_RELAY_ADDRESSES',
+      `A relay advertises 1 to ${MAX_ADVERTISED_ADDRESSES} service addresses`
+    );
+  }
+  const invalid = unique.filter((address) => address.length > 255 || !isValidNodeServiceAddress(address));
+  if (invalid.length) {
+    throw new AppError(400, 'INVALID_RELAY_ADDRESSES', `Not an IP address or hostname: ${invalid.join(', ')}`);
+  }
+  const reserved = reservedRelayServiceNames(unique, controlPlaneNames);
+  if (reserved.length) throw new AppError(400, 'RESERVED_SERVICE_ADDRESS', reservedRelayServiceNameMessage(reserved));
+  return unique;
 }
 
 /**

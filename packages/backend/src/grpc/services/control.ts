@@ -31,6 +31,7 @@ import { recordedRelayState } from '@/services/relay-planned-port-changes.js';
 import { bumpRelayPolicyRevision } from '@/services/relay-policy-reconciler.js';
 import { reportedPolicySigningKeyIds } from '@/services/relay-policy-signing-key.service.js';
 import { servedRelayServiceEndpoint } from '@/services/relay-service-endpoint.js';
+import { sendControlPlanePins } from '../control-plane-pins.js';
 import type { DaemonMessage, OpfieldCommand } from '../generated/types.js';
 import { extractDaemonCertificateIdentity, normalizeCertificateSerial } from '../interceptors/auth.js';
 import { matchEnrolledNodeCertificate, promotePendingNodeCertificate } from '../node-certificate.js';
@@ -823,6 +824,8 @@ export function createControlHandlers(deps: GrpcServerDeps) {
             } catch {
               // stream may not be ready yet
             }
+            // The identities the daemon pins for this listener, ahead of any command that outlives the session.
+            void sendControlPlanePins(stream, msg.register.capabilities).catch(() => undefined);
 
             if (deps.relayPolicy && msg.register.capabilities?.includes('generic_relay_tunnel_v1')) {
               setImmediate(async () => {

@@ -1,12 +1,14 @@
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { z } from 'zod';
 import { getEnv } from '@/config/env.js';
-import { container } from '@/container.js';
+import { container, TOKENS } from '@/container.js';
+import type { DrizzleClient } from '@/db/client.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { openApiValidationHook } from '@/lib/openapi.js';
 import { hasScope } from '@/lib/permissions.js';
 import { RELEASE_VERSION_PATTERN } from '@/lib/semver.js';
 import { AppError } from '@/middleware/error-handler.js';
+import { AuditService } from '@/modules/audit/audit.service.js';
 import { assertNotImpersonating, authMiddleware, requireScope } from '@/modules/auth/auth.middleware.js';
 import { readStatusPageUpstream } from '@/modules/cloud-link/cloud-link-status-page-upstream.js';
 import {
@@ -19,8 +21,11 @@ import { dispatchNodeDaemonUpdate } from '@/services/daemon-node-update.js';
 import { DaemonUpdateService } from '@/services/daemon-update.service.js';
 import { DaemonUpdateRollout } from '@/services/daemon-update-rollout.service.js';
 import { EventBusService } from '@/services/event-bus.service.js';
+import { setRelayAdvertisedAddresses } from '@/services/relay-advertised-addresses.js';
+import { RelayPolicyService } from '@/services/relay-policy.service.js';
 import { RelayPoolService } from '@/services/relay-pool.service.js';
 import { RelaySupervisorService } from '@/services/relay-supervisor.service.js';
+import { SystemCAService } from '@/services/system-ca.service.js';
 import { UpdateService } from '@/services/update.service.js';
 import type { AppEnv } from '@/types.js';
 import {
@@ -33,6 +38,7 @@ import {
   performRelayUpdateRoute,
   performSystemUpdateRoute,
   proceedSystemUpdateRoute,
+  RelayInstanceSettingsSchema,
   relayPoolRouteDocs,
   releaseNotesForVersionRoute,
   releaseNotesRoute,
@@ -119,16 +125,30 @@ systemRoutes.post('/relay/instances/:instanceId/force-disconnect', requireScope(
   return c.json({ data: await container.resolve(RelayPoolService).getSnapshot() });
 });
 
-// Relay settings an admin changes: whether availability witnesses (database/storage sets) may run on this relay.
+// Relay settings an admin changes: whether availability witnesses (database/storage sets) may run on this relay, and
+// the addresses daemons dial and its certificate names (a relay's own reports never change them).
 systemRoutes.patch('/relay/instances/:instanceId', requireScope('admin:system'), async (c) => {
   const user = c.get('user')!;
   const instanceId = z.string().uuid().parse(c.req.param('instanceId'));
-  const body = z
-    .object({ witnessHostingAllowed: z.boolean() })
-    .strict()
-    .parse(await c.req.json());
+  const body = RelayInstanceSettingsSchema.parse(await c.req.json());
   const pool = container.resolve(RelayPoolService);
-  await pool.setWitnessHosting(instanceId, body.witnessHostingAllowed, user.id);
+  if (body.advertisedAddresses) {
+    await setRelayAdvertisedAddresses(
+      {
+        db: container.resolve<DrizzleClient>(TOKENS.DrizzleClient),
+        systemCA: container.resolve(SystemCAService),
+        policy: container.resolve(RelayPolicyService),
+        audit: container.resolve(AuditService),
+      },
+      instanceId,
+      body.advertisedAddresses,
+      user.id
+    );
+    container.resolve(EventBusService).publish('system.relay.health.changed', { poolId: 'system', instanceId });
+  }
+  if (body.witnessHostingAllowed !== undefined) {
+    await pool.setWitnessHosting(instanceId, body.witnessHostingAllowed, user.id);
+  }
   const snapshot = await pool.getSnapshot();
   const instance = snapshot.instances.find((candidate) => candidate.id === instanceId);
   if (!instance) throw new AppError(404, 'RELAY_INSTANCE_NOT_FOUND', 'Relay instance not found');

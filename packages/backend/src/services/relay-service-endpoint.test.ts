@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  operatorRelayAddresses,
   reportedRelayServiceEndpoint,
   requestedRelayServicePort,
   servedRelayServiceEndpoint,
@@ -46,20 +47,30 @@ describe('relay service endpoint', () => {
     ).toBeNull();
   });
 
-  it('takes the reported addresses when the relay was installed again with another address', () => {
+  it('keeps the listed addresses when a relay reports others, until an operator confirms them', () => {
     expect(
       reportedRelayServiceEndpoint(
         { servicePort: 9443, advertisedAddresses: ['203.0.113.10', 'relay.example.com'] },
         { servicePort: 9444, advertisedAddresses: ['203.0.113.20'] }
       )
-    ).toEqual({ servicePort: 9444, advertisedAddresses: ['203.0.113.20'] });
-    // An address that is not an IP address or hostname is not taken over.
+    ).toEqual({ servicePort: 9444, advertisedAddresses: ['203.0.113.10', 'relay.example.com'] });
     expect(
       reportedRelayServiceEndpoint(
         { servicePort: 9443, advertisedAddresses: ['203.0.113.10'] },
-        { servicePort: 9443, advertisedAddresses: ['not an address'] }
+        { servicePort: 9443, advertisedAddresses: ['203.0.113.20'] }
       )
     ).toBeNull();
+  });
+
+  it('takes operator addresses only when they are valid and not reserved for Opfield', () => {
+    expect(operatorRelayAddresses([' 203.0.113.20 ', '203.0.113.20', 'relay.example.com'], [])).toEqual([
+      '203.0.113.20',
+      'relay.example.com',
+    ]);
+    expect(() => operatorRelayAddresses([], [])).toThrow(/1 to 10/);
+    expect(() => operatorRelayAddresses(['not an address'], [])).toThrow(/Not an IP address/);
+    expect(() => operatorRelayAddresses(['grpc.example.com'], ['grpc.example.com'])).toThrow(/reserved/);
+    expect(() => operatorRelayAddresses(['app'], [])).toThrow(/reserved/);
   });
 
   // Stand 2.12.6-rc.1, O-3: a failed port change briefly handed daemons the port being tried.
