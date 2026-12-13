@@ -1,148 +1,22 @@
 /**
- * Handlebars template engine and built-in presets for webhook notifications.
+ * Template context, built-in presets and checks of webhook and alert message templates. Templates render in the
+ * template worker (notification-template-renderer.ts).
  */
 
-import Handlebars from 'handlebars';
-import { SEVERITY_COLOR, SEVERITY_EMOJI, type Severity } from './notification.constants.js';
+import { AppError } from '@/middleware/error-handler.js';
+import type { Severity } from './notification.constants.js';
+import {
+  buildDurationTemplateValue,
+  buildSeverityTemplateValue,
+  type DurationTemplateValue,
+  type SeverityTemplateValue,
+} from './notification-template-engine.js';
+import { renderNotificationTemplate } from './notification-template-renderer.js';
 
-// ── Handlebars Helpers ────────────────────────────────────────────────
-
-const hbs = Handlebars.create();
-
-hbs.registerHelper('eq', (a, b) => a === b);
-hbs.registerHelper('ne', (a, b) => a !== b);
-hbs.registerHelper('gt', (a, b) => a > b);
-hbs.registerHelper('lt', (a, b) => a < b);
-hbs.registerHelper('gte', (a, b) => a >= b);
-hbs.registerHelper('lte', (a, b) => a <= b);
-hbs.registerHelper('and', (a, b) => a && b);
-hbs.registerHelper('or', (a, b) => a || b);
-hbs.registerHelper('not', (a) => !a);
-hbs.registerHelper('json', (obj) => JSON.stringify(obj));
-hbs.registerHelper('uppercase', (str) =>
-  typeof str === 'string' || str instanceof String ? String(str).toUpperCase() : str
-);
-hbs.registerHelper('lowercase', (str) =>
-  typeof str === 'string' || str instanceof String ? String(str).toLowerCase() : str
-);
-hbs.registerHelper('truncate', (str, len) => {
-  if (typeof str !== 'string' && !(str instanceof String)) return str;
-  const value = String(str);
-  const n = typeof len === 'number' ? len : 50;
-  return value.length > n ? `${value.slice(0, n)}...` : value;
-});
-hbs.registerHelper('default', (value, defaultValue) => value ?? defaultValue);
-hbs.registerHelper('coalesce', (...args) => {
-  const values = args.slice(0, -1);
-  return values.find((value) => value !== null && value !== undefined && String(value) !== '') ?? null;
-});
-hbs.registerHelper('join', (arr, sep) => (Array.isArray(arr) ? arr.join(typeof sep === 'string' ? sep : ', ') : arr));
-hbs.registerHelper('round', (value, decimals) => {
-  const n = typeof value === 'number' ? value : Number.parseFloat(value);
-  if (Number.isNaN(n)) return value;
-  const d = typeof decimals === 'number' ? decimals : 0;
-  return Number(n.toFixed(d));
-});
-hbs.registerHelper('math', (a, op, b) => {
-  const x = Number(a),
-    y = Number(b);
-  if (Number.isNaN(x) || Number.isNaN(y)) return a;
-  switch (op) {
-    case '+':
-      return x + y;
-    case '-':
-      return x - y;
-    case '*':
-      return x * y;
-    case '/':
-      return y !== 0 ? x / y : 0;
-    case '%':
-      return y !== 0 ? x % y : 0;
-    default:
-      return x;
-  }
-});
-hbs.registerHelper('percent', (value, total) => {
-  const v = Number(value),
-    t = Number(total);
-  if (Number.isNaN(v) || Number.isNaN(t) || t === 0) return 0;
-  return Number(((v / t) * 100).toFixed(1));
-});
-/** "45s", "3m 37s", "1h 9m": how long an alert lasted, as resolve texts and {{fired.duration}} show it. */
-export function formatDurationSeconds(seconds: number): string {
-  if (seconds < 60) return `${Math.round(seconds)}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  return m > 0 ? `${h}h ${m}m` : `${h}h`;
-}
-hbs.registerHelper('formatDuration', (seconds) => {
-  // {{fired.duration}} is already formatted; its seconds stay readable as fired.duration.seconds.
-  const raw = seconds && typeof seconds === 'object' && 'seconds' in seconds ? seconds.seconds : seconds;
-  const s = Number(raw);
-  if (Number.isNaN(s) || s < 0) return String(seconds);
-  return formatDurationSeconds(s);
-});
-hbs.registerHelper('timeago', (timestamp) => {
-  const d = typeof timestamp === 'string' ? new Date(timestamp) : timestamp instanceof Date ? timestamp : null;
-  if (!d || Number.isNaN(d.getTime())) return String(timestamp);
-  const seconds = Math.floor((Date.now() - d.getTime()) / 1000);
-  if (seconds < 60) return 'just now';
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} minutes ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} hours ago`;
-  return `${Math.floor(seconds / 86400)} days ago`;
-});
-hbs.registerHelper('dateformat', (timestamp, format) => {
-  const d = typeof timestamp === 'string' ? new Date(timestamp) : timestamp instanceof Date ? timestamp : null;
-  if (!d || Number.isNaN(d.getTime())) return String(timestamp);
-  const fmt = typeof format === 'string' ? format : 'YYYY-MM-DD HH:mm';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return fmt
-    .replace('YYYY', String(d.getFullYear()))
-    .replace('MM', pad(d.getMonth() + 1))
-    .replace('DD', pad(d.getDate()))
-    .replace('HH', pad(d.getHours()))
-    .replace('mm', pad(d.getMinutes()))
-    .replace('ss', pad(d.getSeconds()));
-});
-hbs.registerHelper('pluralize', (count, singular, plural) => {
-  const n = Number(count);
-  const p = typeof plural === 'string' ? plural : `${singular}s`;
-  return n === 1 ? singular : p;
-});
-
-// ── Template Compilation ──────────────────────────────────────────────
-
-// JSON-escape helper — use in JSON templates: {{jsonescape resource.name}}
-hbs.registerHelper('jsonescape', (str) => {
-  if (typeof str !== 'string' && !(str instanceof String)) return str;
-  return String(str)
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, '\\n')
-    .replace(/\r/g, '\\r')
-    .replace(/\t/g, '\\t');
-});
-
-/**
- * Compile and render a Handlebars template with the given context.
- * Returns the rendered string, or a fallback JSON on compilation error.
- */
-export function renderTemplate(template: string, context: object): string {
-  try {
-    const compiled = hbs.compile(template, { noEscape: true });
-    return compiled(context);
-  } catch {
-    // Fallback: raw JSON of the context so the delivery still has useful data
-    return JSON.stringify(context);
-  }
-}
+export { formatDurationSeconds } from './notification-template-engine.js';
+export { renderTemplate } from './notification-template-renderer.js';
 
 // ── Template Context Builder ──────────────────────────────────────────
-
-type SeverityTemplateValue = string & { emoji: string; color: number };
-/** Renders as "3m 37s"; JSON keeps the number of seconds, and .seconds reads it in a template. */
-type DurationTemplateValue = string & { seconds: number };
 
 export interface NotificationTemplateResource {
   type: string;
@@ -242,29 +116,6 @@ export interface NotificationEvent {
   resource: NotificationTemplateResource;
   context: NotificationTemplateContext;
   timestamp: string;
-}
-
-function buildSeverityTemplateValue(severity: Severity): SeverityTemplateValue {
-  const value = Object.assign(new String(severity), {
-    emoji: SEVERITY_EMOJI[severity],
-    color: SEVERITY_COLOR[severity],
-    toJSON() {
-      return { value: String(this), emoji: this.emoji, color: this.color };
-    },
-  });
-  return value as unknown as SeverityTemplateValue;
-}
-
-function buildDurationTemplateValue(seconds: unknown): DurationTemplateValue | null {
-  const raw = seconds && typeof seconds === 'object' && 'seconds' in seconds ? seconds.seconds : seconds;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return null;
-  const value = Object.assign(new String(formatDurationSeconds(raw)), {
-    seconds: raw,
-    toJSON() {
-      return raw;
-    },
-  });
-  return value as unknown as DurationTemplateValue;
 }
 
 export function buildNotificationTemplateContext(input: NotificationTemplateContextInput): NotificationTemplateContext {
@@ -492,4 +343,30 @@ export function buildSampleEvent(): NotificationEvent {
     context,
     timestamp,
   };
+}
+
+/**
+ * A trial render, as preview shows it: a template with partials or decorators, or one that runs past the render
+ * budget, is refused; a template that does not parse renders as the context's JSON, as its deliveries would.
+ */
+export async function renderTemplatePreview(template: string, context: object): Promise<string> {
+  const outcome = await renderNotificationTemplate(template, context);
+  if (outcome.ok) return outcome.rendered;
+  if (outcome.reason === 'error') return JSON.stringify(context);
+  throw new AppError(
+    400,
+    outcome.reason === 'unsupported' ? 'TEMPLATE_UNSUPPORTED' : 'TEMPLATE_RENDER_LIMIT',
+    outcome.reason === 'unsupported'
+      ? outcome.message
+      : `The template did not render within the limits: ${outcome.message}`
+  );
+}
+
+/** Refuse to store a template whose trial render with the sample event preview would refuse. */
+export async function assertNotificationTemplateAccepted(
+  template: string | null | undefined,
+  opfieldUrl?: string
+): Promise<void> {
+  if (!template) return;
+  await renderTemplatePreview(template, buildTemplateContext(buildSampleEvent(), opfieldUrl));
 }

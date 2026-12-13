@@ -24,7 +24,12 @@ import {
 } from './notification.docs.js';
 import { NotificationDispatcherService } from './notification-dispatcher.service.js';
 import { NotificationWebhookFolderService } from './notification-folders.service.js';
-import { buildSampleEvent, buildTemplateContext, renderTemplate, TEMPLATE_PRESETS } from './notification-templates.js';
+import {
+  buildSampleEvent,
+  buildTemplateContext,
+  renderTemplatePreview,
+  TEMPLATE_PRESETS,
+} from './notification-templates.js';
 import { CreateWebhookSchema, UpdateWebhookSchema, WebhookListQuerySchema } from './notification-webhook.schemas.js';
 import { NotificationWebhookService } from './notification-webhook.service.js';
 
@@ -116,7 +121,7 @@ webhookRoutes.openapi(
     const dispatcher = container.resolve(NotificationDispatcherService);
     const sampleEvent = buildSampleEvent();
     const context = buildTemplateContext(sampleEvent, dispatcher.getOpfieldUrl());
-    const rendered = renderTemplate(bodyTemplate, context);
+    const rendered = await renderTemplatePreview(bodyTemplate, context);
     return c.json({ data: { rendered, context } });
   }
 );

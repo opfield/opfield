@@ -16,6 +16,7 @@ import {
   type UpdateAlertRuleInput,
 } from './notification-alert-rule.schemas.js';
 import { catalogMismatch } from './notification-catalog.js';
+import { assertNotificationTemplateAccepted } from './notification-templates.js';
 
 const logger = createChildLogger('AlertRuleService');
 
@@ -124,6 +125,8 @@ export class NotificationAlertRuleService {
   async create(input: CreateAlertRuleInput, userId: string) {
     // API, AI and MCP all create through here; normalize windows a once-a-day rule can never satisfy.
     if (isOnceADayAlertRule(input)) input = { ...input, ...ONCE_A_DAY_ALERT_WINDOWS };
+    await assertNotificationTemplateAccepted(input.messageTemplate);
+    await assertNotificationTemplateAccepted(input.resolveMessageTemplate);
     this.assertInCatalog(input);
     await this.assertWebhooksExist(input.webhookIds);
     const folderId = input.folderId ?? null;
@@ -178,6 +181,8 @@ export class NotificationAlertRuleService {
 
   async update(id: string, input: UpdateAlertRuleInput, userId: string) {
     const existing = await this.getById(id);
+    await assertNotificationTemplateAccepted(input.messageTemplate);
+    await assertNotificationTemplateAccepted(input.resolveMessageTemplate);
     // Only a changed metric or event is checked: a rule saved by an older release keeps working for other edits.
     if (
       (existing.type === 'threshold' && input.metric !== undefined) ||

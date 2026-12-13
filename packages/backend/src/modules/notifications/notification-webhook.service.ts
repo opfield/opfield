@@ -9,6 +9,7 @@ import type { AuditService } from '@/modules/audit/audit.service.js';
 import { folderListOrder, folderTreeOrder } from '@/modules/resource-folders/resource-folder-order.js';
 import type { CryptoService } from '@/services/crypto.service.js';
 import type { EventBusService } from '@/services/event-bus.service.js';
+import { assertNotificationTemplateAccepted } from './notification-templates.js';
 import type { CreateWebhookInput, UpdateWebhookInput, WebhookListQuery } from './notification-webhook.schemas.js';
 
 const logger = createChildLogger('WebhookService');
@@ -132,6 +133,7 @@ export class NotificationWebhookService {
   }
 
   async create(input: CreateWebhookInput, userId: string) {
+    await assertNotificationTemplateAccepted(input.bodyTemplate);
     let encryptedSecret: string | null = null;
     if (input.signingSecret) {
       const enc = this.cryptoService.encryptPrivateKey(input.signingSecret);
@@ -181,6 +183,7 @@ export class NotificationWebhookService {
 
   async update(id: string, input: UpdateWebhookInput, userId: string) {
     const existing = await this.getRaw(id);
+    await assertNotificationTemplateAccepted(input.bodyTemplate);
 
     const updates: Record<string, unknown> = { updatedAt: new Date() };
     if (input.name !== undefined) updates.name = input.name;

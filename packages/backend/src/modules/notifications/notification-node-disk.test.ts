@@ -172,7 +172,7 @@ describe('health report disk mounts', () => {
 });
 
 describe('node disk messages', () => {
-  it('name the disk in the firing and the resolve message', () => {
+  it('name the disk in the firing and the resolve message', async () => {
     const template =
       'Disk {{details.mount}} of node {{node.name}} is {{round metric.value 1}}% full. Free space before workloads fail.';
     const context = buildNotificationTemplateContext({
@@ -182,7 +182,7 @@ describe('node disk messages', () => {
       node: { id: 'n1', name: 'worker-1' },
       details: { mount: '/var/lib/docker' },
     });
-    expect(renderTemplate(template, context)).toBe(
+    expect(await renderTemplate(template, context)).toBe(
       'Disk /var/lib/docker of node worker-1 is 91.3% full. Free space before workloads fail.'
     );
     expect(

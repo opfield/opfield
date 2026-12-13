@@ -34,7 +34,7 @@ import {
 import {
   buildSampleEvent,
   buildTemplateContext,
-  renderTemplate,
+  renderTemplatePreview,
   TEMPLATE_PRESETS,
 } from '@/modules/notifications/notification-templates.js';
 import {
@@ -418,7 +418,7 @@ async function manageNotifications(context: NotificationToolContext, user: User,
         throw new AppError(400, 'BODY_TEMPLATE_REQUIRED', 'bodyTemplate is required');
       }
       const templateContext = buildTemplateContext(buildSampleEvent(), context.notifDispatcherService.getOpfieldUrl());
-      return { rendered: renderTemplate(a.bodyTemplate, templateContext), context: templateContext };
+      return { rendered: await renderTemplatePreview(a.bodyTemplate, templateContext), context: templateContext };
     }
     case 'delivery_get': {
       requireAnyScope(user, ['notifications:webhooks:view', 'notifications:webhooks:manage']);

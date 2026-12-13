@@ -790,7 +790,7 @@ export class NotificationEvaluatorService {
         'postgres.unavailable',
         OPFIELD_POSTGRES_RESOURCE_ID
       );
-      const event = this.buildFiredEvent(rule, 'opfield', OPFIELD_POSTGRES_RESOURCE_ID, 'Postgres', details);
+      const event = await this.buildFiredEvent(rule, 'opfield', OPFIELD_POSTGRES_RESOURCE_ID, 'Postgres', details);
       const sends: PostgresOutageAlert['sends'] = [];
       for (const webhook of webhooks) {
         const sentAt = new Date();
@@ -847,7 +847,7 @@ export class NotificationEvaluatorService {
       'ok',
       OPFIELD_POSTGRES_RESOURCE_ID
     );
-    const resolvedEvent = this.buildResolvedEvent(
+    const resolvedEvent = await this.buildResolvedEvent(
       alert.rule,
       'opfield',
       OPFIELD_POSTGRES_RESOURCE_ID,
@@ -1551,7 +1551,7 @@ export class NotificationEvaluatorService {
     details: TemplateDetails
   ): Promise<void> {
     details = await this.withNodeName(details);
-    const event = this.buildFiredEvent(rule, rule.category, resourceKey, resourceName, details);
+    const event = await this.buildFiredEvent(rule, rule.category, resourceKey, resourceName, details);
     const labels = alertStateLabels(resourceName, event.message);
     if (labels.message === (state.message ?? null)) return;
     const previous = (state.context && typeof state.context === 'object' ? state.context : {}) as Record<
@@ -2093,12 +2093,15 @@ export class NotificationEvaluatorService {
       event && webhookIds.length > 0
         ? (await this.webhookService.getRawByIds(webhookIds)).filter((webhook) => webhook.enabled)
         : [];
+    // Bodies render (in the template worker) before the transaction opens, so a slow template holds no row locks.
+    const bodies =
+      event && webhooks.length > 0 ? await this.dispatcherService.renderBodies(webhooks, event) : undefined;
     let queuedWebhookIds: string[] = [];
     const stateId = await this.db.transaction(async (tx) => {
       const changed = await applyStateChange(tx);
       if (!changed) return null;
       if (event && webhooks.length > 0) {
-        queuedWebhookIds = await this.dispatcherService.enqueue(tx, webhooks, event, changed);
+        queuedWebhookIds = await this.dispatcherService.enqueue(tx, webhooks, event, changed, bodies);
       }
       return changed;
     });
@@ -2135,7 +2138,7 @@ export class NotificationEvaluatorService {
       });
       return;
     }
-    const event = this.buildFiredEvent(rule, resourceType, resourceKey, resourceName, details);
+    const event = await this.buildFiredEvent(rule, resourceType, resourceKey, resourceName, details);
 
     const fired = await this.commitWithDeliveries(rule, event, async (tx) => {
       // The partial unique index on firing states makes a concurrent duplicate a no-op.
@@ -2206,7 +2209,7 @@ export class NotificationEvaluatorService {
         },
       };
     }
-    const event = this.buildResolvedEvent(rule, resourceType, resourceKey, resourceName, details);
+    const event = await this.buildResolvedEvent(rule, resourceType, resourceKey, resourceName, details);
     // A folded alert resolves only where its own firing went out (or is still queued, where both are dropped).
     const onlyWebhookIds = foldedUnder(state?.context) ? await this.webhooksWithFiring(stateId) : undefined;
 
@@ -2465,13 +2468,13 @@ export class NotificationEvaluatorService {
   }
 
   /** The notification for a firing alert, with the rule's message template rendered. */
-  private buildFiredEvent(
+  private async buildFiredEvent(
     rule: any,
     resourceType: string,
     resourceKey: string,
     resourceName: string,
     details: TemplateDetails
-  ): NotificationEvent {
+  ): Promise<NotificationEvent> {
     const now = new Date().toISOString();
     const resource = this.buildTemplateResource(resourceType, resourceKey, resourceName, details.resourceId);
     const messageContext = this.buildAlertTemplateContext(rule, 'alert.fired', 'firing', resource, now, {
@@ -2479,7 +2482,7 @@ export class NotificationEvaluatorService {
       fired: { ...details.fired, at: details.fired?.at ?? now },
     });
     const message = rule.messageTemplate
-      ? renderTemplate(rule.messageTemplate, messageContext)
+      ? await renderTemplate(rule.messageTemplate, messageContext)
       : defaultFiredMessage(rule, resourceName, details);
     return {
       type: 'alert.fired',
@@ -2493,13 +2496,13 @@ export class NotificationEvaluatorService {
   }
 
   /** The notification for a resolved alert, with the rule's resolve message rendered. */
-  private buildResolvedEvent(
+  private async buildResolvedEvent(
     rule: any,
     resourceType: string,
     resourceKey: string,
     resourceName: string | undefined,
     details: TemplateDetails
-  ): NotificationEvent {
+  ): Promise<NotificationEvent> {
     const now = new Date().toISOString();
     const resolvedResource = this.buildTemplateResource(
       resourceType,
@@ -2518,7 +2521,7 @@ export class NotificationEvaluatorService {
     // Never the firing message: the rule's resolve message, else Opfield's text for the rule ("... is back online").
     const resolveTemplate = resolveTemplateOf(rule);
     const resolveMessage = resolveTemplate
-      ? renderTemplate(resolveTemplate, resolveContext)
+      ? await renderTemplate(resolveTemplate, resolveContext)
       : defaultResolveMessage(rule, resolvedResource.name, details);
     return {
       type: 'alert.resolved',
@@ -2555,7 +2558,7 @@ export class NotificationEvaluatorService {
     );
     const messageContext = this.buildAlertTemplateContext(rule, 'alert.fired', 'firing', resource, now, details);
     const message = rule.messageTemplate
-      ? renderTemplate(rule.messageTemplate, messageContext)
+      ? await renderTemplate(rule.messageTemplate, messageContext)
       : `${rule.name}: ${resourceName}`;
     const eventContext = {
       ...messageContext,

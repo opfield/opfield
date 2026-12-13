@@ -47,15 +47,17 @@ describe('resolve messages', () => {
     expect(resolveTemplateOf({ messageTemplate: both })).toBe(both);
   });
 
-  it('renders {{fired.duration}} as a readable duration and keeps the seconds for JSON and .seconds', () => {
+  it('renders {{fired.duration}} as a readable duration and keeps the seconds for JSON and .seconds', async () => {
     const context = buildNotificationTemplateContext({
       alert: { id: 'r', name: 'Node down', status: 'resolved', severity: 'critical' },
       resource: { type: 'node', id: 'n', key: 'n', name: 'alpine-1' },
       fired: { at: '2026-10-09T10:00:00.000Z', duration: 217 },
     });
-    expect(renderTemplate('back after {{fired.duration}}', context)).toBe('back after 3m 37s');
-    expect(renderTemplate('{{fired.duration.seconds}} {{formatDuration fired.duration}}', context)).toBe('217 3m 37s');
-    expect(renderTemplate('{{{json fired}}}', context)).toBe('{"at":"2026-10-09T10:00:00.000Z","duration":217}');
+    expect(await renderTemplate('back after {{fired.duration}}', context)).toBe('back after 3m 37s');
+    expect(await renderTemplate('{{fired.duration.seconds}} {{formatDuration fired.duration}}', context)).toBe(
+      '217 3m 37s'
+    );
+    expect(await renderTemplate('{{{json fired}}}', context)).toBe('{"at":"2026-10-09T10:00:00.000Z","duration":217}');
   });
 
   it('counts an alert until its resource got back, not until the resolve window was covered', () => {

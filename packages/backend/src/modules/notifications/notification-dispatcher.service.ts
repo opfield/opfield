@@ -213,7 +213,7 @@ export class NotificationDispatcherService {
    * take the delivery row (an alert about a Postgres outage); recordSentDelivery() logs it afterwards.
    */
   async send(webhook: DispatchWebhook, event: NotificationEvent): Promise<DispatchResult> {
-    const body = this.renderBody(webhook, event);
+    const body = await this.renderBody(webhook, event);
 
     // Build headers
     const headers: Record<string, string> = { ...webhook.headers };
@@ -318,9 +318,16 @@ export class NotificationDispatcherService {
     });
   }
 
-  private renderBody(webhook: Pick<DispatchWebhook, 'bodyTemplate'>, event: NotificationEvent): string {
+  private async renderBody(webhook: Pick<DispatchWebhook, 'bodyTemplate'>, event: NotificationEvent): Promise<string> {
     const context = buildTemplateContext(event, this.getOpfieldUrl());
     return webhook.bodyTemplate ? renderTemplate(webhook.bodyTemplate, context) : JSON.stringify(context);
+  }
+
+  /** The request bodies of an event for these webhooks, by webhook id; render them before opening a transaction. */
+  async renderBodies(webhooks: DispatchWebhook[], event: NotificationEvent): Promise<Map<string, string>> {
+    const bodies = new Map<string, string>();
+    for (const webhook of webhooks) bodies.set(webhook.id, await this.renderBody(webhook, event));
+    return bodies;
   }
 
   /**
@@ -333,9 +340,15 @@ export class NotificationDispatcherService {
     tx: DrizzleExecutor,
     webhooks: DispatchWebhook[],
     event: NotificationEvent,
-    alertStateId: string | null = null
+    alertStateId: string | null = null,
+    /** Bodies from renderBodies(); rendered here for the webhooks missing from it. */
+    renderedBodies?: ReadonlyMap<string, string>
   ): Promise<string[]> {
     if (webhooks.length === 0) return [];
+    const bodies = new Map(renderedBodies);
+    for (const webhook of webhooks) {
+      if (!bodies.has(webhook.id)) bodies.set(webhook.id, await this.renderBody(webhook, event));
+    }
     const rows = await tx
       .insert(notificationDeliveryLog)
       .values(
@@ -346,7 +359,7 @@ export class NotificationDispatcherService {
           alertStateId,
           requestUrl: webhook.url,
           requestMethod: webhook.method || 'POST',
-          requestBody: this.renderBody(webhook, event),
+          requestBody: bodies.get(webhook.id) as string,
           attempt: 0,
           maxAttempts: MAX_DELIVERY_ATTEMPTS,
           nextRetryAt: null,
