@@ -16,12 +16,19 @@ export const PageTagNameSchema = z
   .regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/, 'Tag must be a lowercase DNS label')
   .refine((value) => value !== 'latest', '`latest` is reserved');
 
+/** Runs of `*` count once; the deploy token service stores them collapsed. */
+export const PAGE_TAG_PATTERN_MAX_WILDCARDS = 8;
+
 export const PageTagPatternSchema = z
   .string()
   .trim()
   .min(1)
   .max(63)
-  .regex(/^[a-z0-9*](?:[a-z0-9*-]*[a-z0-9*])?$/, 'Tag pattern must use lowercase DNS-label characters and *');
+  .regex(/^[a-z0-9*](?:[a-z0-9*-]*[a-z0-9*])?$/, 'Tag pattern must use lowercase DNS-label characters and *')
+  .refine(
+    (value) => (value.match(/\*+/g) ?? []).length <= PAGE_TAG_PATTERN_MAX_WILDCARDS,
+    `Tag pattern can use * at most ${PAGE_TAG_PATTERN_MAX_WILDCARDS} times`
+  );
 
 export const CreatePageDeployTokenSchema = z.object({
   name: z.string().trim().min(1).max(255),
