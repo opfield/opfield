@@ -289,12 +289,19 @@ export function parseRecord(frame: Buffer, offset = 0): { record: ResumeRecord; 
   return { record, next: reader.offset };
 }
 
+/**
+ * Records one frame may carry. Peers send one record per frame; a frame of many tiny records would make the decoded
+ * list far larger than the frame.
+ */
+export const MAX_RECORDS_PER_FRAME = 256;
+
 /** Decodes every record of a frame. */
 export function parseFrame(frame: Buffer): ResumeRecord[] {
   if (frame.length === 0) throw new MalformedRecordError('empty frame');
   const records: ResumeRecord[] = [];
   let offset = 0;
   while (offset < frame.length) {
+    if (records.length >= MAX_RECORDS_PER_FRAME) throw new MalformedRecordError('too many records in one frame');
     const { record, next } = parseRecord(frame, offset);
     records.push(record);
     offset = next;

@@ -18,6 +18,13 @@ import {
 } from './relay-resume.js';
 
 export const RELAY_MAX_FRAME_BYTES = 1024 * 1024;
+/** A remote relay's tunnel messages: one frame and the fields around it. */
+const REMOTE_TUNNEL_MAX_MESSAGE_BYTES = RELAY_MAX_FRAME_BYTES + 64 * 1024;
+/**
+ * Frames a resume path may queue before its session attaches it. The session attaches a path as soon as it opens and
+ * speaks first (HELLO or RESUME), so a target has nothing to send before that.
+ */
+const MAX_PATH_BACKLOG_FRAMES = 16;
 
 /**
  * Tunnel channels advertise a 16 MiB HTTP/2 window (stream and connection) instead of grpc-js's 64 KiB, which it never
@@ -101,7 +108,12 @@ class RelayTunnelDuplex extends Duplex {
     super();
     stream.on('data', (message) => {
       if (message.data) {
-        if (!this.push(frameBytes(message.data.data))) {
+        const frame = frameBytes(message.data.data);
+        if (frame.byteLength > this.maxFrameBytes) {
+          this.destroy(new Error('Relay frame exceeds the negotiated limit'));
+          return;
+        }
+        if (!this.push(frame)) {
           this.inboundPaused = true;
           stream.pause();
         }
@@ -169,9 +181,10 @@ function isTerminalTunnelStatus(error: unknown): boolean {
  * the session attaches. The relay's idle timeout ends the path terminally (as relayresume does); any other end (GOAWAY
  * cut, relay restart, force-disconnect, a frame ending the path, transport failure) lets the session resume elsewhere.
  */
-class RelayResumePath implements AttachablePath {
+export class RelayResumePath implements AttachablePath {
   private sink: ResumePathSink | null = null;
   private readonly backlog: Array<(sink: ResumePathSink) => void> = [];
+  private backlogBytes = 0;
   private ended = false;
   private drainWaiting = false;
   private laneWatched = false;
@@ -187,7 +200,21 @@ class RelayResumePath implements AttachablePath {
   ) {
     stream.on('data', (message: RelayTunnelMessage) => {
       if (message.data) {
+        // A path that ended (by this side or by a refused frame) takes no more frames.
+        if (this.ended) return;
         const frame = frameBytes(message.data.data);
+        // The relay agreed to the frame size in Ready; a larger frame is refused before it is parsed or queued.
+        if (frame.byteLength > this.maxFrameBytes) {
+          this.finish({ error: new Error('Relay frame exceeds the negotiated limit'), terminal: true });
+          return;
+        }
+        if (!this.sink) {
+          this.backlogBytes += frame.byteLength;
+          if (this.backlogBytes > MAX_PATH_BACKLOG_FRAMES * this.maxFrameBytes) {
+            this.finish({ error: new Error('Relay path queued too much before its session attached') });
+            return;
+          }
+        }
         this.emit((sink) => sink.frame(frame));
       } else if (message.error) {
         // Before HELLO_ACK the session cuts on any path end; after it, the target's error ends only this path.
@@ -904,7 +931,8 @@ export class RelayControlClient {
       'grpc.keepalive_timeout_ms': 10_000,
       'grpc.keepalive_permit_without_calls': 1,
       'grpc.max_send_message_length': 16 * 1024 * 1024,
-      'grpc.max_receive_message_length': 16 * 1024 * 1024,
+      // Remote relays only carry tunnels: nothing they send may be larger than one frame.
+      'grpc.max_receive_message_length': REMOTE_TUNNEL_MAX_MESSAGE_BYTES,
       ...TUNNEL_CHANNEL_OPTIONS,
     });
   }

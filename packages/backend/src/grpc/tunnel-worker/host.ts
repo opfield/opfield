@@ -66,6 +66,8 @@ const EMPTY_STATS: RelayResumeStatsSnapshot = {
   windowBlockedMs: 0,
 };
 
+/** The tunnel worker's JavaScript heap; frame payloads are buffers outside it. */
+export const TUNNEL_WORKER_MAX_HEAP_MB = 1024;
 const RESTART_MIN_MS = 500;
 const RESTART_MAX_MS = 30_000;
 
@@ -194,15 +196,21 @@ export class RelayTunnelHost {
       systemCaPath: settings.systemCaPath,
       identity: settings.identity,
     };
+    // A worker over its heap ends alone (and is started again below); it does not take Opfield with it.
+    const resourceLimits = { maxOldGenerationSizeMb: TUNNEL_WORKER_MAX_HEAP_MB };
     // The build runs the compiled entry next to this file; development (tsx, tests) registers tsx in the worker first.
     const worker = import.meta.url.endsWith('.ts')
       ? new Worker(
           `import('tsx/esm/api').then(({ register }) => { register(); return import(${JSON.stringify(
             new URL('./worker.ts', import.meta.url).href
           )}); });`,
-          { eval: true, workerData: data, name: 'opfield-tunnels' }
+          { eval: true, workerData: data, name: 'opfield-tunnels', resourceLimits }
         )
-      : new Worker(new URL('./worker.js', import.meta.url), { workerData: data, name: 'opfield-tunnels' });
+      : new Worker(new URL('./worker.js', import.meta.url), {
+          workerData: data,
+          name: 'opfield-tunnels',
+          resourceLimits,
+        });
     worker.unref();
     const rpc = this.connect(worker);
     let stopping = false;
