@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { gunzipSync, inflateRawSync, inflateSync, zstdDecompressSync } from 'node:zlib';
 import { and, asc, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { injectable } from 'tsyringe';
@@ -11,7 +10,6 @@ import {
   inferenceProviderConnections,
 } from '@/db/schema/index.js';
 import { createChildLogger } from '@/lib/logger.js';
-import { getEnvironmentSettingsSnapshot } from '@/modules/settings/environment-settings.service.js';
 import type { AppEnv, User } from '@/types.js';
 import { latestPricingSnapshot, unitCharge } from '../accounting/inference-accounting.helpers.js';
 import type { InferenceAccountingService } from '../accounting/inference-accounting.service.js';
@@ -38,6 +36,7 @@ import { CORE_ACCOUNT_METADATA_KEY } from './inference-core-provider-map.js';
 import { type ChatRelayObservation, relayCoreResponseBody } from './inference-core-response-relay.js';
 import type { CoreSseWire } from './inference-core-sse-observer.js';
 import { publicProviderError, publicProviderStatus } from './inference-public-error.js';
+import { decodeInferenceRequestBody } from './inference-request-body.js';
 
 const logger = createChildLogger('InferenceCoreProxy');
 
@@ -906,7 +905,7 @@ async function readJsonObject(c: Context<AppEnv>): Promise<Record<string, unknow
     // Hono's arrayBuffer() caches the entire compressed input on the request
     // context. This one-shot data plane only needs the decoded object.
     const raw = new Uint8Array(await c.req.raw.arrayBuffer());
-    decoded = decodeRequestBody(raw, c.req.header('content-encoding'));
+    decoded = await decodeInferenceRequestBody(raw, c.req.header('content-encoding'));
   } catch (error) {
     if (error instanceof InferenceProtocolError) throw error;
     throw new InferenceProtocolError(400, 'invalid_request_error', 'Request body compression is invalid');
@@ -1002,39 +1001,6 @@ function decodeCodexImageDataUrl(
   const bytes = Uint8Array.from(buffer);
   const extension = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
   return { bytes, extension, mimeType };
-}
-
-function decodeRequestBody(raw: Uint8Array, contentEncoding: string | undefined): Uint8Array {
-  const maxOutputLength = getEnvironmentSettingsSnapshot().requestLimits.inferenceHttpBodyMaxBytes;
-  if (raw.byteLength > maxOutputLength)
-    throw new InferenceProtocolError(413, 'request_too_large', 'Request body is too large');
-  const encoding = (contentEncoding ?? '').trim().toLowerCase();
-  if (!encoding || encoding === 'identity') return raw;
-  if (encoding.includes(',')) {
-    throw new InferenceProtocolError(400, 'invalid_request_error', `Unsupported content-encoding: ${encoding}`);
-  }
-
-  const input = raw as Uint8Array<ArrayBuffer>;
-  const options = { maxOutputLength };
-  try {
-    if (encoding === 'zstd') return zstdDecompressSync(input, options);
-    if (encoding === 'gzip' || encoding === 'x-gzip') return gunzipSync(input, options);
-    if (encoding === 'deflate') {
-      try {
-        return inflateSync(input, options);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') throw error;
-        return inflateRawSync(input, options);
-      }
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
-      throw new InferenceProtocolError(413, 'request_too_large', 'Decompressed request body is too large');
-    }
-    throw error;
-  }
-
-  throw new InferenceProtocolError(400, 'invalid_request_error', `Unsupported content-encoding: ${encoding}`);
 }
 
 function exactCoreAccountId(selected: SourceCandidate): string {

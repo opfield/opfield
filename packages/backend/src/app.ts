@@ -35,6 +35,7 @@ import {
   authLoginRateLimitMiddleware,
   authRateLimitMiddleware,
   createApiRateLimitMiddleware,
+  createRateLimiter,
   pkiRateLimitMiddleware,
   publicStatusRateLimitMiddleware,
   publicWebhookRateLimitMiddleware,
@@ -741,9 +742,19 @@ export function createApp(): OpfieldAppRuntime {
   // Rate limiting for API and public PKI routes: a signed-in browser session has a budget of its own, anything else
   // counts per client IP.
   const apiRateLimitMiddleware = createApiRateLimitMiddleware(liveRequestSessionId);
+  // The inference data plane counts per client IP against the general budget, in a counter of its own, so agents
+  // and the API behind one address do not use up each other's requests.
+  const inferenceRateLimitMiddleware: MiddlewareHandler<AppEnv> = (c, next) => {
+    const settings = environmentSettings().rateLimits;
+    return createRateLimiter({
+      windowMs: settings.windowMs,
+      maxRequests: settings.maxRequests,
+      keyPrefix: 'ratelimit:inference:ip',
+    })(c, next);
+  };
   app.use('/api/*', async (c, next) => {
     if (isInferenceDataPlanePath(c.req.path)) {
-      await next();
+      await inferenceRateLimitMiddleware(c, next);
       return;
     }
     await apiRateLimitMiddleware(c, next);
