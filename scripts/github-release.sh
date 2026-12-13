@@ -349,7 +349,8 @@ publish_relay() {
       --sbom "relay-${tag}.spdx.json"
     scripts/release/supply-chain.sh sign "${secure_link_image}@${secure_link_digest}" \
       --sbom "secure-link-connector-${tag}.spdx.json"
-    assets+=("relay-${tag}.spdx.json" "secure-link-connector-${tag}.spdx.json")
+    # A multi-platform image writes one SBOM per platform (<name>-<tag>-<os>-<arch>.spdx.json).
+    assets+=("relay-${tag}"*.spdx.json "secure-link-connector-${tag}"*.spdx.json)
     for arch in amd64 arm64; do
       for binary in relay-supervisor relay-worker; do
         binary_sboms "${binary}-linux-${arch}"
