@@ -137,6 +137,12 @@ func (h *Handler) Handle(_ any, downstream grpc.ServerStream) error {
 	if !enrollmentMethod(method) && !authenticated {
 		return status.Error(codes.Unauthenticated, "verified daemon certificate required")
 	}
+	// Opfield is dialed only for a caller that sent its first message, within
+	// FirstMessageBytes and, without a certificate, within FirstMessageTimeout.
+	first, err := receiveFirst(downstream, authenticated)
+	if err != nil {
+		return err
+	}
 	incoming, _ := metadata.FromIncomingContext(downstream.Context())
 	outgoing := sanitizeMetadata(incoming)
 	if authenticated {
@@ -152,8 +158,36 @@ func (h *Handler) Handle(_ any, downstream grpc.ServerStream) error {
 	if err != nil {
 		return err
 	}
+	// answered closes once Opfield sent its first message (for the command
+	// stream: accepted the daemon's registration).
+	answered := make(chan struct{})
+	var answerOnce sync.Once
 	clientResult := make(chan error, 1)
 	go func() {
+		if first == nil {
+			clientResult <- upstream.CloseSend()
+			return
+		}
+		if err := upstream.SendMsg(first); err != nil {
+			clientResult <- err
+			cancel()
+			return
+		}
+		if authenticated {
+			// Large messages only on the command stream, and only after
+			// Opfield answered: the next message is not read before then.
+			next := StreamMessageBytes
+			if largeMessageMethod(method) {
+				select {
+				case <-answered:
+				case <-ctx.Done():
+					clientResult <- ctx.Err()
+					return
+				}
+				next = LargeMessageBytes
+			}
+			setReceiveLimit(downstream, next)
+		}
 		for {
 			var frame codec.Frame
 			if err := downstream.RecvMsg(&frame); err != nil {
@@ -199,6 +233,7 @@ func (h *Handler) Handle(_ any, downstream grpc.ServerStream) error {
 			}
 			return recvErr
 		}
+		answerOnce.Do(func() { close(answered) })
 		if err := downstream.SendMsg(&frame); err != nil {
 			return err
 		}

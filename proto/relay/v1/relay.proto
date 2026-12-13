@@ -234,6 +234,10 @@ message PolicyEnvelopePayload {
   AdmissionPolicy admission_policy = 11;
   repeated string capabilities = 12;
   repeated PolicySigningKey policy_signing_keys = 13;
+  // Serials (lowercase hex, no leading zeros) of client certificates of the
+  // system CA that were revoked before they expire. The relay treats such a
+  // certificate as no identity. Relays that do not know the field ignore it.
+  repeated string revoked_certificate_serials = 14;
   // Availability lease (T3): the signed voter config and every lease-mode
   // policy manifest, plus the policy key rotation chain that lets a relay
   // verify blocks signed by a key it has not pinned yet (A4, A14).

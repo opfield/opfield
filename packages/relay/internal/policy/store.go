@@ -91,6 +91,9 @@ type Snapshot struct {
 	// LeaseBound reports an endpoint or route bound to an availability lease
 	// gate: without one the broker skips lease gate enforcement.
 	LeaseBound bool
+	// RevokedSerials are client certificates the relay no longer accepts as
+	// identities (revocation.go).
+	RevokedSerials map[string]struct{}
 }
 
 type trustedPolicyKey struct {
@@ -512,6 +515,7 @@ func buildSnapshot(payload *relayv1.PolicyEnvelopePayload, mode relayv1.RelayMod
 		return nil, err
 	}
 	leaseFields(next, payload)
+	next.RevokedSerials = revokedSerials(payload)
 	for _, key := range payload.GrantPublicKeys {
 		if key.KeyId == "" || len(key.PublicKey) != ed25519.PublicKeySize {
 			return nil, fmt.Errorf("invalid public key")

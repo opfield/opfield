@@ -5,12 +5,14 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/opfield/opfield/daemon-shared/slowstart"
 	"github.com/opfield/opfield/daemon-shared/tlsbatch"
+	"github.com/opfield/opfield/relay/internal/peer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
@@ -28,7 +30,7 @@ const (
 	tlsHandshakeTimeout = 10 * time.Second
 	// anonymousMessageBytes bounds a message from a client without a
 	// certificate: enrollment requests and answers are a few KiB.
-	anonymousMessageBytes = 1024 * 1024
+	anonymousMessageBytes = 64 * 1024
 	// anonymousStreamsPerConnection and maxAnonymousConnections bound what
 	// clients without a certificate may hold open at once.
 	anonymousStreamsPerConnection = 16
@@ -43,6 +45,14 @@ type splitListener struct {
 	authenticated *connQueue
 	anonymous     *connQueue
 	anonymousOpen atomic.Int64
+	// handshakes and the counters below bound what one source address or one
+	// certificate may hold (limits.go).
+	handshakes            atomic.Int64
+	handshakesBySource    *sourceCounter
+	anonymousBySource     *sourceCounter
+	connectionsByIdentity *sourceCounter
+	// revoked reports a client certificate serial the policy revoked.
+	revoked func(serial string) bool
 	// sockets maps a connection's remote address to the socket beneath its
 	// TLS (laneCollapsed).
 	sockets   sync.Map
@@ -52,7 +62,13 @@ type splitListener struct {
 }
 
 func newSplitListener(base net.Listener, config *tls.Config) *splitListener {
-	listener := &splitListener{base: base, config: config, done: make(chan struct{})}
+	listener := &splitListener{
+		base: base, config: config, done: make(chan struct{}),
+		handshakesBySource:    newSourceCounter(maxHandshakesPerIP),
+		anonymousBySource:     newSourceCounter(maxAnonymousConnectionsPerIP),
+		connectionsByIdentity: newSourceCounter(maxConnectionsPerIdentity),
+		revoked:               peer.Revoked,
+	}
 	listener.authenticated = &connQueue{parent: listener, conns: make(chan net.Conn)}
 	listener.anonymous = &connQueue{parent: listener, conns: make(chan net.Conn)}
 	go listener.run()
@@ -86,11 +102,40 @@ func (l *splitListener) run() {
 			return
 		}
 		backoff = 0
-		go l.handshake(raw)
+		source := sourceAddress(raw.RemoteAddr())
+		if l.handshakes.Add(1) > maxHandshakes || !l.handshakesBySource.acquire(source) {
+			l.handshakes.Add(-1)
+			_ = raw.Close()
+			continue
+		}
+		go l.handshake(raw, source)
 	}
 }
 
-func (l *splitListener) handshake(raw net.Conn) {
+// sourceAddress is the host of a remote address, without its port.
+func sourceAddress(address net.Addr) string {
+	if address == nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(address.String())
+	if err != nil {
+		return address.String()
+	}
+	return host
+}
+
+// handshake completes the TLS handshake of raw and hands the connection to
+// its server. It gives back the handshake slot of source that run took.
+func (l *splitListener) handshake(raw net.Conn, source string) {
+	handshaking := true
+	endHandshake := func() {
+		if handshaking {
+			handshaking = false
+			l.handshakes.Add(-1)
+			l.handshakesBySource.release(source)
+		}
+	}
+	defer endHandshake()
 	// Each Write's records leave in one send (tlsbatch); the slow start
 	// guard beneath needs the socket peerConn hides from gRPC.
 	var below *tlsbatch.Conn
@@ -103,6 +148,7 @@ func (l *splitListener) handshake(raw net.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), tlsHandshakeTimeout)
 	err := connection.HandshakeContext(ctx)
 	cancel()
+	endHandshake()
 	if err != nil {
 		_ = raw.Close()
 		return
@@ -113,26 +159,53 @@ func (l *splitListener) handshake(raw net.Conn) {
 		_ = connection.Close()
 		return
 	}
-	queue := l.authenticated
+	queue, release, admitted := l.admit(state, source)
+	if !admitted {
+		_ = connection.Close()
+		return
+	}
 	batched := tlsbatch.Above(connection, below)
 	key := raw.RemoteAddr().String()
 	l.sockets.Store(key, below)
 	forget := func() { l.sockets.CompareAndDelete(key, below) }
-	var handed net.Conn = &handshakenConn{Conn: batched, state: state, forget: forget}
-	if len(state.VerifiedChains) == 0 {
-		if l.anonymousOpen.Add(1) > maxAnonymousConnections {
-			l.anonymousOpen.Add(-1)
-			_ = connection.Close()
-			return
-		}
-		queue = l.anonymous
-		handed = &handshakenConn{Conn: batched, state: state, forget: forget, release: func() { l.anonymousOpen.Add(-1) }}
-	}
+	var handed net.Conn = &handshakenConn{Conn: batched, state: state, forget: forget, release: release}
 	select {
 	case queue.conns <- handed:
 	case <-l.done:
 		_ = handed.Close()
 	}
+}
+
+// admit picks the server of a handshaken connection and takes its slot: a
+// verified certificate's connection slot, or an anonymous slot overall and of
+// its source address. A certificate the policy revoked is not admitted. The
+// returned release gives the slot back.
+func (l *splitListener) admit(state tls.ConnectionState, source string) (*connQueue, func(), bool) {
+	if len(state.VerifiedChains) > 0 && len(state.PeerCertificates) > 0 {
+		leaf := state.PeerCertificates[0]
+		serial := strings.ToLower(leaf.SerialNumber.Text(16))
+		if l.revoked != nil && l.revoked(serial) {
+			return nil, nil, false
+		}
+		identity := leaf.Subject.CommonName + "/" + serial
+		if !l.connectionsByIdentity.acquire(identity) {
+			return nil, nil, false
+		}
+		return l.authenticated, l.connectionsByIdentity.releaseOnce(identity), true
+	}
+	if l.anonymousOpen.Add(1) > maxAnonymousConnections {
+		l.anonymousOpen.Add(-1)
+		return nil, nil, false
+	}
+	if !l.anonymousBySource.acquire(source) {
+		l.anonymousOpen.Add(-1)
+		return nil, nil, false
+	}
+	releaseSource := l.anonymousBySource.releaseOnce(source)
+	return l.anonymous, func() {
+		l.anonymousOpen.Add(-1)
+		releaseSource()
+	}, true
 }
 
 // connQueue is the net.Listener one gRPC server serves.

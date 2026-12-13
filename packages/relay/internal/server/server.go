@@ -17,6 +17,7 @@ import (
 	"github.com/opfield/opfield/relay/internal/config"
 	"github.com/opfield/opfield/relay/internal/identity"
 	"github.com/opfield/opfield/relay/internal/lease"
+	"github.com/opfield/opfield/relay/internal/peer"
 	"github.com/opfield/opfield/relay/internal/policy"
 	"github.com/opfield/opfield/relay/internal/proxy"
 	"google.golang.org/grpc"
@@ -26,10 +27,11 @@ import (
 )
 
 const (
-	maxOpfieldMessageBytes = 512 * 1024 * 1024
+	maxOpfieldMessageBytes = proxy.LargeMessageBytes
 	// A remote relay proxies no Opfield RPCs: it carries tunnel frames of at
 	// most 1 MiB and policy snapshots from its supervisor. A smaller limit keeps
-	// a peer from making it buffer huge messages.
+	// it from sending huge messages. What either relay receives is bounded in
+	// limits.go.
 	maxRemoteMessageBytes  = 64 * 1024 * 1024
 	clientKeepaliveMinTime = 20 * time.Second
 	// gracefulStopTimeout bounds how long Stop waits for open RPCs. Tunnels and
@@ -69,6 +71,8 @@ func Start(cfg config.Config, buildVersion string) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open relay state: %w", err)
 	}
+	// Certificates the signed policy revoked are no identity on either server.
+	peer.SetRevocation(func(serial string) bool { return state.Current().Revoked(serial) })
 	tunnelBroker := broker.New(state)
 	var app *grpc.ClientConn
 	var proxyHandler *proxy.Handler
@@ -96,6 +100,7 @@ func Start(cfg config.Config, buildVersion string) (*Runtime, error) {
 			PermitWithoutStream: true,
 		}),
 	}
+	serverOptions = append(serverOptions, peerServerOptions()...)
 	if cfg.Mode == config.ModeLocalCombined {
 		serverName, targetErr := targetServerName(cfg.AppTarget)
 		if targetErr != nil {
@@ -123,9 +128,8 @@ func Start(cfg config.Config, buildVersion string) (*Runtime, error) {
 	// answers it got before (Unauthenticated, or the enrollment it may
 	// call), within small message and stream limits.
 	shared := serverOptions[:len(serverOptions):len(serverOptions)]
-	grpcServer := grpc.NewServer(append(shared, grpc.MaxRecvMsgSize(maxMessageBytes))...)
-	anonymousServer := grpc.NewServer(append(shared, grpc.MaxRecvMsgSize(anonymousMessageBytes),
-		grpc.MaxConcurrentStreams(anonymousStreamsPerConnection))...)
+	grpcServer := grpc.NewServer(append(shared, authenticatedServerOptions(newIdentityStreams(maxStreamsPerIdentity))...)...)
+	anonymousServer := grpc.NewServer(append(shared, anonymousServerOptions()...)...)
 	for _, server := range []*grpc.Server{grpcServer, anonymousServer} {
 		relayv1.RegisterTunnelBrokerServer(server, tunnelBroker)
 		relayv1.RegisterRelayAdminServer(server, adminService)

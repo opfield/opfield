@@ -213,7 +213,9 @@ func TestReloadUpstreamKeepsRunningStreamsOnPreviousConnection(t *testing.T) {
 	defer stopNext()
 	handler := New(previous, func() (*grpc.ClientConn, error) { return next, nil })
 
-	running := authenticatedDownstream("/"+legacycompat.GRPCPackage+".NodeControl/CommandStream", []codec.Frame{{1}}, context.Background())
+	// A log stream: the command stream would wait for Opfield's answer before
+	// it reads past its first message, and these upstreams answer at the end.
+	running := authenticatedDownstream("/"+legacycompat.GRPCPackage+".LogStream/StreamLogs", []codec.Frame{{1}}, context.Background())
 	result := make(chan error, 1)
 	go func() { result <- handler.Handle(nil, running) }()
 	<-started
@@ -224,7 +226,7 @@ func TestReloadUpstreamKeepsRunningStreamsOnPreviousConnection(t *testing.T) {
 		t.Fatal("reload closed the connection a running stream still uses")
 	}
 
-	fresh := authenticatedDownstream("/"+legacycompat.GRPCPackage+".NodeControl/CommandStream", []codec.Frame{{2}}, context.Background())
+	fresh := authenticatedDownstream("/"+legacycompat.GRPCPackage+".LogStream/StreamLogs", []codec.Frame{{2}}, context.Background())
 	if err := handler.Handle(nil, fresh); err != nil {
 		t.Fatal(err)
 	}

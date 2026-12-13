@@ -2101,6 +2101,10 @@ type PolicyEnvelopePayload struct {
 	AdmissionPolicy   *AdmissionPolicy       `protobuf:"bytes,11,opt,name=admission_policy,json=admissionPolicy,proto3" json:"admission_policy,omitempty"`
 	Capabilities      []string               `protobuf:"bytes,12,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
 	PolicySigningKeys []*PolicySigningKey    `protobuf:"bytes,13,rep,name=policy_signing_keys,json=policySigningKeys,proto3" json:"policy_signing_keys,omitempty"`
+	// Serials (lowercase hex, no leading zeros) of client certificates of the
+	// system CA that were revoked before they expire. The relay treats such a
+	// certificate as no identity. Relays that do not know the field ignore it.
+	RevokedCertificateSerials []string `protobuf:"bytes,14,rep,name=revoked_certificate_serials,json=revokedCertificateSerials,proto3" json:"revoked_certificate_serials,omitempty"`
 	// Availability lease (T3): the signed voter config and every lease-mode
 	// policy manifest, plus the policy key rotation chain that lets a relay
 	// verify blocks signed by a key it has not pinned yet (A4, A14).
@@ -2227,6 +2231,13 @@ func (x *PolicyEnvelopePayload) GetCapabilities() []string {
 func (x *PolicyEnvelopePayload) GetPolicySigningKeys() []*PolicySigningKey {
 	if x != nil {
 		return x.PolicySigningKeys
+	}
+	return nil
+}
+
+func (x *PolicyEnvelopePayload) GetRevokedCertificateSerials() []string {
+	if x != nil {
+		return x.RevokedCertificateSerials
 	}
 	return nil
 }
@@ -7249,7 +7260,7 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12A\n" +
 	"\x1dproxy_target_pressure_percent\x18\x02 \x01(\rR\x1aproxyTargetPressurePercent\x128\n" +
 	"\x18database_reserve_percent\x18\x03 \x01(\rR\x16databaseReservePercent\x122\n" +
-	"\x15hard_pressure_percent\x18\x04 \x01(\rR\x13hardPressurePercent\"\x8c\x06\n" +
+	"\x15hard_pressure_percent\x18\x04 \x01(\rR\x13hardPressurePercent\"\xcc\x06\n" +
 	"\x15PolicyEnvelopePayload\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12.\n" +
 	"\x13opfield_instance_id\x18\x02 \x01(\tR\x11opfieldInstanceId\x12\x17\n" +
@@ -7264,7 +7275,8 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	" \x03(\v2\x15.relay.v1.RoutePolicyR\x06routes\x12D\n" +
 	"\x10admission_policy\x18\v \x01(\v2\x19.relay.v1.AdmissionPolicyR\x0fadmissionPolicy\x12\"\n" +
 	"\fcapabilities\x18\f \x03(\tR\fcapabilities\x12J\n" +
-	"\x13policy_signing_keys\x18\r \x03(\v2\x1a.relay.v1.PolicySigningKeyR\x11policySigningKeys\x12=\n" +
+	"\x13policy_signing_keys\x18\r \x03(\v2\x1a.relay.v1.PolicySigningKeyR\x11policySigningKeys\x12>\n" +
+	"\x1brevoked_certificate_serials\x18\x0e \x03(\tR\x19revokedCertificateSerials\x12=\n" +
 	"\flease_blocks\x18( \x03(\v2\x1a.relay.v1.LeaseSignedBlockR\vleaseBlocks\x12P\n" +
 	"\x13lease_key_rotations\x18) \x03(\v2 .relay.v1.LeasePolicyKeyRotationR\x11leaseKeyRotations\"t\n" +
 	"\x14SignedPolicyEnvelope\x12$\n" +
