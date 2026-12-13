@@ -193,7 +193,9 @@ describe('foundation migrator patches', () => {
     );
 
     const patched = patchCompose(compose);
-    expect(patched.match(/^\s+relay:$/gm)).toHaveLength(2);
+    // The dependency, the service and the relay network.
+    expect(patched.match(/^\s+relay:$/gm)).toHaveLength(3);
+    expect(patched.match(/^ {6}relay:$/gm)).toHaveLength(1);
     expect(patched).toContain('      relay:\n        condition: service_started');
     expect(patched).not.toContain('condition: service_healthy\n      redis:');
     expect(patchCompose(patched)).toBe(patched);

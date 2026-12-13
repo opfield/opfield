@@ -17,6 +17,17 @@ import {
 } from '@/lib/legacy-compat.js';
 import { FOUNDATION_MIGRATION_BACKUP, pruneBackupDirectories, REGISTRY_STORAGE_BACKUP } from './backup-retention.js';
 import {
+  appUsesRelayNetwork,
+  assertRedisPasswordDefined,
+  ensureTopLevelRelayNetwork,
+  patchManagedServiceLabels,
+  patchRedisPassword,
+  REDIS_PASSWORD_KEY,
+  registryServiceNetworks,
+  relayServiceNetworks,
+  upsertAppRelayNetwork,
+} from './control-plane-services.js';
+import {
   applyComposeVocabulary,
   type ComposeVolumeKeys,
   envLineKey,
@@ -225,6 +236,7 @@ export async function runFoundationMigrations(options: FoundationMigrationOption
     OPFIELD_REGISTRY_IMAGE_REF: envValue(renamedEnvContent, 'OPFIELD_REGISTRY_IMAGE_REF') ?? DEFAULT_REGISTRY_IMAGE_REF,
     OPFIELD_REGISTRY_HTTP_SECRET:
       envValue(renamedEnvContent, 'OPFIELD_REGISTRY_HTTP_SECRET') ?? randomBytes(32).toString('hex'),
+    [REDIS_PASSWORD_KEY]: envValue(renamedEnvContent, REDIS_PASSWORD_KEY)?.trim() || randomBytes(32).toString('hex'),
   });
 
   const commercialDirName =
@@ -247,6 +259,7 @@ export async function runFoundationMigrations(options: FoundationMigrationOption
     envPatch.values.get('SANDBOX_RUNNER_WORKSPACE_DIR') ?? defaultSandboxWorkspaceDir;
   // Refuse before anything is written or restarted: a reference left to a renamed key empties the value.
   assertEnvReferencesResolve(envPatch.content, composePatch);
+  assertRedisPasswordDefined(envPatch.values, composePatch);
 
   const pendingWrites: PendingFoundationWrite[] = [];
   if (envPatch.content !== envContent) {
@@ -443,7 +456,8 @@ export function patchCompose(
   const healthcheckPatched = patchAppHealthcheck(upsertAppHostDiagnosticsMounts(runtimePatched));
   const environmentPatched = removeLegacyAppEnvironment(healthcheckPatched);
   const clickHousePatched = removeLegacyClickHouseService(environmentPatched);
-  const relayPatched = patchRelayFoundation(clickHousePatched, boundedLogging, layout, options.relayBuildVersion);
+  const servicesPatched = patchManagedServiceLabels(patchRedisPassword(upsertAppRelayNetwork(clickHousePatched)));
+  const relayPatched = patchRelayFoundation(servicesPatched, boundedLogging, layout, options.relayBuildVersion);
   const registryPatched = patchRegistryFoundation(relayPatched, boundedLogging, layout, options.registryStorage);
   const loggingPatched =
     boundedLogging === true ? keepValidYaml(registryPatched, patchServiceLogging(registryPatched)) : registryPatched;
@@ -802,12 +816,15 @@ function patchRelayFoundation(
   next = upsertAppLabel(next);
   next = upsertAppRelayIdentityVolume(next, layout);
   next = upsertAppGrpcExpose(next);
+  const relayNetwork = appUsesRelayNetwork(next);
   next = upsertRelayService(
     next,
     managedBlockLogging(next, 'relay', RELAY_SERVICE_START, RELAY_SERVICE_END, boundedLogging),
     layout,
-    relayBinary(relayBuildVersion)
+    relayBinary(relayBuildVersion),
+    relayNetwork
   );
+  if (relayNetwork) next = ensureTopLevelRelayNetwork(next);
   next = ensureTopLevelVolume(next, layout.volumes.relayIdentity);
   return ensureTopLevelVolume(next, layout.volumes.relayState);
 }
@@ -1006,8 +1023,14 @@ function upsertAppGrpcExpose(lines: string[]): string[] {
   return [...next.slice(0, refreshed.end), `${' '.repeat(indent)}- "9443"`, ...next.slice(refreshed.end)];
 }
 
-function upsertRelayService(lines: string[], logging: boolean, layout: ComposeLayout, binary: string): string[] {
-  const canonical = relayServiceBlock(logging, layout, binary);
+function upsertRelayService(
+  lines: string[],
+  logging: boolean,
+  layout: ComposeLayout,
+  binary: string,
+  relayNetwork: boolean
+): string[] {
+  const canonical = relayServiceBlock(logging, layout, binary, relayNetwork);
   const markerStart = findLineInRange(lines, 0, lines.length, RELAY_SERVICE_START);
   const markerEnd = findLineInRange(lines, 0, lines.length, RELAY_SERVICE_END);
   if (markerStart >= 0 || markerEnd >= 0) {
@@ -1031,7 +1054,7 @@ function upsertRelayService(lines: string[], logging: boolean, layout: ComposeLa
   return [...lines.slice(0, services.end), '', ...canonical, ...lines.slice(services.end)];
 }
 
-function relayServiceBlock(logging: boolean, layout: ComposeLayout, binary: string): string[] {
+function relayServiceBlock(logging: boolean, layout: ComposeLayout, binary: string, relayNetwork: boolean): string[] {
   return [
     `  ${RELAY_SERVICE_START}`,
     '  relay:',
@@ -1051,6 +1074,7 @@ function relayServiceBlock(logging: boolean, layout: ComposeLayout, binary: stri
     '    volumes:',
     `      - ${layout.volumes.relayIdentity}:${layout.dataDirs.relay}/identity:ro`,
     `      - ${layout.volumes.relayState}:${layout.dataDirs.relay}/state`,
+    ...relayServiceNetworks(relayNetwork),
     '    healthcheck:',
     `      test: ["CMD", "${binary}", "healthcheck"]`,
     '      interval: 5s',
@@ -1081,7 +1105,8 @@ function patchRegistryFoundation(
   const canonical = registryServiceBlock(
     managedBlockLogging(lines, 'registry', REGISTRY_SERVICE_START, REGISTRY_SERVICE_END, boundedLogging),
     layout,
-    storage
+    storage,
+    appUsesRelayNetwork(lines)
   );
   const markerStart = findLineInRange(lines, 0, lines.length, REGISTRY_SERVICE_START);
   const markerEnd = findLineInRange(lines, 0, lines.length, REGISTRY_SERVICE_END);
@@ -1166,7 +1191,12 @@ function upsertAppHostDiagnosticsMounts(lines: string[]): string[] {
   return [...before, ...present, ...missing, ...lines.slice(volumes.end)];
 }
 
-function registryServiceBlock(logging: boolean, layout: ComposeLayout, storage: RegistryStorageBackend): string[] {
+function registryServiceBlock(
+  logging: boolean,
+  layout: ComposeLayout,
+  storage: RegistryStorageBackend,
+  relayNetwork: boolean
+): string[] {
   return [
     `  ${REGISTRY_SERVICE_START}`,
     '  registry:',
@@ -1194,6 +1224,7 @@ function registryServiceBlock(logging: boolean, layout: ComposeLayout, storage: 
     '    volumes:',
     `      - ${layout.volumes.registryData}:/var/lib/registry`,
     `      - ${layout.volumes.registryAuth}:${layout.dataDirs.registryAuth}:ro`,
+    ...registryServiceNetworks(relayNetwork),
     '    healthcheck:',
     '      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5001/debug/health >/dev/null"]',
     '      interval: 10s',

@@ -294,6 +294,7 @@ import { CacheService, createRedisClient } from '@/services/cache.service.js';
 import { createKeeperPeerResolver } from '@/services/clickhouse-keeper-addressing.js';
 import { CloudflareIpRangesService } from '@/services/cloudflare-ip-ranges.service.js';
 import { ConfigValidatorService } from '@/services/config-validator.service.js';
+import { ControlPlaneServicesLauncher } from '@/services/control-plane-services-launcher.js';
 import { CryptoService } from '@/services/crypto.service.js';
 import { scheduleQueuedDaemonUpdateResume } from '@/services/daemon-node-update.js';
 import { DaemonUpdateService } from '@/services/daemon-update.service.js';
@@ -2520,6 +2521,13 @@ export async function initializeContainer(): Promise<void> {
   // Report a rolled-back Opfield update and fail Relay Pool runs this restart interrupted.
   updateService.setAuditLog(auditService);
   await updateService.recoverInterruptedUpdates();
+  // Redis and the registry of an updated installation take up what the migrated Compose file gave them.
+  new ControlPlaneServicesLauncher({
+    docker: dockerService,
+    env,
+    redis,
+    updateUnderWay: () => updateService.updateUnderWay(),
+  }).start();
 
   // Housekeeping service
   const housekeepingService = new HousekeepingService(db, dockerService, nodeDispatch, env);

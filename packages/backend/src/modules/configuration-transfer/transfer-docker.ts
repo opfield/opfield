@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { Readable } from 'node:stream';
+import { getEnv } from '@/config/env.js';
 import {
   isSafeDatabaseIdentifier,
   LEGACY_DATABASE,
@@ -631,5 +632,24 @@ export async function dropDatabaseRollback(docker: DockerService, installation: 
 /** Sign-in sessions, queues and caches of the replaced installation. */
 export async function flushRedis(docker: DockerService, installation: ComposeInstallation): Promise<void> {
   if (!installation.redis) return;
-  await execChecked(docker, installation.redis, ['redis-cli', 'FLUSHALL'], 'Clearing Redis');
+  // The password of this installation's Redis, for a container started before it had one in its environment.
+  // redis-cli exits 0 on a refused command, so the reply is checked too.
+  const password = redisPasswordOf(getEnv().REDIS_URL);
+  const output = await execChecked(
+    docker,
+    installation.redis,
+    password
+      ? ['sh', '-c', 'REDISCLI_AUTH="$1" exec redis-cli FLUSHALL', 'flush', password]
+      : ['redis-cli', 'FLUSHALL'],
+    'Clearing Redis'
+  );
+  if (!/\bOK\b/.test(output)) throw new Error(`Clearing Redis failed: ${output.trim().slice(-2000)}`);
+}
+
+function redisPasswordOf(url: string): string {
+  try {
+    return decodeURIComponent(new URL(url).password);
+  } catch {
+    return '';
+  }
 }

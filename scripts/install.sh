@@ -1408,6 +1408,7 @@ if [[ -n "${SECURE_LINK_CONNECTOR_IMAGE_REF:-}" ]]; then
 fi
 ensure_env DB_PASSWORD "$(openssl rand -hex 24)"
 ensure_env PKI_MASTER_KEY "$(openssl rand -hex 32)"
+ensure_env REDIS_PASSWORD "$(openssl rand -hex 32)"
 ensure_env SETUP_BOOTSTRAP "$([[ "$FRESH" == 1 && -z "$RESTORE_FILE" ]] && printf true || printf false)"
 ensure_env WEB_TLS_BOOTSTRAP_MODE "${TRANSPORT:-http}"
 if [[ "$LEGACY_LAYOUT" == 1 ]]; then
@@ -1457,7 +1458,7 @@ services:
       NODE_ENV: production
       PORT: 3000
       DATABASE_URL: postgres://opfield:${DB_PASSWORD}@postgres:5432/opfield
-      REDIS_URL: redis://redis:6379
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       PKI_MASTER_KEY: ${PKI_MASTER_KEY}
       WEB_TLS_AUTO_DIR: /var/lib/opfield/tls
       GRPC_TLS_AUTO_DIR: /var/lib/opfield/tls
@@ -1497,6 +1498,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    networks:
+      - default
+      - relay
     healthcheck:
       # Inherit the image's bounded, child-process-free health probe.
       interval: 10s
@@ -1526,6 +1530,9 @@ services:
     volumes:
       - relay_identity:/var/lib/opfield-relay/identity:ro
       - relay_state:/var/lib/opfield-relay/state
+    # Its own network: the relay reaches the app and the registry, not the databases.
+    networks:
+      - relay
     healthcheck:
       test: ["CMD", "/opfield-relay", "healthcheck"]
       interval: 5s
@@ -1563,6 +1570,9 @@ services:
     volumes:
       - registry_data:/var/lib/registry
       - registry_auth:/var/lib/opfield-registry-auth:ro
+    networks:
+      - default
+      - relay
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5001/debug/health >/dev/null"]
       interval: 10s
@@ -1582,6 +1592,8 @@ services:
     # on its open connections before postgres exits; the image's default (SIGINT) cuts them at once.
     stop_signal: SIGTERM
     stop_grace_period: 75s
+    labels:
+      net.opfield.managed-service: postgres
     environment:
       POSTGRES_DB: opfield
       POSTGRES_USER: opfield
@@ -1602,11 +1614,16 @@ services:
   redis:
     image: ${OPFIELD_REDIS_IMAGE_REF}
     restart: unless-stopped
-    command: redis-server --appendonly yes
+    labels:
+      net.opfield.managed-service: redis
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # redis-cli exits 0 on a refused command too: only a PONG is healthy.
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
       retries: 12
@@ -1624,6 +1641,9 @@ volumes:
   registry_auth:
   postgres_data:
   redis_data:
+
+networks:
+  relay:
 COMPOSE
 }
 
