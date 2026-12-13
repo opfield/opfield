@@ -102,6 +102,7 @@ import {
   RELAY_POLICY_REVISION_LOCK,
   recordBuiltSnapshot,
 } from './relay-revocation-fence.service.js';
+import type { loadRevokedSystemCertificateSerials } from './relay-revoked-serials.js';
 import {
   effectiveRelayMaxConcurrentSessions,
   loadRelaySessionLimits,
@@ -627,6 +628,7 @@ export class RelayPolicyService {
   private readonly remotePolicyLossSyncAt = new Map<string, number>();
   /** Availability lease blocks and key chain for PolicyEnvelopePayload fields 40 and 41. */
   private availabilityLeaseSource?: () => Promise<{ leaseBlocks: unknown[]; leaseKeyRotations: unknown[] }>;
+  private revokedSerialsSource?: typeof loadRevokedSystemCertificateSerials;
   /** Endpoints and routes the relay admits only through its lease gate (EndpointPolicy 10, RoutePolicy 12). */
   private availabilityLeaseGate?: (
     endpoints: Array<{ id: string; ownerKind: string; ownerId: string }>,
@@ -903,6 +905,11 @@ export class RelayPolicyService {
 
   setAuditService(audit: Pick<AuditService, 'log'>): void {
     this.audit = audit;
+  }
+
+  /** Serials of revoked certificates every relay snapshot carries, read in the snapshot's transaction. */
+  setRevokedSerialsSource(source: typeof loadRevokedSystemCertificateSerials): void {
+    this.revokedSerialsSource = source;
   }
 
   /**
@@ -3835,6 +3842,7 @@ export class RelayPolicyService {
         : null;
       // Never fail open: without the lease gate ids the relay would admit a lease-mode placement like a legacy one.
       const leaseGate = this.availabilityLeaseGate ? await this.availabilityLeaseGate(endpoints, routes) : null;
+      const revokedCertificateSerials = this.revokedSerialsSource ? await this.revokedSerialsSource(tx, issuedAt) : [];
       const content = relayPolicySnapshotContent({
         opfieldInstanceId: state.opfieldInstanceId,
         poolId: instance.poolId,
@@ -3851,6 +3859,7 @@ export class RelayPolicyService {
         limitTarget: relaySessionLimitTarget(instanceFeatures),
         leaseGate,
         lease,
+        revokedCertificateSerials,
       });
       const key = relayPolicySnapshotKey(content, policyKeys.signingKeyId, leaseSeconds);
       const previous = await loadInstancePolicyState(tx, instance.id);

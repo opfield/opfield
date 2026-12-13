@@ -32,6 +32,8 @@ export interface RelayPolicySnapshotInput {
   leaseGate: { endpoints: Map<string, string>; routes: Map<string, string> } | null;
   /** Availability lease blocks and key rotations carried by every relay envelope. */
   lease: { leaseBlocks: unknown[]; leaseKeyRotations: unknown[] } | null;
+  /** Normalized serials of revoked certificates the relay refuses (relays before 2.13.10 ignore them). */
+  revokedCertificateSerials?: string[];
 }
 
 const byText = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
@@ -119,6 +121,10 @@ export function relayPolicySnapshotContent(input: RelayPolicySnapshotInput) {
         verifyUntilUnix: String(key.verifyUntil ? Math.floor(key.verifyUntil.getTime() / 1000) : 0),
       })),
     ...(input.lease ? { leaseBlocks: input.lease.leaseBlocks, leaseKeyRotations: input.lease.leaseKeyRotations } : {}),
+    // Absent while nothing is revoked: the content (and its key) of a policy without revocations stays as it was.
+    ...(input.revokedCertificateSerials?.length
+      ? { revokedCertificateSerials: [...input.revokedCertificateSerials].sort(byText) }
+      : {}),
   };
 }
 

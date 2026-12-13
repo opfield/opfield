@@ -324,6 +324,7 @@ import { RelayPolicySigningKeyService } from '@/services/relay-policy-signing-ke
 import { RelayPoolService } from '@/services/relay-pool.service.js';
 import { RelayRegistryService } from '@/services/relay-registry.service.js';
 import { RelayRegistryIngressService } from '@/services/relay-registry-ingress.service.js';
+import { loadRevokedSystemCertificateSerials } from '@/services/relay-revoked-serials.js';
 import { RelayStartupFinalizerService } from '@/services/relay-startup-finalizer.service.js';
 import { RelaySupervisorService } from '@/services/relay-supervisor.service.js';
 import { RelayTopologyService } from '@/services/relay-topology.service.js';
@@ -761,6 +762,7 @@ export async function initializeContainer(): Promise<void> {
     });
     container.registerInstance(RelayControlClient, relayControlClient);
     relayPolicyService = new RelayPolicyService(db, cryptoService, generalSettingsService, relayControlClient);
+    relayPolicyService.setRevokedSerialsSource(loadRevokedSystemCertificateSerials);
     // Opfield's own tunnels (database tools, storage browser, copy jobs) move their bytes in a worker thread.
     const tunnelLogger = createChildLogger('RelayTunnelWorker');
     relayPolicyService.setOpfieldTunnels(

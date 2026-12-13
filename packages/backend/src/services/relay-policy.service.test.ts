@@ -2307,6 +2307,39 @@ describe('RelayPolicyService relay recovery surfaces', () => {
     expect(expression.params).toEqual([900, 7000, 900, 1_000_000]);
   });
 
+  it('signs the serials of revoked certificates into the policy of a relay, read in the snapshot transaction', async () => {
+    const rows = [
+      [{ revision: 900, opfieldInstanceId: `${LEGACY_INSTALL_DIR_NAME}` }],
+      [{ id: 'remote', poolId: 'system', appliedPolicyRevision: 0 }],
+      [],
+      [],
+    ];
+    const select = () => {
+      const q: any = Promise.resolve(rows.shift());
+      for (const method of ['from', 'where', 'limit', 'innerJoin', 'for']) q[method] = () => q;
+      return q;
+    };
+    const set = vi.fn(() => ({ where: () => ({ returning: async () => [{ revision: 901 }] }) }));
+    const db: any = {
+      select,
+      execute: vi.fn(),
+      update: () => ({ set }),
+      insert: () => ({ values: () => ({ onConflictDoUpdate: async () => undefined }) }),
+    };
+    db.transaction = (fn: any) => fn(db);
+    const service = createService(db, { applySnapshot: vi.fn() });
+    (service as any).policyKeys.resolveInstancePolicyKeys = async () => ({ signingKeyId: 'test', keys: [] });
+    (service as any).policyKeys.signPayload = async () => ({ signingKeyId: 'test', signature: Buffer.alloc(64) });
+    const revokedSerials = vi.fn(async () => ['ff', '0a']);
+    service.setRevokedSerialsSource(revokedSerials);
+
+    const snapshot = await (service as any).buildInstanceSnapshot('remote', undefined, 0);
+    expect(revokedSerials).toHaveBeenCalledWith(db, expect.any(Date));
+    const request = decodeRelayV1Message('ApplySnapshotRequest', snapshot.encodedRequest) as any;
+    const payload = decodeRelayV1Message('PolicyEnvelopePayload', request.signedEnvelope.payload);
+    expect(payload).toMatchObject({ revokedCertificateSerials: ['0a', 'ff'] });
+  });
+
   it('flags remote relays only re-enrollment repairs and local relays that cannot reset', async () => {
     const service = createService({}, { applySnapshot: vi.fn() });
     (service as any).policyKeys.assessReportedTrust = vi.fn(async (sets: string[][]) =>
