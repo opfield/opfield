@@ -920,7 +920,10 @@ authRoutes.openapi(confirmCurrentUserTotpSetupRoute, async (c) => {
   assertLocalMfaAccount(user);
   await assertSecondFactorChangeAllowed(c, user);
   const { code } = c.req.valid('json');
-  return c.json({ recoveryCodes: await container.resolve(MfaService).confirmTotpSetup(user.id, code) });
+  const recoveryCodes = await container.resolve(MfaService).confirmTotpSetup(user.id, code);
+  // The new factor ended the account's known-device cookies; this browser just proved it again.
+  await issueKnownDeviceCookie(c, user.id);
+  return c.json({ recoveryCodes });
 });
 
 authRoutes.use('/me/mfa/recovery-codes', authMiddleware);
@@ -978,6 +981,7 @@ authRoutes.post('/me/passkeys', rejectImpersonation, async (c) => {
   await assertSecondFactorChangeAllowed(c, user);
   const { response, name } = PasskeyRegistrationSchema.parse(await c.req.json());
   await container.resolve(PasskeyService).finishRegistration(user, response, name ?? 'Passkey');
+  await issueKnownDeviceCookie(c, user.id);
   return c.json({ ok: true });
 });
 

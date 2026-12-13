@@ -19,6 +19,7 @@ import type { GeneralSettingsService } from '@/modules/settings/general-settings
 import type { CacheService } from '@/services/cache.service.js';
 import type { User } from '@/types.js';
 import type { AuthSettingsService } from './auth.settings.service.js';
+import { bumpKnownDeviceEpoch } from './known-device-epoch.js';
 
 const PASSKEY_CHALLENGE_TTL_SECONDS = 5 * 60;
 
@@ -99,6 +100,8 @@ export class PasskeyService {
       name: name.trim() || 'Passkey',
     });
     await this.cacheService.delete(`passkey:registration:${user.id}`);
+    // A new factor ends the known-device cookies issued before it (they no longer prove a full sign-in).
+    await bumpKnownDeviceEpoch(this.cacheService, user.id);
   }
 
   async removePasskey(userId: string, passkeyId: string): Promise<boolean> {

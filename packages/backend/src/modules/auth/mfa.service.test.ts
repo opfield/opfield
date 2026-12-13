@@ -10,9 +10,16 @@ import { MfaService } from './mfa.service.js';
  */
 function challengeRedis(pending: Record<string, unknown> | null, options: { lockedAccount?: boolean } = {}) {
   let raw: string | null = pending ? JSON.stringify(pending) : null;
+  let mfaFailures = 0;
   const evalChallenge = vi.fn(async (script: string, _keys: number, ..._args: unknown[]) => {
     if (script.includes("redis.call('PTTL', lockKey)")) return options.lockedAccount ? [1, 600_000] : [0, 0];
     if (script.includes("redis.call('DECR', key)")) return 0;
+    // The account's daily second-factor budget (MfaFailureLimit): take an attempt, or give it back.
+    if (script.includes('failures >= tonumber(ARGV[1])')) return [1, ++mfaFailures];
+    if (script.includes('if failures > 0 then')) {
+      mfaFailures = Math.max(0, mfaFailures - 1);
+      return 0;
+    }
     if (script.includes('attempts > tonumber(ARGV[1])')) {
       if (!raw) return '';
       const challenge = JSON.parse(raw);
@@ -151,6 +158,7 @@ describe('MfaService login challenge consumption', () => {
         available = false;
         return pending;
       }),
+      incr: vi.fn().mockResolvedValue(1),
     } as unknown as CacheService;
     const onConflictDoUpdate = vi.fn().mockResolvedValue(undefined);
     const db = {

@@ -895,10 +895,13 @@ export const ALERT_CATEGORIES: CategoryDefinition[] = [
     viewScopes: ['admin:groups'],
     scopable: false,
     metrics: [],
-    events: [{ id: 'mfa.required', label: 'Group MFA Required', defaultSeverity: 'warning' }],
+    events: [
+      { id: 'mfa.required', label: 'Group MFA Required', defaultSeverity: 'warning' },
+      { id: 'mfa.locked', label: 'Second Factor Locked After Wrong Codes', defaultSeverity: 'critical' },
+    ],
     variables: [
-      { name: '{{resource.name}}', description: 'Permission group name' },
-      { name: '{{resource.id}}', description: 'Permission group ID' },
+      { name: '{{resource.name}}', description: 'Permission group name, or the user email for a locked second factor' },
+      { name: '{{resource.id}}', description: 'Permission group ID, or the user ID for a locked second factor' },
       { name: '{{resource.key}}', description: 'Internal alert resource key' },
       { name: '{{event.name}}', description: 'Event pattern/name' },
     ],

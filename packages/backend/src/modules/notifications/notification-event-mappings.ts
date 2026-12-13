@@ -515,6 +515,16 @@ export const EVENT_BUS_MAPPINGS: Record<string, EventMapping[]> = {
       extractResource: (p) => ({ type: 'permission_group', id: p.groupId, name: p.groupName }),
     },
   ],
+  // Published by MfaFailureLimit when an account's wrong second-factor codes use up its daily budget.
+  'auth.mfa.locked': [
+    {
+      category: 'security',
+      eventId: 'mfa.locked',
+      match: (p) => typeof p?.userId === 'string',
+      extractResource: (p) => ({ type: 'user', id: p.userId, name: p.email ?? p.userId }),
+      extractData: (p) => ({ failures: p.failures ?? null }),
+    },
+  ],
   'node.changed': [
     {
       category: 'node',
