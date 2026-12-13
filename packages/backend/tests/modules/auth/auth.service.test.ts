@@ -20,7 +20,14 @@ import {
   computeEffectiveGroupAccess,
   computeEffectiveUserAccess,
   fetchGroupScopeMap,
+  resolveEffectiveUserAccess,
 } from '@/modules/auth/live-session-user.js';
+import { OidcSecondFactorRequiredError } from '@/modules/auth/oidc-second-factor.js';
+import {
+  OPFIELD_ACCOUNT_MFA_ACR,
+  type OidcRuntimeConfig,
+  type OidcSecondFactorPolicy,
+} from '@/modules/auth/oidc-settings.service.js';
 import { LEGACY_SYSTEM_ADMINS_GROUP } from '@/lib/legacy-compat.js';
 
 const authorizationCodeGrantMock = vi.hoisted(() => vi.fn());
@@ -30,6 +37,12 @@ vi.mock('@/modules/auth/credential-revocation.js', () => ({ revokeUserCredential
 
 vi.mock('openid-client', () => ({
   authorizationCodeGrant: authorizationCodeGrantMock,
+  randomPKCECodeVerifier: () => 'verifier',
+  calculatePKCECodeChallenge: async () => 'challenge',
+  randomState: () => 'state',
+  randomNonce: () => 'nonce',
+  buildAuthorizationUrl: (_config: unknown, parameters: Record<string, string>) =>
+    new URL(`https://idp.example.com/authorize?${new URLSearchParams(parameters)}`),
 }));
 
 vi.mock('@/modules/auth/live-session-user.js', async () => ({
@@ -683,19 +696,27 @@ describe('AuthService additional permissions', () => {
     expect(eventBus.publish).not.toHaveBeenCalledWith(`mfa.required.${targetUser.id}`, expect.anything());
   });
 
-  it('leaves OIDC group moves outside Opfield MFA grace handling', async () => {
-    const { service, sessionService, authSettingsService, eventBus } = createGroupMoveContext({
-      sourceRequiresMfa: false,
-      destinationRequiresMfa: true,
-      authMethod: 'oidc',
-    });
+  it('starts the grace period for an OIDC user moved into an MFA group without a dashboard event', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-08T12:00:00.000Z'));
+    try {
+      const { service, sessionService, eventBus } = createGroupMoveContext({
+        sourceRequiresMfa: false,
+        destinationRequiresMfa: true,
+        authMethod: 'oidc',
+      });
 
-    await service.updateUserGroup(targetUser.id, 'group-2');
+      await service.updateUserGroup(targetUser.id, 'group-2');
 
-    expect(sessionService.setUserSessionsMfaGraceExpiresAt).not.toHaveBeenCalled();
-    expect(sessionService.clearUserSessionsMfaGraceExpiresAt).not.toHaveBeenCalled();
-    expect(authSettingsService.getConfig).not.toHaveBeenCalled();
-    expect(eventBus.publish).not.toHaveBeenCalledWith(`mfa.required.${targetUser.id}`, expect.anything());
+      expect(sessionService.setUserSessionsMfaGraceExpiresAt).toHaveBeenCalledWith(
+        targetUser.id,
+        Date.now() + 3 * 24 * 60 * 60 * 1000
+      );
+      expect(sessionService.clearUserSessionsMfaGraceExpiresAt).not.toHaveBeenCalled();
+      expect(eventBus.publish).not.toHaveBeenCalledWith(`mfa.required.${targetUser.id}`, expect.anything());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1311,6 +1332,10 @@ function createAuthServiceHarness(options: {
   updateReturning?: DbUser;
   insertReturning?: DbUser;
   sessionService?: { createSession: ReturnType<typeof vi.fn> };
+  /** The stored OIDC provider; omitted: no settings service (an embedded configuration). */
+  oidcRuntime?: OidcRuntimeConfig;
+  /** The pending authorization the callback reads back. */
+  oidcState?: Record<string, unknown>;
 }) {
   const updateSet = vi.fn((_: unknown) => ({
     where: vi.fn(() => ({
@@ -1351,7 +1376,8 @@ function createAuthServiceHarness(options: {
     createSession: vi.fn().mockResolvedValue({ sessionId: 'session-1' }),
   };
   const cacheService = {
-    get: vi.fn().mockResolvedValue({ codeVerifier: 'verifier', state: 'state' }),
+    get: vi.fn().mockResolvedValue({ codeVerifier: 'verifier', state: 'state', ...options.oidcState }),
+    set: vi.fn().mockResolvedValue(undefined),
     delete: vi.fn().mockResolvedValue(undefined),
   };
   const authSettingsService = {
@@ -1360,24 +1386,37 @@ function createAuthServiceHarness(options: {
   const auditService = {
     log: vi.fn().mockResolvedValue(undefined),
   };
+  const oidcSettingsService = options.oidcRuntime
+    ? { getRuntimeConfig: vi.fn().mockResolvedValue(options.oidcRuntime) }
+    : undefined;
   const service = new AuthService(
     db as any,
     sessionService as any,
     cacheService as any,
     authSettingsService as any,
-    auditService as any
+    auditService as any,
+    oidcSettingsService as any
   );
   service.setLicenseQuotaService({
     run: vi.fn((_resource, _countCurrent, write) => write(db)),
   } as never);
   (service as any).oidcConfig = {};
+  if (options.oidcRuntime) {
+    const { issuer, clientId, clientSecret } = options.oidcRuntime;
+    (service as any).oidcConfigKey = JSON.stringify([issuer, clientId, clientSecret]);
+  }
 
   return {
     auditService,
+    cacheService,
     sessionService,
     service,
     updateSet,
-    async loginWithClaims(claims: NormalizedOidcClaims, sessionMetadata?: OidcSessionMetadata) {
+    async loginWithClaims(
+      claims: NormalizedOidcClaims,
+      sessionMetadata?: OidcSessionMetadata,
+      strength: { acr?: unknown; amr?: unknown } = {}
+    ) {
       authorizationCodeGrantMock.mockResolvedValueOnce({
         access_token: 'access-token',
         refresh_token: 'refresh-token',
@@ -1388,6 +1427,7 @@ function createAuthServiceHarness(options: {
           email_verified: claims.emailVerified,
           name: claims.name,
           picture: claims.avatarUrl,
+          ...strength,
         }),
       });
 
@@ -1468,5 +1508,177 @@ describe('AuthService.updateUserAuthMethod second factors', () => {
     // The account's tokens and grants go with its sessions.
     expect(revokeUserCredentialsMock).toHaveBeenCalledWith(expect.anything(), target.id);
     expect(auditService.log).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'user.mfa_reset' }));
+  });
+});
+
+describe('AuthService OIDC sign-in for groups that require a second factor', () => {
+  const portal = (overrides: Partial<OidcRuntimeConfig> = {}): OidcRuntimeConfig => ({
+    issuer: 'https://account.opfield.dev/',
+    clientId: 'client-1',
+    clientSecret: 'secret',
+    redirectUri: 'https://opfield.example.com/auth/callback',
+    scopes: 'openid email profile',
+    displayName: 'Opfield account',
+    opfieldAccount: true,
+    detachedOpfieldAccount: null,
+    secondFactor: { acrValues: [OPFIELD_ACCOUNT_MFA_ACR], amrValues: [], trustProvider: false },
+    ...overrides,
+  });
+  const genericProvider = (secondFactor: OidcSecondFactorPolicy) =>
+    portal({ issuer: 'https://id.customer.example/', opfieldAccount: false, displayName: null, secondFactor });
+  const existingUser = dbUser({ oidcSubject: 'real-sub', name: 'User' });
+  const claims: NormalizedOidcClaims = {
+    oidcSubject: 'real-sub',
+    oidcIssuer: null,
+    email: existingUser.email,
+    emailVerified: true,
+    name: 'User',
+    avatarUrl: null,
+  };
+
+  /** The user's group requires a second factor (or not) for the next mapping of the user. */
+  function groupRequires2fa(require2fa: boolean) {
+    vi.mocked(resolveEffectiveUserAccess).mockResolvedValueOnce({
+      groupName: 'operators',
+      groupIds: ['group-1'],
+      groupNames: ['operators'],
+      require2fa,
+      groupScopes: ['nodes:details'],
+      additionalScopes: [],
+      scopes: ['nodes:details'],
+    });
+  }
+
+  function harness(oidcRuntime: OidcRuntimeConfig, oidcState?: Record<string, unknown>) {
+    return createAuthServiceHarness({
+      authSettings: { oidcAutoCreateUsers: true, oidcDefaultGroupId: 'viewer-group', oidcRequireVerifiedEmail: false },
+      existingBySubject: existingUser,
+      oidcRuntime,
+      oidcState,
+    });
+  }
+
+  it('refuses an Opfield account sign-in without the mfa acr and creates no session', async () => {
+    groupRequires2fa(true);
+    const { loginWithClaims, sessionService } = harness(portal());
+
+    const refusal = await loginWithClaims(claims, undefined, {
+      acr: 'urn:opfield:acr:1fa',
+      amr: ['otp'],
+    }).catch((error: unknown) => error);
+
+    expect(refusal).toBeInstanceOf(OidcSecondFactorRequiredError);
+    expect(refusal).toMatchObject({
+      statusCode: 403,
+      code: 'OIDC_SECOND_FACTOR_REQUIRED',
+      userId: existingUser.id,
+      // The first refusal sends the browser back to the portal once, asking for the second factor.
+      retryWithSecondFactor: true,
+    });
+    expect(sessionService.createSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses the token of an older portal that sends no acr', async () => {
+    groupRequires2fa(true);
+    const { loginWithClaims, sessionService } = harness(portal());
+
+    await expect(loginWithClaims(claims)).rejects.toMatchObject({ code: 'OIDC_SECOND_FACTOR_REQUIRED' });
+    expect(sessionService.createSession).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a sign-in that already asked the provider for a second factor', async () => {
+    groupRequires2fa(true);
+    const { loginWithClaims } = harness(portal(), { secondFactorRequested: true });
+
+    await expect(loginWithClaims(claims, undefined, { acr: 'urn:opfield:acr:1fa' })).rejects.toMatchObject({
+      code: 'OIDC_SECOND_FACTOR_REQUIRED',
+      retryWithSecondFactor: false,
+    });
+  });
+
+  it('admits an Opfield account sign-in with the mfa acr and marks the session as having passed MFA', async () => {
+    groupRequires2fa(true);
+    const { loginWithClaims, sessionService } = harness(portal());
+
+    await loginWithClaims(claims, undefined, { acr: OPFIELD_ACCOUNT_MFA_ACR, amr: ['otp', 'mfa'] });
+
+    expect(sessionService.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: existingUser.id }),
+      expect.objectContaining({ authMethod: 'oidc', mfaSatisfiedAt: expect.any(Number) })
+    );
+    expect(sessionService.createSession.mock.calls[0]![1]).not.toHaveProperty('oidcSecondFactorUnproven');
+  });
+
+  it('leaves a user whose groups require no second factor unaffected', async () => {
+    groupRequires2fa(false);
+    const { loginWithClaims, sessionService } = harness(portal());
+
+    await loginWithClaims(claims, undefined, { acr: 'urn:opfield:acr:1fa' });
+
+    expect(sessionService.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: existingUser.id }),
+      // The session is held to the rule should the group start requiring a second factor later.
+      { authMethod: 'oidc', oidcSecondFactorUnproven: true }
+    );
+  });
+
+  it('admits a generic provider token with a configured acr or amr value', async () => {
+    groupRequires2fa(true);
+    const byAcr = harness(genericProvider({ acrValues: ['phr'], amrValues: [], trustProvider: false }));
+    await byAcr.loginWithClaims(claims, undefined, { acr: 'phr' });
+    expect(byAcr.sessionService.createSession).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ mfaSatisfiedAt: expect.any(Number) })
+    );
+
+    groupRequires2fa(true);
+    const byAmr = harness(genericProvider({ acrValues: [], amrValues: ['mfa'], trustProvider: false }));
+    await byAmr.loginWithClaims(claims, undefined, { amr: ['pwd', 'mfa'] });
+    expect(byAmr.sessionService.createSession).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ mfaSatisfiedAt: expect.any(Number) })
+    );
+  });
+
+  it('refuses a generic provider without values that prove a second factor, with no retry to ask for one', async () => {
+    groupRequires2fa(true);
+    const { loginWithClaims, sessionService } = harness(
+      genericProvider({ acrValues: [], amrValues: [], trustProvider: false })
+    );
+
+    await expect(loginWithClaims(claims, undefined, { amr: ['mfa'] })).rejects.toMatchObject({
+      code: 'OIDC_SECOND_FACTOR_REQUIRED',
+      retryWithSecondFactor: false,
+    });
+    expect(sessionService.createSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps the current behaviour for a generic provider trusted for its sign-in (the upgrade default)', async () => {
+    groupRequires2fa(true);
+    const { loginWithClaims, sessionService } = harness(
+      genericProvider({ acrValues: [], amrValues: [], trustProvider: true })
+    );
+
+    await loginWithClaims(claims);
+
+    expect(sessionService.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: existingUser.id }), {
+      authMethod: 'oidc',
+    });
+  });
+
+  it('asks the provider for a second factor only on the retry, with its acr values', async () => {
+    const first = harness(portal());
+    const plain = new URL(await first.service.getAuthorizationUrl());
+    expect(plain.searchParams.has('acr_values')).toBe(false);
+    expect(first.cacheService.set.mock.calls[0]![1]).not.toHaveProperty('secondFactorRequested');
+
+    const retry = harness(portal());
+    const asking = new URL(await retry.service.getAuthorizationUrl(undefined, { secondFactor: true }));
+    expect(asking.searchParams.get('acr_values')).toBe(OPFIELD_ACCOUNT_MFA_ACR);
+    expect(retry.cacheService.set.mock.calls[0]![1]).toMatchObject({ secondFactorRequested: true });
+
+    const generic = harness(genericProvider({ acrValues: [], amrValues: ['mfa'], trustProvider: false }));
+    const unasked = new URL(await generic.service.getAuthorizationUrl(undefined, { secondFactor: true }));
+    expect(unasked.searchParams.has('acr_values')).toBe(false);
   });
 });

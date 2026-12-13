@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { computeEffectiveUserAccess, type GroupScopeRecord, resolveLiveUser } from '@/modules/auth/live-session-user.js';
+import {
+  computeEffectiveUserAccess,
+  type GroupScopeRecord,
+  requiresSessionMfaReauthentication,
+  resolveLiveUser,
+} from '@/modules/auth/live-session-user.js';
+import type { SessionData, User } from '@/types.js';
 
 function groupMap(...groups: GroupScopeRecord[]) {
   return new Map(groups.map((group) => [group.id, group]));
@@ -60,5 +66,49 @@ describe('resolveLiveUser', () => {
     );
 
     expect(user).toMatchObject({ isBlocked: true, isDeleted: true, scopes: [] });
+  });
+});
+
+describe('requiresSessionMfaReauthentication for OIDC sessions', () => {
+  const oidcUser = { id: 'user-1', authMethod: 'oidc', require2fa: true } as User;
+  const session = (overrides: Partial<SessionData> = {}): SessionData => ({
+    userId: 'user-1',
+    authMethod: 'oidc',
+    createdAt: 0,
+    expiresAt: Date.now() + 60_000,
+    ...overrides,
+  });
+
+  it('ends a session whose sign-in proved no second factor once its group requires one and the grace is over', () => {
+    expect(requiresSessionMfaReauthentication(oidcUser, session({ oidcSecondFactorUnproven: true }))).toBe(true);
+    expect(
+      requiresSessionMfaReauthentication(
+        oidcUser,
+        session({ oidcSecondFactorUnproven: true, mfaGraceExpiresAt: Date.now() - 1 })
+      )
+    ).toBe(true);
+  });
+
+  it('keeps it during the grace period and when the group requires no second factor', () => {
+    expect(
+      requiresSessionMfaReauthentication(
+        oidcUser,
+        session({ oidcSecondFactorUnproven: true, mfaGraceExpiresAt: Date.now() + 60_000 })
+      )
+    ).toBe(false);
+    expect(
+      requiresSessionMfaReauthentication(
+        { ...oidcUser, require2fa: false },
+        session({ oidcSecondFactorUnproven: true })
+      )
+    ).toBe(false);
+  });
+
+  it('keeps a session whose ID token proved a second factor', () => {
+    expect(requiresSessionMfaReauthentication(oidcUser, session({ mfaSatisfiedAt: Date.now() }))).toBe(false);
+  });
+
+  it('keeps sessions of earlier releases and of a trusted provider (no marker)', () => {
+    expect(requiresSessionMfaReauthentication(oidcUser, session())).toBe(false);
   });
 });

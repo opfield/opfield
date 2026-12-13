@@ -144,7 +144,13 @@ export interface LiveSessionUser {
 }
 
 export function requiresSessionMfaReauthentication(user: User, session: SessionData): boolean {
-  if (!user.require2fa || user.authMethod === 'oidc' || session.mfaSatisfiedAt !== undefined) {
+  if (!user.require2fa || session.mfaSatisfiedAt !== undefined) {
+    return false;
+  }
+  // An OIDC session is held to the rule only when its sign-in proved no second factor under a provider that is not
+  // trusted without one (oidcSecondFactorUnproven); a sign-in through an earlier release or a trusted provider keeps
+  // the exemption. The next sign-in checks the ID token (AuthService.handleCallback).
+  if (user.authMethod === 'oidc' && session.oidcSecondFactorUnproven !== true) {
     return false;
   }
 

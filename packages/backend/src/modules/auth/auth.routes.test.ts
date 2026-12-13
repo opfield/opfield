@@ -17,6 +17,7 @@ import { AuthService } from './auth.service.js';
 import { LocalAuthService } from './local-auth.service.js';
 import { MfaService } from './mfa.service.js';
 import { OIDC_RETURN_COOKIE_NAME, OIDC_RETURN_TO_MAX_LENGTH, signOidcReturnTo } from './oidc-return-cookie.js';
+import { OidcSecondFactorRequiredError } from './oidc-second-factor.js';
 import { OidcSettingsService } from './oidc-settings.service.js';
 import { PasskeyService } from './passkey.service.js';
 import { getSessionCookieName } from './session-cookie.js';
@@ -461,7 +462,7 @@ describe('OIDC login CSRF binding', () => {
     });
 
     expect(response.status).toBe(302);
-    expect(container.resolve(AuthService).getAuthorizationUrl).toHaveBeenCalledWith();
+    expect(container.resolve(AuthService).getAuthorizationUrl).toHaveBeenCalledWith(undefined, { secondFactor: false });
     const cookies = response.headers.get('set-cookie') ?? '';
     expect(cookies).toContain(`${OIDC_RETURN_COOKIE_NAME}=${signOidcReturnTo('state-from-login', returnTo)}`);
     expect(cookies).toContain('HttpOnly');
@@ -511,6 +512,77 @@ describe('OIDC login CSRF binding', () => {
       });
       expect(response.headers.get('location')).toBe('https://opfield.example.com/callback');
     }
+  });
+
+  it('sends a sign-in refused for a missing second factor back to the provider once, asking for one', async () => {
+    const returnTo = 'https://opfield.example.com/nodes';
+    const { app, auditLog } = registerOidcRouteDependencies(
+      vi.fn().mockRejectedValue(new OidcSecondFactorRequiredError(USER.id, true, returnTo))
+    );
+
+    const response = await app.request('/auth/callback?code=code&state=state', {
+      headers: { Cookie: `${OIDC_STATE_COOKIE_NAME}=${hashOidcState('state')}` },
+    });
+
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.origin + location.pathname).toBe('https://opfield.example.com/auth/login');
+    expect(location.searchParams.get('second_factor')).toBe('1');
+    expect(location.searchParams.get('return_to')).toBe(returnTo);
+    for (const transport of ['http', 'https'] as const) {
+      expect(response.headers.get('set-cookie') ?? '').not.toContain(`${getSessionCookieName(transport)}=`);
+    }
+    expect(auditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'auth.login_failed',
+        userId: USER.id,
+        details: expect.objectContaining({ code: 'OIDC_SECOND_FACTOR_REQUIRED' }),
+      })
+    );
+  });
+
+  it('keeps the return address signed for this sign-in when it asks the provider for a second factor', async () => {
+    const returnTo = 'https://opfield.example.com/nodes?tab=all';
+    const { app } = registerOidcRouteDependencies(
+      vi.fn().mockRejectedValue(new OidcSecondFactorRequiredError(USER.id, true, undefined))
+    );
+
+    const response = await app.request('/auth/callback?code=code&state=state', {
+      headers: {
+        Cookie: `${OIDC_STATE_COOKIE_NAME}=${hashOidcState('state')}; ${OIDC_RETURN_COOKIE_NAME}=${signOidcReturnTo('state', returnTo)}`,
+      },
+    });
+
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.searchParams.get('second_factor')).toBe('1');
+    expect(location.searchParams.get('return_to')).toBe(returnTo);
+  });
+
+  it('shows the second-factor refusal when the provider still proves none', async () => {
+    const { app } = registerOidcRouteDependencies(
+      vi.fn().mockRejectedValue(new OidcSecondFactorRequiredError(USER.id, false, undefined))
+    );
+
+    const response = await app.request('/auth/callback?code=code&state=state', {
+      headers: { Cookie: `${OIDC_STATE_COOKIE_NAME}=${hashOidcState('state')}` },
+    });
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://opfield.example.com/callback?error=second_factor_required');
+  });
+
+  it('asks the provider for a second factor when the login says so', async () => {
+    const { app } = registerOidcRouteDependencies();
+    const authService = container.resolve(AuthService) as unknown as { getAuthorizationUrl: ReturnType<typeof vi.fn> };
+
+    await app.request('/auth/login?second_factor=1', {
+      headers: { host: 'opfield.example.com', 'x-forwarded-proto': 'https' },
+    });
+    await app.request('/auth/login', { headers: { host: 'opfield.example.com', 'x-forwarded-proto': 'https' } });
+
+    expect(authService.getAuthorizationUrl).toHaveBeenNthCalledWith(1, undefined, { secondFactor: true });
+    expect(authService.getAuthorizationUrl).toHaveBeenNthCalledWith(2, undefined, { secondFactor: false });
   });
 
   it('clears the binding cookie after a successful callback', async () => {

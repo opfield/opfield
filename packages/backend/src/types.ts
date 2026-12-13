@@ -59,6 +59,12 @@ export interface SessionData {
   ipAddress?: string;
   userAgent?: string;
   mfaSatisfiedAt?: number;
+  /**
+   * An OIDC sign-in whose ID token proved no second factor and whose provider is not trusted without one: when a group
+   * of the user starts requiring a second factor, the session ends after its grace period like a local one. Absent on
+   * OIDC sessions from earlier releases and on trusted providers, which keep the old exemption.
+   */
+  oidcSecondFactorUnproven?: boolean;
   mfaGraceExpiresAt?: number;
   expiresAt: number;
   /**

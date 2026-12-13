@@ -157,10 +157,10 @@ export class GroupService {
   }
 
   private async updateMfaSessionGraceDeadlines(members: DirectGroupMember[], require2fa: boolean): Promise<void> {
-    const localUserIds = members
-      .filter((member) => member.authMethod !== 'oidc' && !member.otherGroupRequiresMfa)
-      .map((member) => member.id);
-    if (localUserIds.length === 0) return;
+    // OIDC members too: their sessions whose sign-in proved no second factor end after the same grace period
+    // (requiresSessionMfaReauthentication); older OIDC sessions ignore the deadline.
+    const userIds = members.filter((member) => !member.otherGroupRequiresMfa).map((member) => member.id);
+    if (userIds.length === 0) return;
 
     if (require2fa) {
       const { mfaExistingSessionGracePeriodDays } = await this.authSettingsService.getConfig();
@@ -172,12 +172,12 @@ export class GroupService {
           : 0;
       const mfaGraceExpiresAt = Date.now() + gracePeriodDays * MILLISECONDS_PER_DAY;
       await Promise.all(
-        localUserIds.map((userId) => this.sessionService.setUserSessionsMfaGraceExpiresAt(userId, mfaGraceExpiresAt))
+        userIds.map((userId) => this.sessionService.setUserSessionsMfaGraceExpiresAt(userId, mfaGraceExpiresAt))
       );
       return;
     }
 
-    await Promise.all(localUserIds.map((userId) => this.sessionService.clearUserSessionsMfaGraceExpiresAt(userId)));
+    await Promise.all(userIds.map((userId) => this.sessionService.clearUserSessionsMfaGraceExpiresAt(userId)));
   }
 
   async getEffectiveScopesForGroupId(groupId: string): Promise<string[]> {

@@ -76,6 +76,7 @@ import {
   readOidcReturnTo,
   signOidcReturnTo,
 } from './oidc-return-cookie.js';
+import { OIDC_SECOND_FACTOR_REQUIRED_CALLBACK_ERROR, OidcSecondFactorRequiredError } from './oidc-second-factor.js';
 import { OidcSettingsService } from './oidc-settings.service.js';
 import { PasskeyService } from './passkey.service.js';
 import { getPublicAuthMethods } from './public-auth-methods.js';
@@ -236,6 +237,8 @@ const loginRoute = createRoute({
   request: {
     query: z.object({
       return_to: z.string().url().max(OIDC_RETURN_TO_MAX_LENGTH).optional(),
+      /** Ask the provider for a sign-in with a second factor (set by the callback after such a refusal). */
+      second_factor: z.literal('1').optional(),
     }),
   },
   responses: {
@@ -287,12 +290,12 @@ function loginOnCallbackOriginUrl(c: Context<AppEnv>, redirectUri: string): stri
 
 authRoutes.openapi(loginRoute, async (c) => {
   const authService = container.resolve(AuthService);
-  const { return_to } = c.req.valid('query');
+  const { return_to, second_factor } = c.req.valid('query');
   const oidc = await container.resolve(OidcSettingsService).getRuntimeConfig();
   const callbackOriginLogin = oidc ? loginOnCallbackOriginUrl(c, oidc.redirectUri) : null;
   if (callbackOriginLogin) return c.redirect(callbackOriginLogin, 302);
   // The return address stays in this browser (a signed cookie below), not in the server-side sign-in state.
-  const authUrl = await authService.getAuthorizationUrl();
+  const authUrl = await authService.getAuthorizationUrl(undefined, { secondFactor: second_factor === '1' });
   const state = new URL(authUrl).searchParams.get('state');
   if (!state) throw new AppError(500, 'AUTH_ERROR', 'Failed to initiate login');
   // Bind the pending authorization to this browser. Without it, an attacker
@@ -417,6 +420,17 @@ authRoutes.openapi(callbackRoute, async (c) => {
     if (safeReturnTo) redirectUrl.searchParams.set('return_to', safeReturnTo);
     return c.redirect(redirectUrl.toString(), 302);
   } catch (err) {
+    if (err instanceof OidcSecondFactorRequiredError) {
+      await auditService.log({
+        userId: err.userId,
+        action: 'auth.login_failed',
+        resourceType: 'session',
+        details: { error: err.message, code: err.code, retryWithSecondFactor: err.retryWithSecondFactor },
+      });
+      // The return address is in this browser's cookie; a sign-in started before this release kept it in the state.
+      const returnTo = readOidcReturnTo(state, returnCookie) ?? err.returnTo;
+      return c.redirect(await secondFactorRefusalRedirect(err, returnTo), 302);
+    }
     const message = err instanceof Error ? err.message : 'Authentication failed';
     await auditService.log({
       userId: null,
@@ -427,6 +441,37 @@ authRoutes.openapi(callbackRoute, async (c) => {
     return c.json({ code: 'AUTH_ERROR', message }, 400);
   }
 });
+
+/**
+ * Where the browser goes after an OIDC sign-in refused for a missing second factor: once, back to the provider asking
+ * for a second factor (the Opfield account then shows its second-factor step); after that, the sign-in error page.
+ */
+async function secondFactorRefusalRedirect(
+  err: OidcSecondFactorRequiredError,
+  returnTo: string | undefined
+): Promise<string> {
+  const publicUrl = await getPublicUrl();
+  const oidc = err.retryWithSecondFactor ? await container.resolve(OidcSettingsService).getRuntimeConfig() : null;
+  if (oidc) {
+    // The login route sits next to the callback (on the redirect URI's origin, where the state cookie is read).
+    const login = new URL('login', oidc.redirectUri);
+    login.search = '';
+    login.searchParams.set('second_factor', '1');
+    if (returnTo && sameOrigin(returnTo, publicUrl)) login.searchParams.set('return_to', returnTo);
+    return login.toString();
+  }
+  const page = new URL('/callback', publicUrl);
+  page.searchParams.set('error', OIDC_SECOND_FACTOR_REQUIRED_CALLBACK_ERROR);
+  return page.toString();
+}
+
+function sameOrigin(url: string, base: string): boolean {
+  try {
+    return new URL(url).origin === new URL(base).origin;
+  } catch {
+    return false;
+  }
+}
 
 authRoutes.get('/methods', async (c) => {
   return c.json(await getPublicAuthMethods());

@@ -59,6 +59,7 @@ import {
   userGroupIds,
 } from './live-session-user.js';
 import { mfaRequiredChannel } from './mfa-events.js';
+import { idTokenProvesSecondFactor, OidcSecondFactorRequiredError } from './oidc-second-factor.js';
 import type { OidcSettingsService } from './oidc-settings.service.js';
 
 const logger = createChildLogger('AuthService');
@@ -145,6 +146,8 @@ interface OIDCState {
   state: string;
   nonce?: string;
   returnTo?: string;
+  /** The provider was asked for a second factor (acr_values); a refusal then is final, not retried. */
+  secondFactorRequested?: boolean;
 }
 
 @injectable()
@@ -330,7 +333,12 @@ export class AuthService {
     }
   }
 
-  async getAuthorizationUrl(returnTo?: string): Promise<string> {
+  /**
+   * `secondFactor`: ask the provider for a sign-in with a second factor (acr_values), after a sign-in was refused
+   * because a group of the user requires one. Only where the provider has acr values that prove it (always the
+   * Opfield account); the group is known only after the callback, so a first sign-in never asks.
+   */
+  async getAuthorizationUrl(returnTo?: string, options: { secondFactor?: boolean } = {}): Promise<string> {
     await this.assertAuthMethodEnabled('oidc');
     const runtime = (await this.oidcSettingsService?.getRuntimeConfig()) ?? null;
     const config = await this.getOIDCConfig();
@@ -340,12 +348,14 @@ export class AuthService {
     const codeChallenge = await client.calculatePKCECodeChallenge(codeVerifier);
     const state = client.randomState();
     const nonce = client.randomNonce();
+    const acrValues = options.secondFactor ? (runtime.secondFactor?.acrValues ?? []) : [];
 
     const oidcState: OIDCState = {
       codeVerifier,
       state,
       nonce,
       returnTo,
+      ...(acrValues.length ? { secondFactorRequested: true } : {}),
     };
 
     await this.cacheService.set(`${PKCE_STATE_PREFIX}${state}`, oidcState, 300);
@@ -358,6 +368,7 @@ export class AuthService {
       state,
       nonce,
     };
+    if (acrValues.length) parameters.acr_values = acrValues.join(' ');
 
     const authorizationUrl = client.buildAuthorizationUrl(config, parameters);
 
@@ -394,15 +405,29 @@ export class AuthService {
         expectedNonce: oidcState.nonce,
       });
 
-      const normalizedClaims = normalizeOidcClaims(
-        tokens.claims() as Record<string, unknown> | undefined | null,
-        runtime?.issuer ?? null
-      );
+      const claims = tokens.claims() as Record<string, unknown> | undefined | null;
+      const normalizedClaims = normalizeOidcClaims(claims, runtime?.issuer ?? null);
       const user = await this.findOrCreateUser(normalizedClaims);
+
+      // A group of the user requires a second factor: only a verified ID token that proves one admits them.
+      // Without stored settings (an embedded or test configuration) there is no provider rule to apply.
+      const policy = runtime?.secondFactor ?? null;
+      const secondFactorProven = policy ? idTokenProvesSecondFactor(claims, policy) : false;
+      const secondFactorUnproven = policy ? !secondFactorProven && !policy.trustProvider : false;
+      if (policy && user.require2fa && secondFactorUnproven) {
+        throw new OidcSecondFactorRequiredError(
+          user.id,
+          !oidcState.secondFactorRequested && policy.acrValues.length > 0,
+          oidcState.returnTo
+        );
+      }
 
       const { sessionId } = await this.sessionService.createSession(user, {
         authMethod: 'oidc',
         ...sessionMetadata,
+        ...(secondFactorProven ? { mfaSatisfiedAt: Date.now() } : {}),
+        // A group that starts requiring a second factor later ends this session after its grace period.
+        ...(secondFactorUnproven ? { oidcSecondFactorUnproven: true } : {}),
       });
       await this.recordSuccessfulSignIn(user.id);
 
@@ -414,7 +439,14 @@ export class AuthService {
         returnTo: oidcState.returnTo,
       };
     } catch (error) {
-      logger.error('OIDC callback handling failed', { error });
+      if (error instanceof OidcSecondFactorRequiredError) {
+        logger.info('OIDC sign-in refused: the group requires a second factor the provider did not prove', {
+          userId: error.userId,
+          retry: error.retryWithSecondFactor,
+        });
+      } else {
+        logger.error('OIDC callback handling failed', { error });
+      }
       throw error;
     }
   }
@@ -1036,7 +1068,10 @@ export class AuthService {
       userGroupIds(currentUser.groupId, currentUser.additionalGroupIds),
       groupMap
     );
-    const mfaPolicyChanged = currentUser.authMethod !== 'oidc' && previouslyRequired !== require2fa;
+    // The grace deadline applies to OIDC users too (only their sessions without a proven second factor heed it); the
+    // dashboard event only to local users, who can set up a factor here.
+    const mfaPolicyChanged = previouslyRequired !== require2fa;
+    const notifyMfaPolicy = mfaPolicyChanged && currentUser.authMethod !== 'oidc';
 
     if (mfaPolicyChanged && require2fa) {
       const { mfaExistingSessionGracePeriodDays } = await this.authSettingsService.getConfig();
@@ -1080,7 +1115,7 @@ export class AuthService {
     const mapped = await this.mapDbUserToUser(updatedUser);
     this.emitUser(userId, 'updated');
     this.emitPermissions(userId, mapped.isBlocked ? [] : mapped.scopes, groupId);
-    if (mfaPolicyChanged) {
+    if (notifyMfaPolicy) {
       this.eventBus?.publish(mfaRequiredChannel(userId), {
         groupId: group.id,
         groupName: group.name,

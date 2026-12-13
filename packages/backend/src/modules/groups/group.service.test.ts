@@ -149,7 +149,9 @@ describe('GroupService MFA enforcement events', () => {
     expect(setUserSessionsMfaGraceExpiresAt).toHaveBeenCalledWith('member-needs-mfa', expect.any(Number));
     expect(setUserSessionsMfaGraceExpiresAt).toHaveBeenCalledWith('member-has-totp', expect.any(Number));
     expect(setUserSessionsMfaGraceExpiresAt).toHaveBeenCalledWith('member-has-passkey', expect.any(Number));
-    expect(setUserSessionsMfaGraceExpiresAt).not.toHaveBeenCalledWith('member-oidc', expect.any(Number));
+    // OIDC members get the deadline too (only their sessions without a proven second factor heed it), but no
+    // dashboard event: they have no local factor to set up.
+    expect(setUserSessionsMfaGraceExpiresAt).toHaveBeenCalledWith('member-oidc', expect.any(Number));
     expect(clearUserSessionsMfaGraceExpiresAt).not.toHaveBeenCalled();
     expect(setUserSessionsMfaGraceExpiresAt.mock.invocationCallOrder[0]).toBeLessThan(
       db.update.mock.invocationCallOrder[0]
@@ -179,7 +181,7 @@ describe('GroupService MFA enforcement events', () => {
     });
   });
 
-  it('clears local session grace deadlines before disabling group MFA', async () => {
+  it('clears session grace deadlines before disabling group MFA', async () => {
     const group = {
       id: 'operators',
       name: 'Operators',
@@ -222,7 +224,7 @@ describe('GroupService MFA enforcement events', () => {
     await service.updateGroup('operators', { require2fa: false });
 
     expect(clearUserSessionsMfaGraceExpiresAt).toHaveBeenCalledWith('local-user');
-    expect(clearUserSessionsMfaGraceExpiresAt).not.toHaveBeenCalledWith('oidc-user');
+    expect(clearUserSessionsMfaGraceExpiresAt).toHaveBeenCalledWith('oidc-user');
     expect(setUserSessionsMfaGraceExpiresAt).not.toHaveBeenCalled();
     expect(clearUserSessionsMfaGraceExpiresAt.mock.invocationCallOrder[0]).toBeLessThan(
       db.update.mock.invocationCallOrder[0]

@@ -95,6 +95,7 @@ export class SessionService {
       ipAddress?: string;
       userAgent?: string;
       mfaSatisfiedAt?: number;
+      oidcSecondFactorUnproven?: boolean;
       purpose?: 'user' | 'setup' | 'impersonation';
       setupSessionId?: string;
       impersonation?: SessionData['impersonation'];
@@ -121,6 +122,7 @@ export class SessionService {
       ipAddress: metadata.ipAddress,
       userAgent: metadata.userAgent,
       mfaSatisfiedAt: metadata.mfaSatisfiedAt,
+      ...(metadata.oidcSecondFactorUnproven ? { oidcSecondFactorUnproven: true } : {}),
       purpose: metadata.purpose ?? 'user',
       setupSessionId: metadata.setupSessionId,
       impersonation: metadata.impersonation,
