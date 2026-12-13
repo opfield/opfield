@@ -39,6 +39,11 @@ message EnrollResponse {
   bytes relay_server_certificate = 12;
   bytes relay_server_key = 13;
   string relay_server_identity = 14;
+  // SHA-256 digests ("sha256:<hex>") of the SubjectPublicKeyInfo of every
+  // certificate Opfield's gRPC listener may serve. The daemon accepts only
+  // these on its control session and on lanes to the relay at the Opfield
+  // address. Empty from an Opfield that does not send it.
+  repeated string control_plane_spki_sha256 = 15;
 }
 
 message RenewCertRequest {
@@ -697,6 +702,9 @@ message OpfieldCommand {
     // the daemon's access socket checks requests against. See
     // SyncAccessPolicyCommand.
     SyncAccessPolicyCommand sync_access_policy = 84;
+    // Every daemon advertising control_plane_pins_v1: the identities of
+    // Opfield's gRPC listener. See SetControlPlanePinsCommand.
+    SetControlPlanePinsCommand set_control_plane_pins = 85;
     // Nginx daemons advertising nginx_log_budget_v1: how long rotated nginx
     // logs are kept (Housekeeping "Nginx Logs"; disk-logs range 210-214).
     ConfigureNginxLogsCommand configure_nginx_logs = 210;
@@ -774,6 +782,15 @@ message AccessServiceToken {
 message SetOpfieldNextAddressCommand {
   // host:port, as the Opfield gRPC public target.
   string address = 1;
+}
+
+// The identities Opfield's gRPC listener may serve, as SHA-256 digests
+// ("sha256:<hex>") of their SubjectPublicKeyInfo. A daemon that holds none
+// takes the first set over a session whose server certificate is in it; from
+// then on it accepts only sessions presenting one of the held identities, and
+// only such a session replaces the set.
+message SetControlPlanePinsCommand {
+  repeated string spki_sha256 = 1;
 }
 
 // Housekeeping "Nginx Logs" for one nginx daemon. The daemon keeps the value

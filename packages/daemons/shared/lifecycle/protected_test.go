@@ -69,6 +69,7 @@ var protectedSharedAllowed = map[string]bool{
 	"set_daemon_log_stream":    true,
 	"update_daemon":            true,
 	"set_opfield_next_address": true,
+	"set_control_plane_pins":   true,
 }
 
 func TestProtectedModeRefusesEveryCommandNotAllowed(t *testing.T) {

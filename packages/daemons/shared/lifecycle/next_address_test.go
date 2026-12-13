@@ -370,22 +370,22 @@ func TestSwitchControlAddressUpdatesConnectorAndListeners(t *testing.T) {
 
 func TestSetOpfieldNextAddressCommandResult(t *testing.T) {
 	path := writeNextAddressTestConfig(t, nextAddressTestConfig)
-	d := &DaemonBase{logger: discardLogger(), move: newTestMove(t, path, "old.example:9443", "").opfieldMove}
+	d := &DaemonBase{logger: discardLogger(), move: newTestMove(t, path, "old.example:9443", "").opfieldMove, cfg: pinnedTestConfig(t, testIdentity)}
 	command := func(address string) *pb.OpfieldCommand {
 		return &pb.OpfieldCommand{CommandId: "c1", Payload: &pb.OpfieldCommand_SetOpfieldNextAddress{
 			SetOpfieldNextAddress: &pb.SetOpfieldNextAddressCommand{Address: address},
 		}}
 	}
-	if result := d.handleSetOpfieldNextAddress(command("new.example:9443")); !result.Success || result.CommandId != "c1" {
+	if result := d.handleSetOpfieldNextAddress(command("new.example:9443"), testIdentity); !result.Success || result.CommandId != "c1" {
 		t.Fatalf("valid address: %+v", result)
 	}
-	if result := d.handleSetOpfieldNextAddress(command("new.example")); result.Success || !strings.Contains(result.Error, "host:port") {
+	if result := d.handleSetOpfieldNextAddress(command("new.example"), testIdentity); result.Success || !strings.Contains(result.Error, "host:port") {
 		t.Fatalf("invalid address: %+v", result)
 	}
-	if result := d.handleSetOpfieldNextAddress(command("")); !result.Success || d.move.next != "" {
+	if result := d.handleSetOpfieldNextAddress(command(""), testIdentity); !result.Success || d.move.next != "" {
 		t.Fatalf("clear: %+v, next %q", result, d.move.next)
 	}
-	if result := (&DaemonBase{}).handleSetOpfieldNextAddress(command("new.example:9443")); result.Success {
+	if result := (&DaemonBase{}).handleSetOpfieldNextAddress(command("new.example:9443"), testIdentity); result.Success {
 		t.Fatal("a daemon without its lifecycle started accepted the command")
 	}
 }

@@ -46,15 +46,17 @@ func pluginProtected(plugin DaemonPlugin) bool {
 // switch for the daemon's own logs, a signed daemon update, the fixed
 // host-identity read (Opfield's own file, no caller-chosen path) and the
 // address Opfield moves to (the daemon switches to it only when it presents a
-// certificate of the same System CA, so it stays the same Opfield). Everything
-// else must be allowed by the plugin.
+// certificate of the same System CA and, once pinned, a pinned identity, so it
+// stays the same Opfield) and the identities Opfield's gRPC listener serves
+// (control_plane_pins.go). Everything else must be allowed by the plugin.
 func protectedCommandAllowed(plugin DaemonPlugin, cmd *pb.OpfieldCommand) bool {
 	switch payload := cmd.GetPayload().(type) {
 	case *pb.OpfieldCommand_RequestHealth,
 		*pb.OpfieldCommand_RequestStats,
 		*pb.OpfieldCommand_SetDaemonLogStream,
 		*pb.OpfieldCommand_UpdateDaemon,
-		*pb.OpfieldCommand_SetOpfieldNextAddress:
+		*pb.OpfieldCommand_SetOpfieldNextAddress,
+		*pb.OpfieldCommand_SetControlPlanePins:
 		return true
 	case *pb.OpfieldCommand_NodeFile:
 		return payload.NodeFile.GetAction() == "ensure-host-identity"

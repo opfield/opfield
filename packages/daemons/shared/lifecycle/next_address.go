@@ -36,6 +36,10 @@ import (
 // ready the next address becomes opfield.address, on disk and in the running
 // process: the control session dials it on its next attempt. Relay lanes and
 // tunnel connections that are up are not touched, and no daemon restarts.
+// The daemon takes the address only over a control session to a pinned
+// Opfield identity (ControlPlanePinsCapability), and the attempts on the next
+// address accept only a pinned identity too: the restored Opfield keeps the
+// key of its gRPC listener.
 const OpfieldNextAddressCapability = legacycompat.NextAddressCapability
 
 const (
@@ -462,12 +466,20 @@ func (d *DaemonBase) switchControlAddress(address string) {
 	notifyControlAddressChanged(address)
 }
 
-// handleSetOpfieldNextAddress stores the address Opfield moves to.
-func (d *DaemonBase) handleSetOpfieldNextAddress(cmd *pb.OpfieldCommand) *pb.CommandResult {
+// handleSetOpfieldNextAddress stores the address Opfield moves to. The
+// address outlives the session, so only a session whose server presented a
+// pinned identity (sessionIdentity, control_plane_pins.go) may set one.
+func (d *DaemonBase) handleSetOpfieldNextAddress(cmd *pb.OpfieldCommand, sessionIdentity string) *pb.CommandResult {
 	result := &pb.CommandResult{CommandId: cmd.GetCommandId(), Success: true}
 	if d.move == nil {
 		result.Success = false
 		result.Error = "daemon is not connected to Opfield yet"
+		return result
+	}
+	if strings.TrimSpace(cmd.GetSetOpfieldNextAddress().GetAddress()) != "" && !d.sessionPinned(sessionIdentity) {
+		result.Success = false
+		result.Error = "the node takes a next Opfield address only over a control session to a pinned Opfield identity"
+		d.logger.Warn("refused a next Opfield address from a control session it has not pinned")
 		return result
 	}
 	address, err := d.move.set(cmd.GetSetOpfieldNextAddress().GetAddress())

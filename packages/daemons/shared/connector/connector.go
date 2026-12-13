@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/peer"
 )
 
 const (
@@ -34,7 +35,14 @@ const (
 	RestartQuiet          = time.Minute
 	InitialBackoff        = 1 * time.Second
 	ConnectAttemptTimeout = 10 * time.Second
-	MaxMessageBytes       = 512 * 1024 * 1024
+	// MaxMessageBytes bounds a message on the control session (Opfield sends
+	// file contents and migration artifacts there).
+	MaxMessageBytes = 512 * 1024 * 1024
+	// LaneMaxReceiveBytes bounds a message a relay lane accepts. A lane
+	// carries tunnel frames of at most 1 MiB, lease coordination and gate
+	// snapshots: a relay must not make the daemon assemble anything near the
+	// control session's limit. It equals the lane's stream window.
+	LaneMaxReceiveBytes = 8 << 20
 	// relayLaneAckTimeout bounds how long data sent on a relay lane may stay
 	// unacknowledged before the lane's connection closes (gRPC sets
 	// TCP_USER_TIMEOUT to the keepalive timeout). A relay whose host or path
@@ -133,8 +141,9 @@ func (c *Connector) Connect(ctx context.Context) (*grpc.ClientConn, error) {
 
 // Probe dials address the way the control session does (mTLS with this
 // node's certificate, the server verified against the System CA under the
-// name in address) and reports whether the connection became ready within
-// timeout. The connection is closed again.
+// name in address and, once the node holds pins, by its pinned identity) and
+// reports whether the connection became ready within timeout. The connection
+// is closed again.
 func (c *Connector) Probe(ctx context.Context, address string, timeout time.Duration) error {
 	conn, err := c.connect(ctx, address, "", false)
 	if err != nil {
@@ -182,8 +191,11 @@ func newLane(address string, tlsCfg *tls.Config) (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
+// connect dials Opfield's gRPC listener at address (directly or through the
+// relay at the Opfield address): the server must present a pinned identity
+// once the daemon holds pins (auth.ControlPlaneTLSConfig).
 func (c *Connector) connect(ctx context.Context, address, serverName string, lane bool) (*grpc.ClientConn, error) {
-	tlsCfg, err := c.TLSMgr.ClientTLSConfig()
+	tlsCfg, err := c.TLSMgr.ControlPlaneTLSConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -214,8 +226,10 @@ func dialOptions(tlsCfg *tls.Config, lane bool) []grpc.DialOption {
 // dialOptionsWith is dialOptions whose lane hands each new socket to dialed.
 func dialOptionsWith(tlsCfg *tls.Config, lane bool, dialed func(*tlsbatch.Conn)) []grpc.DialOption {
 	keepaliveParams := sessionKeepalive
+	maxReceive := MaxMessageBytes
 	if lane {
 		keepaliveParams = laneKeepalive
+		maxReceive = LaneMaxReceiveBytes
 	}
 	transportCredentials := credentials.NewTLS(tlsCfg)
 	if lane {
@@ -229,7 +243,7 @@ func dialOptionsWith(tlsCfg *tls.Config, lane bool, dialed func(*tlsbatch.Conn))
 		grpc.WithConnectParams(ReconnectParams),
 		grpc.WithKeepaliveParams(keepaliveParams),
 		grpc.WithDefaultCallOptions(
-			grpc.MaxCallRecvMsgSize(MaxMessageBytes),
+			grpc.MaxCallRecvMsgSize(maxReceive),
 			grpc.MaxCallSendMsgSize(MaxMessageBytes),
 		),
 	}
@@ -356,6 +370,21 @@ func waitUntilReady(ctx context.Context, conn *grpc.ClientConn) error {
 			return fmt.Errorf("timed out waiting for connection to become ready")
 		}
 	}
+}
+
+// ServerIdentity is the identity (auth.SPKIFingerprint) of the certificate
+// the server of a stream presented, read from the stream's context; "" when
+// the context carries no TLS peer.
+func ServerIdentity(ctx context.Context) string {
+	streamPeer, ok := peer.FromContext(ctx)
+	if !ok {
+		return ""
+	}
+	info, ok := streamPeer.AuthInfo.(credentials.TLSInfo)
+	if !ok || len(info.State.PeerCertificates) == 0 {
+		return ""
+	}
+	return auth.SPKIFingerprint(info.State.PeerCertificates[0])
 }
 
 // OpenCommandStream opens the bidirectional CommandStream RPC.

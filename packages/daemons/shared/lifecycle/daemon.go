@@ -498,6 +498,7 @@ func (d *DaemonBase) enroll() error {
 	if err := d.saveCertificates(resp.CaCertificate, resp.ClientCertificate, resp.ClientKey); err != nil {
 		return fmt.Errorf("save credentials: %w", err)
 	}
+	d.saveEnrollmentControlPlanePins(resp)
 	if enrollmentPlugin, ok := d.plugin.(EnrollmentBundlePlugin); ok {
 		if err := enrollmentPlugin.PersistEnrollmentBundle(resp); err != nil {
 			return fmt.Errorf("persist enrollment bundle: %w", err)

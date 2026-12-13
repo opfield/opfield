@@ -141,7 +141,7 @@ func (d *DaemonBase) buildRegistration() *pb.RegisterMessage {
 	if d.consoleUserRefusal != "" {
 		regMsg.Capabilities = append(regMsg.Capabilities, NodeConsoleUserUnavailableCapability)
 	}
-	regMsg.Capabilities = append(regMsg.Capabilities, CommandResultsResentCapability, OpfieldNextAddressCapability)
+	regMsg.Capabilities = append(regMsg.Capabilities, CommandResultsResentCapability, OpfieldNextAddressCapability, ControlPlanePinsCapability)
 	launcher := LauncherFeatures()
 	regMsg.Capabilities = append(regMsg.Capabilities, launcher.Capabilities()...)
 	regMsg.Capabilities = uniqueCapabilities(regMsg.Capabilities)
@@ -187,6 +187,8 @@ func runSession(ctx context.Context, conn *grpc.ClientConn, d *DaemonBase) error
 	}
 
 	d.logger.Info("connected to Opfield", "node_id", d.state.NodeID)
+	// The identity this session's server presented (control_plane_pins.go).
+	sessionIdentity := connector.ServerIdentity(cmdStream.Context())
 
 	// Install gRPC log forwarder so daemon logs are streamed to Opfield
 	sessionLogger := slog.New(stream.NewGrpcLogHandlerWithWriter(writer, d.baseHandler))
@@ -548,7 +550,17 @@ func runSession(ctx context.Context, conn *grpc.ClientConn, d *DaemonBase) error
 			continue
 		case *pb.OpfieldCommand_SetOpfieldNextAddress:
 			// A small config file edit: answered inline.
-			if failed, _, err := d.results.send(d.handleSetOpfieldNextAddress(cmd), time.Now()); failed != nil {
+			if failed, _, err := d.results.send(d.handleSetOpfieldNextAddress(cmd, sessionIdentity), time.Now()); failed != nil {
+				return err
+			}
+			continue
+		case *pb.OpfieldCommand_SetControlPlanePins:
+			// A small file write: answered inline, before any command behind it.
+			result := d.handleSetControlPlanePins(cmd, sessionIdentity)
+			if cmd.CommandId == "" {
+				continue
+			}
+			if failed, _, err := d.results.send(result, time.Now()); failed != nil {
 				return err
 			}
 			continue
