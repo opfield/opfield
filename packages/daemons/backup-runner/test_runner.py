@@ -108,10 +108,55 @@ class FileProtocolKeyTests(unittest.TestCase):
             command = runner.rclone_args(endpoint, "lsjson", "target:bucket/prefix")
             self.assertIn("--ca-cert", command)
             self.assertNotIn("--no-check-certificate", command)
-            config = (runner.WORK / "rclone.conf").read_text()
-            self.assertIn("session_token = session-token", config)
+            self.assertEqual((runner.WORK / "rclone.conf").read_text(), "")
+            self.assertEqual(runner.rclone_environment(endpoint)["RCLONE_CONFIG_TARGET_SESSION_TOKEN"], "session-token")
             self.assertEqual((runner.WORK / "s3-ca.pem").stat().st_mode & 0o777, 0o600)
         runner.WORK = original_work
+
+    def test_rclone_settings_travel_in_the_environment_with_exactly_the_expected_keys(self):
+        endpoint = {
+            "provider": "s3", "endpoint": "https://storage.example.test:9000/ignored/path", "region": "eu-west-1",
+            "accessKeyId": "key", "secretAccessKey": "secret", "sessionToken": "token", "forcePathStyle": True,
+        }
+        with patch.dict(runner.os.environ, {"RCLONE_CONFIG_TARGET_EXTRA": "value", "RCLONE_S3_ENDPOINT": "http://other", "PATH": "/usr/bin"}, clear=True):
+            env = runner.rclone_environment(endpoint)
+        self.assertEqual({name: value for name, value in env.items() if name.startswith("RCLONE_")}, {
+            "RCLONE_CONFIG_TARGET_TYPE": "s3",
+            "RCLONE_CONFIG_TARGET_PROVIDER": "Other",
+            "RCLONE_CONFIG_TARGET_ENDPOINT": "https://storage.example.test:9000",
+            "RCLONE_CONFIG_TARGET_ACCESS_KEY_ID": "key",
+            "RCLONE_CONFIG_TARGET_SECRET_ACCESS_KEY": "secret",
+            "RCLONE_CONFIG_TARGET_REGION": "eu-west-1",
+            "RCLONE_CONFIG_TARGET_SESSION_TOKEN": "token",
+            "RCLONE_CONFIG_TARGET_FORCE_PATH_STYLE": "true",
+            "RCLONE_CONFIG_TARGET_NO_CHECK_BUCKET": "true",
+        })
+        self.assertEqual(env["PATH"], "/usr/bin")
+        minimal = runner.rclone_environment({"provider": "s3", "endpoint": "https://storage.example.test", "accessKeyId": "key", "secretAccessKey": "secret"})
+        self.assertNotIn("RCLONE_CONFIG_TARGET_REGION", minimal)
+        self.assertNotIn("RCLONE_CONFIG_TARGET_SESSION_TOKEN", minimal)
+        self.assertEqual(minimal["RCLONE_CONFIG_TARGET_FORCE_PATH_STYLE"], "false")
+        with self.assertRaises(runner.BackupError):
+            runner.rclone_environment({**endpoint, "secretAccessKey": "secret\nnext = value"})
+
+    def test_every_rclone_call_passes_the_target_settings_in_its_environment(self):
+        original_work = runner.WORK
+        with tempfile.TemporaryDirectory() as directory:
+            runner.WORK = pathlib.Path(directory)
+            endpoint = {"provider": "s3", "endpoint": "https://storage.example.test", "bucket": "backups", "accessKeyId": "key", "secretAccessKey": "secret"}
+            try:
+                with patch.object(runner, "run", return_value="[]") as ran:
+                    runner.list_objects(endpoint, "nightly")
+                    runner.upload(endpoint, pathlib.Path("local"), "nightly/file")
+                    runner.download(endpoint, "nightly/file", pathlib.Path("local"))
+                    runner.delete_object(endpoint, "nightly/file")
+                    runner.delete_prefix(endpoint, "nightly")
+            finally:
+                runner.WORK = original_work
+        self.assertEqual(len(ran.call_args_list), 5)
+        for call in ran.call_args_list:
+            self.assertEqual(call.args[0][:2], ["rclone", "--config"])
+            self.assertEqual(call.args[1]["RCLONE_CONFIG_TARGET_SECRET_ACCESS_KEY"], "secret")
 
     def test_clickhouse_uses_native_endpoint_while_rclone_keeps_executor_endpoint(self):
         endpoint = {
@@ -815,6 +860,56 @@ class StorageCopyTests(unittest.TestCase):
         code, result, _, _ = self.run_copy(copy_config(), ["assets"], None, copy_error="Failed to copy: AccessDenied")
         self.assertEqual(code, 1)
         self.assertEqual(result["report"]["buckets"][0]["error"], "Failed to copy: AccessDenied")
+
+
+def backup_config(**destination):
+    return {
+        "runId": "11111111-1111-4111-8111-111111111111", "version": 1, "direction": "backup", "engine": "postgres",
+        "source": {"connectionId": "source", "host": "db.example.test", "port": 5432},
+        "destination": {
+            "connectionId": "storage", "provider": "s3", "endpoint": "https://storage.example.test", "region": "us-east-1",
+            "bucket": "backups", "accessKeyId": "key", "secretAccessKey": "secret", "sessionToken": "token",
+            "caPem": CA_PEM, **destination,
+        },
+        "limits": {"timeoutSeconds": 3600}, "toolImage": "runner@sha256:abc",
+    }
+
+
+class BackupConfigStorageTextTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.original = (runner.CONFIG, runner.LEGACY_CONFIG_GLOB)
+        runner.CONFIG = pathlib.Path(self.directory.name) / "config.json"
+        runner.LEGACY_CONFIG_GLOB = str(pathlib.Path(self.directory.name) / "none-backup" / "config.json")
+
+    def tearDown(self):
+        runner.CONFIG, runner.LEGACY_CONFIG_GLOB = self.original
+        self.directory.cleanup()
+
+    def load(self, config):
+        runner.CONFIG.write_text(runner.json.dumps(config))
+        runner.os.chmod(runner.CONFIG, 0o600)
+        return runner.load_config()
+
+    def test_storage_settings_with_a_multi_line_ca_bundle_load(self):
+        self.assertEqual(self.load(backup_config())["destination"]["caPem"], CA_PEM)
+        self.assertIn("privateKey", self.load(backup_config(provider="sftp", privateKey="-----BEGIN KEY-----\nAAAA\n-----END KEY-----\n"))["destination"])
+
+    def test_rejects_control_characters_in_storage_credentials(self):
+        for field in ("accessKeyId", "secretAccessKey", "sessionToken", "region", "endpoint", "bucket", "password"):
+            for value in ("value\nnext = value", "value\rnext", "value\x00", "value\x7f"):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaises(runner.BackupError):
+                        self.load(backup_config(**{field: value}))
+
+    def test_rejects_control_characters_in_the_staging_storage(self):
+        config = {**backup_config(), "engine": "clickhouse", "staging": {**backup_config()["destination"], "secretAccessKey": "secret\nnext = value"}}
+        with self.assertRaises(runner.BackupError):
+            self.load(config)
+        config["staging"]["secretAccessKey"] = "secret"
+        self.assertEqual(self.load(config)["staging"]["secretAccessKey"], "secret")
+        with self.assertRaises(runner.BackupError):
+            self.load({**backup_config(), "destination": "s3://storage"})
 
 
 if __name__ == "__main__":

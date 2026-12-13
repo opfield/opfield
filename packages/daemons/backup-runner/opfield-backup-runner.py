@@ -102,7 +102,25 @@ def load_config():
         raise BackupError("restore target is required")
     if config["direction"] == "backup" and not config.get("source"):
         raise BackupError("backup source is required")
+    for side in ("destination", "staging"):
+        check_storage_text(side, config.get(side))
     return config
+
+
+# PEM text keeps its line breaks; every other storage setting is a single line handed to rclone or a file protocol.
+MULTILINE_STORAGE_FIELDS = {"caPem", "privateKey"}
+
+
+def check_storage_text(side, endpoint):
+    if endpoint is None and side == "staging":
+        return
+    if not isinstance(endpoint, dict):
+        raise BackupError(f"backup {side} is invalid")
+    for field, value in endpoint.items():
+        if field in MULTILINE_STORAGE_FIELDS or not isinstance(value, str):
+            continue
+        if any(ord(character) < 0x20 or ord(character) == 0x7f for character in value):
+            raise BackupError(f"backup {side} {field} contains control characters")
 
 
 def result(config, status, phase, manifest=None, bytes_written=0, error=None):
@@ -787,20 +805,33 @@ def file_protocol_path(endpoint, logical_key):
     return "/".join(part for part in (prefix, bucket, logical_key) if part)
 
 
-def rclone_config(endpoint):
-    path = WORK / "rclone.conf"
+def rclone_environment(endpoint):
+    """The `target` remote, defined through rclone's environment: each setting is its own variable."""
     parsed = urllib.parse.urlparse(endpoint["endpoint"])
-    lines = ["[target]", "type = s3", "provider = Other", f"endpoint = {parsed.scheme}://{parsed.netloc}", f"access_key_id = {endpoint.get('accessKeyId','')}", f"secret_access_key = {endpoint.get('secretAccessKey','')}"]
-    if endpoint.get("region"): lines.append(f"region = {endpoint['region']}")
-    lines.append(f"force_path_style = {'true' if endpoint.get('forcePathStyle') else 'false'}")
-    lines.append("no_check_bucket = true")
-    if endpoint.get("sessionToken"): lines.append(f"session_token = {endpoint['sessionToken']}")
-    path.write_text("\n".join(lines) + "\n"); os.chmod(path, 0o600)
-    return path
+    settings = {
+        "TYPE": "s3",
+        "PROVIDER": "Other",
+        "ENDPOINT": f"{parsed.scheme}://{parsed.netloc}",
+        "ACCESS_KEY_ID": endpoint.get("accessKeyId", ""),
+        "SECRET_ACCESS_KEY": endpoint.get("secretAccessKey", ""),
+        "FORCE_PATH_STYLE": "true" if endpoint.get("forcePathStyle") else "false",
+        "NO_CHECK_BUCKET": "true",
+    }
+    if endpoint.get("region"): settings["REGION"] = endpoint["region"]
+    if endpoint.get("sessionToken"): settings["SESSION_TOKEN"] = endpoint["sessionToken"]
+    for name, value in settings.items():
+        if any(ord(character) < 0x20 or ord(character) == 0x7f for character in value):
+            raise BackupError(f"backup storage {name.lower()} contains control characters")
+    env = {name: value for name, value in os.environ.items() if not name.startswith("RCLONE_")}
+    env.update({f"RCLONE_CONFIG_TARGET_{name}": value for name, value in settings.items()})
+    return env
 
 
 def rclone_args(endpoint, *args):
-    command = ["rclone", "--config", str(rclone_config(endpoint))]
+    # An empty config file: rclone reads no other remote, and the environment defines `target`.
+    config = WORK / "rclone.conf"
+    config.write_text(""); os.chmod(config, 0o600)
+    command = ["rclone", "--config", str(config)]
     if endpoint.get("caPem"):
         ca_path = WORK / "s3-ca.pem"
         ca_path.write_text(endpoint["caPem"])
@@ -809,29 +840,33 @@ def rclone_args(endpoint, *args):
     return [*command, *args]
 
 
+def run_rclone_target(endpoint, *args):
+    return run(rclone_args(endpoint, *args), rclone_environment(endpoint))
+
+
 def list_objects(endpoint, prefix):
     if endpoint["provider"] != "s3": raise BackupError("native ClickHouse staging must use S3")
-    raw = run(rclone_args(endpoint, "lsjson", "--recursive", f"target:{endpoint['bucket']}/{prefix}"))
+    raw = run_rclone_target(endpoint, "lsjson", "--recursive", f"target:{endpoint['bucket']}/{prefix}")
     entries = json.loads(raw)
     return [remote_key(endpoint, f"{prefix}/{entry['Path']}") for entry in entries if not entry.get("IsDir")]
 
 
 def upload(endpoint, local, remote):
     if endpoint["provider"] == "s3":
-        run(rclone_args(endpoint, "copyto", str(local), f"target:{endpoint['bucket']}/{remote}")); return
+        run_rclone_target(endpoint, "copyto", str(local), f"target:{endpoint['bucket']}/{remote}"); return
     ftp_upload(endpoint, local, file_protocol_path(endpoint, remote))
 
 
 def download(endpoint, remote, local):
     if endpoint["provider"] == "s3":
-        run(rclone_args(endpoint, "copyto", f"target:{endpoint['bucket']}/{remote}", str(local))); return
+        run_rclone_target(endpoint, "copyto", f"target:{endpoint['bucket']}/{remote}", str(local)); return
     ftp_download(endpoint, file_protocol_path(endpoint, remote), local)
 
 
 def delete_object(endpoint, remote):
     remote = remote_key(endpoint, remote)
     if endpoint["provider"] == "s3":
-        run(rclone_args(endpoint, "deletefile", f"target:{endpoint['bucket']}/{remote}"))
+        run_rclone_target(endpoint, "deletefile", f"target:{endpoint['bucket']}/{remote}")
         return
     ftp_delete(endpoint, file_protocol_path(endpoint, remote))
 
@@ -841,7 +876,7 @@ def delete_prefix(endpoint, prefix):
         raise BackupError("deleting a prefix needs S3 storage")
     # The trailing slash keeps the deletion inside this directory: run `abc` never matches `abcd`.
     prefix = safe_part(prefix)
-    run(rclone_args(endpoint, "delete", "--rmdirs", f"target:{endpoint['bucket']}/{prefix}/"))
+    run_rclone_target(endpoint, "delete", "--rmdirs", f"target:{endpoint['bucket']}/{prefix}/")
 
 
 class ImplicitFTP_TLS(ftplib.FTP_TLS):

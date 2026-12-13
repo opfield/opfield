@@ -468,6 +468,11 @@ func (p backupPayload) validate() error {
 	if p.Engine == "clickhouse" && p.Staging != nil && p.Staging.Provider != "s3" {
 		return errors.New("clickhouse staging must use S3")
 	}
+	if p.Staging != nil {
+		if err := p.Staging.validateStorageText(); err != nil {
+			return fmt.Errorf("staging: %w", err)
+		}
+	}
 	if p.Direction == "restore" && p.RestoreTarget == nil {
 		return errors.New("restore requires a new target")
 	}
@@ -507,6 +512,9 @@ func (e backupEndpoint) validateDatabase() error {
 func (e backupEndpoint) validateDestination() error {
 	if e.ConnectionID == "" || (e.Provider != "s3" && e.Provider != "ftp" && e.Provider != "ftps" && e.Provider != "sftp") {
 		return errors.New("destination provider is invalid")
+	}
+	if err := e.validateStorageText(); err != nil {
+		return err
 	}
 	if !isSafeBackupPath(e.Prefix, false) || !isSafeBackupBasePath(e.BasePath) || !isSafeBackupPath(e.Bucket, false) {
 		return errors.New("destination path is invalid")
