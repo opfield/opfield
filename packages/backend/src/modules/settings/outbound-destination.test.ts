@@ -9,6 +9,7 @@ import {
   OUTBOUND_DESTINATION_BLOCKED_CODE,
   type OutboundDestinationCheck,
   outboundPolicyLookup,
+  ownInterfaceSubnets,
   resetControlPlaneAddressCache,
 } from './outbound-destination.js';
 
@@ -18,13 +19,36 @@ const env = {
   OPFIELD_RELAY_TARGET: 'relay:9443',
   OPFIELD_RELAY_SERVICE_NAME: 'relay',
 } as Env;
-const denyPrivate = { allowPrivateNetworks: false, allowedPrivateCidrs: [] };
 const none = new Set<string>();
+const composeBridge = () => ({
+  eth0: [
+    {
+      address: '172.18.0.4',
+      netmask: '255.255.0.0',
+      family: 'IPv4' as const,
+      mac: '02:42:ac:12:00:04',
+      internal: false,
+      cidr: '172.18.0.4/16',
+    },
+  ],
+  lo: [
+    {
+      address: '127.0.0.1',
+      netmask: '255.0.0.0',
+      family: 'IPv4' as const,
+      mac: '00:00:00:00:00:00',
+      internal: true,
+      cidr: '127.0.0.1/8',
+    },
+  ],
+});
 
 beforeEach(async () => {
   resetControlPlaneAddressCache();
-  // The control-plane names resolve to nothing here; the cache keeps that answer for the checks below.
+  // The control-plane names resolve to nothing here and the container sits on one Compose bridge; the caches keep
+  // those answers for the checks below.
   await controlPlaneAddresses(env, async () => []);
+  ownInterfaceSubnets(composeBridge);
 });
 
 afterEach(() => {
@@ -39,55 +63,55 @@ describe('outbound destinations of user connections', () => {
       REDIS_URL: 'redis://cache.internal:6379',
     } as Env;
     for (const host of ['redis', 'postgres', 'app', 'relay', 'registry', 'REDIS.', 'db.internal', 'cache.internal']) {
-      const check = await checkOutboundDestination(
-        host,
-        { allowPrivateNetworks: true, allowedPrivateCidrs: ['0.0.0.0/0'] },
-        external
-      );
-      expect(check, host).toMatchObject({ allowed: false });
+      await expect(checkOutboundDestination(host, external), host).resolves.toMatchObject({ allowed: false });
     }
   });
 
-  it('refuses loopback, link-local and metadata addresses whatever the allowlist says', async () => {
-    const everything = { allowPrivateNetworks: true, allowedPrivateCidrs: ['0.0.0.0/0', '::/0'] };
-    for (const host of ['127.0.0.1', '127.8.9.10', '::1', '[::1]', '169.254.169.254', '169.254.10.1', 'fe80::1']) {
-      await expect(checkOutboundDestination(host, everything, env), host).resolves.toMatchObject({ allowed: false });
+  it('refuses loopback, link-local and metadata addresses', async () => {
+    for (const host of [
+      '127.0.0.1',
+      '127.8.9.10',
+      '::1',
+      '[::1]',
+      '169.254.169.254',
+      '169.254.10.1',
+      'fe80::1',
+      'fd00:ec2::254',
+      '100.100.100.200',
+    ]) {
+      await expect(checkOutboundDestination(host, env), host).resolves.toMatchObject({ allowed: false });
     }
   });
 
-  it('refuses a private address unless the operator allowlisted its range', () => {
-    expect(evaluateDestinationAddresses('db', ['10.20.0.15'], denyPrivate, none, none).allowed).toBe(false);
-    expect(
-      evaluateDestinationAddresses(
-        'db',
-        ['10.20.0.15'],
-        { allowPrivateNetworks: true, allowedPrivateCidrs: ['10.20.0.0/16'] },
-        none,
-        none
-      ).allowed
-    ).toBe(true);
-    expect(
-      evaluateDestinationAddresses(
-        'db',
-        ['192.168.1.5'],
-        { allowPrivateNetworks: true, allowedPrivateCidrs: ['10.20.0.0/16'] },
-        none,
-        none
-      ).allowed
-    ).toBe(false);
+  it('allows private networks without an allowlist', async () => {
+    for (const host of ['192.168.1.5', '10.20.0.15', '172.19.0.5', 'fd12:3456::7']) {
+      await expect(checkOutboundDestination(host, env), host).resolves.toMatchObject({
+        allowed: true,
+        resolvedAddresses: [host],
+      });
+    }
   });
 
-  it('refuses addresses of the control plane and of Opfield itself even when allowlisted', () => {
-    const allowAll = { allowPrivateNetworks: true, allowedPrivateCidrs: ['10.0.0.0/8'] };
-    expect(evaluateDestinationAddresses('db', ['10.0.0.5'], allowAll, new Set(['10.0.0.5']), none).allowed).toBe(false);
-    expect(evaluateDestinationAddresses('db', ['10.0.0.6'], allowAll, none, new Set(['10.0.0.6'])).allowed).toBe(false);
+  it("refuses the subnets of the container's own interfaces, gateway included", async () => {
+    for (const host of ['172.18.0.1', '172.18.0.9', '172.18.255.254']) {
+      await expect(checkOutboundDestination(host, env), host).resolves.toMatchObject({ allowed: false });
+    }
+    expect(evaluateDestinationAddresses('db', ['172.18.0.1'], none, none, ['172.18.0.4/16']).allowed).toBe(false);
+  });
+
+  it('reads the subnets of non-loopback interfaces only', () => {
+    resetControlPlaneAddressCache();
+    expect(ownInterfaceSubnets(composeBridge)).toEqual(['172.18.0.4/16']);
+  });
+
+  it('refuses addresses of the control plane and of Opfield itself', () => {
+    expect(evaluateDestinationAddresses('db', ['10.0.0.5'], new Set(['10.0.0.5']), none).allowed).toBe(false);
+    expect(evaluateDestinationAddresses('db', ['10.0.0.6'], none, new Set(['10.0.0.6'])).allowed).toBe(false);
   });
 
   it('refuses a name when any of its addresses is refused', () => {
-    expect(evaluateDestinationAddresses('db', ['203.0.113.5', '127.0.0.1'], denyPrivate, none, none).allowed).toBe(
-      false
-    );
-    expect(evaluateDestinationAddresses('db', ['203.0.113.5'], denyPrivate, none, none).allowed).toBe(true);
+    expect(evaluateDestinationAddresses('db', ['203.0.113.5', '127.0.0.1'], none, none).allowed).toBe(false);
+    expect(evaluateDestinationAddresses('db', ['203.0.113.5'], none, none).allowed).toBe(true);
   });
 
   it('lists the control-plane names from the environment', () => {

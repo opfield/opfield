@@ -1,21 +1,18 @@
 import type { LookupAddress } from 'node:dns';
 import type { LookupFunction } from 'node:net';
+import { type NetworkInterfaceInfo, networkInterfaces } from 'node:os';
 import type { Env } from '@/config/env.js';
 import { container, TOKENS } from '@/container.js';
-import { ipInAnyCidr, isAlwaysBlockedOutboundIp, isPrivateIp, normalizeIp } from '@/lib/ip-cidr.js';
+import { ipInAnyCidr, isAlwaysBlockedOutboundIp, normalizeIp } from '@/lib/ip-cidr.js';
 import { GeneralSettingsService } from './general-settings.service.js';
-import {
-  getSelfAddresses,
-  type OutboundWebhookPolicy,
-  OutboundWebhookPolicyService,
-  resolveTargetAddresses,
-} from './outbound-webhook-policy.service.js';
+import { getSelfAddresses, resolveTargetAddresses } from './outbound-webhook-policy.service.js';
 
 /**
  * Destinations Opfield connects to for a user: external databases, key-value stores, ClickHouse and storage
- * servers. They follow the outbound network policy of webhooks (private ranges only when allowlisted), and the
- * control plane's own services are refused whatever the allowlist says: the Compose services, the hosts of
- * DATABASE_URL and REDIS_URL, Opfield's own addresses, loopback, link-local and metadata addresses.
+ * servers. Private networks are allowed (databases often live on the local network); the webhook allowlist does
+ * not apply here. Refused always: the Compose services, the hosts of DATABASE_URL and REDIS_URL, Opfield's own
+ * addresses, the subnets of this container's own network interfaces (the control plane's Docker networks with
+ * their sidecars and the host gateway), loopback, link-local and metadata addresses.
  */
 export interface OutboundDestinationCheck {
   host: string;
@@ -29,8 +26,11 @@ export const OUTBOUND_DESTINATION_BLOCKED_CODE = 'EOUTBOUNDPOLICY';
 
 const CONTROL_PLANE_SERVICE_NAMES = ['app', 'relay', 'registry', 'postgres', 'redis'] as const;
 const CONTROL_PLANE_ADDRESS_CACHE_MS = 60_000;
+/** Cloud metadata services outside the link-local range: AWS over IPv6, Alibaba Cloud. */
+const METADATA_ADDRESS_CIDRS = ['fd00:ec2::254/128', '100.100.100.200/32'];
 
 let controlPlaneAddressCache: { key: string; expiresAt: number; addresses: Set<string> } | null = null;
+let interfaceSubnetCache: { expiresAt: number; subnets: string[] } | null = null;
 
 function hostnameOf(raw: string | undefined | null): string | null {
   if (!raw) return null;
@@ -88,18 +88,42 @@ export async function controlPlaneAddresses(
   return addresses;
 }
 
-/** Test hook: forget the resolved control-plane addresses. */
-export function resetControlPlaneAddressCache(): void {
-  controlPlaneAddressCache = null;
+/**
+ * The subnets of this process's own non-loopback network interfaces (kept for a minute). In the app container
+ * these are the control plane's Docker networks: their services, sidecars and the host's gateway address.
+ */
+export function ownInterfaceSubnets(
+  read: () => NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces
+): readonly string[] {
+  const now = Date.now();
+  if (interfaceSubnetCache && interfaceSubnetCache.expiresAt > now) return interfaceSubnetCache.subnets;
+  const subnets = new Set<string>();
+  try {
+    for (const entries of Object.values(read())) {
+      for (const entry of entries ?? []) {
+        if (!entry.internal && entry.cidr) subnets.add(entry.cidr);
+      }
+    }
+  } catch {
+    /* interfaces unreadable: the named and resolved control-plane addresses still apply */
+  }
+  interfaceSubnetCache = { expiresAt: now + CONTROL_PLANE_ADDRESS_CACHE_MS, subnets: [...subnets] };
+  return interfaceSubnetCache.subnets;
 }
 
-/** The policy decision for addresses a destination resolved to. Pure: every input is passed in. */
+/** Test hook: forget the resolved control-plane addresses and the interface subnets. */
+export function resetControlPlaneAddressCache(): void {
+  controlPlaneAddressCache = null;
+  interfaceSubnetCache = null;
+}
+
+/** The decision for addresses a destination resolved to. Pure: every input is passed in. */
 export function evaluateDestinationAddresses(
   host: string,
   addresses: string[],
-  policy: OutboundWebhookPolicy,
   controlPlane: ReadonlySet<string>,
-  self: ReadonlySet<string>
+  self: ReadonlySet<string>,
+  ownSubnets: readonly string[] = []
 ): OutboundDestinationCheck {
   if (addresses.length === 0) {
     return { host, resolvedAddresses: [], allowed: false, reason: `${host} did not resolve to an IP address` };
@@ -111,19 +135,18 @@ export function evaluateDestinationAddresses(
       allowed: false,
       reason,
     });
-    if (isAlwaysBlockedOutboundIp(ip)) return refuse(`Address ${ip} is not allowed`);
+    if (isAlwaysBlockedOutboundIp(ip) || ipInAnyCidr(ip, METADATA_ADDRESS_CIDRS)) {
+      return refuse(`Address ${ip} is not allowed`);
+    }
     if (controlPlane.has(ip)) return refuse(`Address ${ip} belongs to an Opfield control-plane service`);
     if (self.has(ip)) return refuse(`Address ${ip} is an Opfield address`);
-    if (isPrivateIp(ip) && (!policy.allowPrivateNetworks || !ipInAnyCidr(ip, policy.allowedPrivateCidrs))) {
-      return refuse(`Address ${ip} is private and not allowlisted in the outbound network policy`);
-    }
+    if (ipInAnyCidr(ip, [...ownSubnets])) return refuse(`Address ${ip} is on an Opfield control-plane network`);
   }
   return { host, resolvedAddresses: addresses, allowed: true };
 }
 
 export async function checkOutboundDestination(
   rawHost: string,
-  policy: OutboundWebhookPolicy,
   env: Env,
   publicUrl?: string | null
 ): Promise<OutboundDestinationCheck> {
@@ -139,27 +162,23 @@ export async function checkOutboundDestination(
     return { host, resolvedAddresses: [], allowed: false, reason: `${host} did not resolve to an IP address` };
   }
   const [controlPlane, self] = await Promise.all([controlPlaneAddresses(env), getSelfAddresses(env, publicUrl)]);
-  return evaluateDestinationAddresses(host, addresses, policy, controlPlane, self);
+  return evaluateDestinationAddresses(host, addresses, controlPlane, self, ownInterfaceSubnets());
 }
 
-/** checkOutboundDestination with the installation's policy, environment and public URL. */
+/** checkOutboundDestination with the installation's environment and public URL. */
 export async function checkConfiguredOutboundDestination(host: string): Promise<OutboundDestinationCheck> {
   const env = container.resolve<Env>(TOKENS.Env);
-  const policy = await container.resolve(OutboundWebhookPolicyService).getConfig();
   const publicUrl = container.isRegistered(GeneralSettingsService)
     ? container.resolve(GeneralSettingsService).getCachedPublicUrl()
     : null;
-  return checkOutboundDestination(host, policy, env, publicUrl);
+  return checkOutboundDestination(host, env, publicUrl);
 }
 
 /** An Error a refused destination fails with; `code` is OUTBOUND_DESTINATION_BLOCKED_CODE. */
 export function outboundDestinationBlockedError(check: OutboundDestinationCheck): Error & { code: string } {
-  return Object.assign(
-    new Error(
-      `The destination ${check.host} is refused by the outbound network policy: ${check.reason ?? 'not allowed'}`
-    ),
-    { code: OUTBOUND_DESTINATION_BLOCKED_CODE }
-  );
+  return Object.assign(new Error(`The destination ${check.host} is not allowed: ${check.reason ?? 'not allowed'}`), {
+    code: OUTBOUND_DESTINATION_BLOCKED_CODE,
+  });
 }
 
 /**
