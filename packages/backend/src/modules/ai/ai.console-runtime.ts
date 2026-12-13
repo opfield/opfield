@@ -31,9 +31,12 @@ const RUNTIME_PROGRAMS = new Set([
   'k3s',
 ]);
 
-/** A runtime socket or state directory named anywhere in a command (curl --unix-socket, socat, nc -U, ...). */
+/**
+ * A runtime socket or state directory named anywhere in a command (curl --unix-socket, socat, nc -U, ...). The socket
+ * name suffix is one bounded run of characters, so a long word that does not end in .sock fails in linear time.
+ */
 const RUNTIME_PATH =
-  /(?:^|[^A-Za-z0-9_-])(?:docker|dockershim|containerd|podman|crio|cri-dockerd|k3s)(?:[-.][A-Za-z0-9_-]+)*\.sock\b|\/run\/(?:docker|containerd|podman|crio|k3s)(?:\/|$)|\/var\/lib\/(?:docker|containerd)(?:\/|$)/i;
+  /(?:^|[^A-Za-z0-9_-])(?:docker|dockershim|containerd|podman|crio|cri-dockerd|k3s)(?:[-.][A-Za-z0-9_.-]{0,64})?\.sock\b|\/run\/(?:docker|containerd|podman|crio|k3s)(?:\/|$)|\/var\/lib\/(?:docker|containerd)(?:\/|$)/i;
 
 /**
  * Read-only programs that only look at a path: naming the Docker data directory or a runtime socket with them is a

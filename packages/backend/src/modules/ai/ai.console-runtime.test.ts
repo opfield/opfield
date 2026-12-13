@@ -115,6 +115,26 @@ describe('agent console commands and the container runtime', () => {
     ).toBe(true);
     expect(risky(['sh', '-c', 'nc -U /tmp/some.sock'])).toBe(true);
   });
+
+  it('recognizes runtime socket names with separators in them', () => {
+    expect(usesRuntime(['curl', '--unix-socket', '/run/docker-rootless.v2.sock', 'http://x/'])).toBe(true);
+    expect(usesRuntime(['curl', '--unix-socket', '/run/k3s.sock', 'http://x/'])).toBe(true);
+    expect(usesRuntime(['curl', '--unix-socket', '/run/cri-dockerd.sock', 'http://x/'])).toBe(true);
+    expect(usesRuntime(['echo', 'docker-a-a-a'])).toBe(false);
+    expect(usesRuntime(['echo', 'mydocker.sock'])).toBe(false);
+  });
+
+  it('checks a long word with many separators in linear time', () => {
+    const word = `docker${'-a'.repeat(30)}!`;
+    const startedAt = performance.now();
+    expect(containerRuntimeCommand(analyzeConsoleCommand(['echo', word]).commands)).toBeNull();
+    expect(performance.now() - startedAt).toBeLessThan(5);
+
+    const longWord = `docker${'-a'.repeat(8000)}!`;
+    const longStartedAt = performance.now();
+    expect(containerRuntimeCommand(analyzeConsoleCommand(['echo', longWord]).commands)).toBeNull();
+    expect(performance.now() - longStartedAt).toBeLessThan(100);
+  });
 });
 
 // O-10: the assistant asked a person to approve `docker stop` and the guard refused it after the approval.

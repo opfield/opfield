@@ -4,13 +4,37 @@ const MAX_CONSOLE_COMMAND_ARG_BYTES = 16 * 1024;
 const RISKY_COMMAND_RE =
   /(^|[;&|()`\s])(?:rm|rmdir|mv|dd|mkfs(?:\.[a-z0-9]+)?|fdisk|parted|mount|umount|chmod|chown|chattr|iptables|nft|ufw|firewall-cmd|systemctl|service|docker|podman|kill|killall|pkill|reboot|shutdown|halt|poweroff|restart|nsenter|unshare|chroot|pivot_root|systemd-run|machinectl)(?=$|[;&|()`\s])/i;
 
+/*
+ * Every check below runs in time linear in the command length: a flag word is matched with a lookahead instead of
+ * two overlapping letter runs, and a disk write is looked for once per command segment instead of once per program
+ * name in it.
+ */
 const CATASTROPHIC_COMMAND_RE = [
-  /(^|[;&|()`\s])rm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+|--recursive\s+|--force\s+){1,}(?:--no-preserve-root\s+)?\/(?:\s|$|[;&|()`])/i,
-  /(^|[;&|()`\s])rm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+|--recursive\s+|--force\s+){1,}(?:--no-preserve-root\s+)?\/\*(?:\s|$|[;&|()`])/i,
-  /(^|[;&|()`\s])dd\s+[^;&|`]*\bof=\/dev\/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d+n\d+|mmcblk\d+)\b/i,
-  /(^|[;&|()`\s])mkfs(?:\.[a-z0-9]+)?\s+[^;&|`]*\/dev\/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d+n\d+|mmcblk\d+)\b/i,
+  /(^|[;&|()`\s])rm\s+(?:-(?=[a-zA-Z]*[rf])[a-zA-Z]+\s+|--recursive\s+|--force\s+){1,}(?:--no-preserve-root\s+)?\/(?:\s|$|[;&|()`])/i,
+  /(^|[;&|()`\s])rm\s+(?:-(?=[a-zA-Z]*[rf])[a-zA-Z]+\s+|--recursive\s+|--force\s+){1,}(?:--no-preserve-root\s+)?\/\*(?:\s|$|[;&|()`])/i,
   /:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/,
 ];
+
+const BLOCK_DEVICE = '\\/dev\\/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\\d+n\\d+|mmcblk\\d+)\\b';
+
+/** A program that writes a block device: where it starts in a segment, and the device argument after it. */
+const DISK_WRITERS: ReadonlyArray<{ start: RegExp; target: RegExp }> = [
+  { start: /(?:^|[()\s])dd(?=\s)/i, target: new RegExp(`\\bof=${BLOCK_DEVICE}`, 'i') },
+  { start: /(?:^|[()\s])mkfs(?:\.[a-z0-9]+)?(?=\s)/i, target: new RegExp(BLOCK_DEVICE, 'i') },
+];
+
+/**
+ * Whether some command segment (text between ;, &, | and backquotes) runs dd or mkfs on a disk device. The first
+ * start of the program in a segment is enough: the device argument of any later start in it follows the first one.
+ */
+function writesBlockDevice(commandText: string): boolean {
+  return commandText.split(/[;&|`]/).some((segment) =>
+    DISK_WRITERS.some(({ start, target }) => {
+      const found = start.exec(segment);
+      return found !== null && target.test(segment.slice(found.index + found[0].length));
+    })
+  );
+}
 
 export interface ConsoleCommandSafety {
   normalizedCommand: string[];
@@ -62,7 +86,8 @@ export function normalizeConsoleCommand(value: unknown): string[] {
 export function inspectConsoleCommand(command: string[]): ConsoleCommandSafety {
   const normalizedCommand = normalizeConsoleCommand(command);
   const commandText = normalizedCommand.join(' ');
-  const blocked = CATASTROPHIC_COMMAND_RE.some((pattern) => pattern.test(commandText));
+  const blocked =
+    CATASTROPHIC_COMMAND_RE.some((pattern) => pattern.test(commandText)) || writesBlockDevice(commandText);
 
   return {
     normalizedCommand,
