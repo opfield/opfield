@@ -89,8 +89,9 @@ export const logger = winston.createLogger({
   level: process.env.LOG_LEVEL || (process.env.NODE_ENV === 'production' ? 'info' : 'debug'),
   format: process.env.NODE_ENV === 'production' ? productionFormat : developmentFormat,
   transports: [new winston.transports.Console()],
-  exceptionHandlers: [new winston.transports.Console()],
-  rejectionHandlers: [new winston.transports.Console()],
+  // No process-level handlers here: with them winston ends the process on any unhandled rejection. The server
+  // installs its own (lib/process-fault-handlers.ts), which log and keep serving.
+  exitOnError: false,
 });
 
 export function createChildLogger(context: string) {

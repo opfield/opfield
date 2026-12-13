@@ -114,7 +114,7 @@ export function createCoreResponsesWSHandlers(
     starting: false,
     cancelStarting: false,
   };
-  return {
+  const handlers: WSEvents = {
     onOpen(_event, ws) {
       if (!auth) {
         sendError(ws, 401, 'invalid_api_key', 'Invalid inference token');
@@ -161,11 +161,16 @@ export function createCoreResponsesWSHandlers(
         ws.close(1009, 'Message too large');
         return;
       }
-      let message: Record<string, unknown>;
+      let parsed: unknown;
       try {
-        message = JSON.parse(String(event.data)) as Record<string, unknown>;
+        parsed = JSON.parse(String(event.data));
       } catch {
         sendError(ws, 400, 'invalid_request_error', 'Message must be JSON');
+        return;
+      }
+      const message = asObject(parsed);
+      if (!message) {
+        sendError(ws, 400, 'invalid_request_error', 'Message must be a JSON object');
         return;
       }
       if (message.type === 'response.cancel') {
@@ -250,6 +255,21 @@ export function createCoreResponsesWSHandlers(
       state.unsubscribe = null;
     },
   };
+  // The WebSocket adapter drops the promise of onMessage: a fault in one frame is answered here, never left unhandled.
+  const handleMessage = handlers.onMessage as NonNullable<WSEvents['onMessage']>;
+  handlers.onMessage = async (event, ws) => {
+    try {
+      await handleMessage(event, ws);
+    } catch (error) {
+      logger.warn('Inference WebSocket message failed', {
+        connectionId: state.connectionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (error instanceof InferenceProtocolError) sendError(ws, error.status, error.code, error.message);
+      else sendError(ws, 500, 'internal_error', 'The message could not be handled');
+    }
+  };
+  return handlers;
 }
 
 async function startTurn(

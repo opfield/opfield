@@ -29,6 +29,8 @@ import { RelayControlClient } from '@/grpc/relay-control.client.js';
 import { startGrpcServer, stopGrpcServer } from '@/grpc/server.js';
 import { LEGACY_LOCK_MIGRATIONS } from '@/lib/legacy-compat.js';
 import { closeApplicationLogger, logger } from '@/lib/logger.js';
+import { installProcessFaultHandlers } from '@/lib/process-fault-handlers.js';
+import { guardWebSocketUpgrades } from '@/lib/websocket-upgrade-guard.js';
 import { AISandboxService } from '@/modules/ai/ai.sandbox.service.js';
 import { AISandboxRunnerService } from '@/modules/ai/ai.sandbox-runner.service.js';
 import { AIRunService } from '@/modules/ai/ai-run.service.js';
@@ -168,6 +170,7 @@ function startInferenceCoreInternalServer(hostname: string): Promise<ReturnType<
 }
 
 async function main() {
+  installProcessFaultHandlers();
   try {
     const env = getEnv();
 
@@ -198,7 +201,9 @@ async function main() {
     await consoleTls?.seedPublicUrl();
 
     // Create the Hono app
-    const { app, injectWebSocket, wss } = createApp();
+    const { app, injectWebSocket: injectAdapterWebSocket, wss } = createApp();
+    // Upgrade requests the WebSocket adapter cannot parse are answered before it sees them.
+    const injectWebSocket = guardWebSocketUpgrades(injectAdapterWebSocket);
 
     // Start exactly one web protocol on the public port. Native HTTPS uses a
     // dedicated leaf issued by the existing Opfield system CA.
