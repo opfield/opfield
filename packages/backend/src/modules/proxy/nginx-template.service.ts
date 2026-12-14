@@ -1360,7 +1360,8 @@ export class NginxTemplateService {
         host.id,
         { clientAddressResolved: host.clientAddressResolved === true }
       ),
-      host.id
+      host.id,
+      { clientAddressResolved: host.clientAddressResolved === true }
     );
     return host.statusPageStaleCache && host.type === 'proxy'
       ? withStatusPageStaleCache(result, host.id, hideExternalBranding)

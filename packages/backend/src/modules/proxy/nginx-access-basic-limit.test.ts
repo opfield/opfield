@@ -52,7 +52,7 @@ function limits(config: string): Map<string, string[]> {
 
 describe('basic authentication limit of locations nginx checks a list password in', () => {
   it('limits each protected block without dropping a limit it inherited', () => {
-    const result = withAccessBasicRateLimit(CONFIG, HOST_ID);
+    const result = withAccessBasicRateLimit(CONFIG, HOST_ID, { clientAddressResolved: true });
     const byBlock = limits(result);
     // The protected location had no limit_req of its own: it keeps the server's next to the new one.
     expect(byBlock.get('/')).toEqual([OURS, 'limit_req zone=ratelimit_x burst=10 nodelay']);
@@ -65,7 +65,18 @@ describe('basic authentication limit of locations nginx checks a list password i
     expect(byBlock.get('server')).toEqual(['limit_req zone=ratelimit_x burst=10 nodelay']);
     expect(result.startsWith(`limit_req_zone $binary_remote_addr zone=${ZONE}:1m rate=10r/s;\n`)).toBe(true);
     // Rendering again changes nothing.
-    expect(withAccessBasicRateLimit(result, HOST_ID)).toBe(result);
+    expect(withAccessBasicRateLimit(result, HOST_ID, { clientAddressResolved: true })).toBe(result);
+  });
+
+  it('allows several visitors on one address when the route does not resolve client addresses', () => {
+    const result = withAccessBasicRateLimit(CONFIG, HOST_ID);
+    expect(limits(result).get('/')).toEqual([
+      `limit_req zone=${ZONE} burst=400 nodelay`,
+      'limit_req zone=ratelimit_x burst=10 nodelay',
+    ]);
+    expect(result.startsWith(`limit_req_zone $binary_remote_addr zone=${ZONE}:1m rate=40r/s;\n`)).toBe(true);
+    const resolvedHere = `real_ip_header X-Forwarded-For;\n${CONFIG}`;
+    expect(withAccessBasicRateLimit(resolvedHere, HOST_ID)).toContain(`limit_req zone=${ZONE} burst=100 nodelay`);
   });
 
   it('leaves a config without a list password file, or one it cannot parse, as it is', () => {

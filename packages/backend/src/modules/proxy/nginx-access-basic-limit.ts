@@ -1,3 +1,4 @@
+import { type AccessSignInRateLimitOptions, setsRealIpHeader } from './nginx-access-signin-limit.js';
 import { type NginxConfigDirective, parseNginxConfig } from './nginx-config-tree.js';
 
 /**
@@ -8,6 +9,11 @@ import { type NginxConfigDirective, parseNginxConfig } from './nginx-config-tree
  * worker.
  */
 export const ACCESS_BASIC_LIMIT = { rate: '10r/s', burst: 100 } as const;
+/**
+ * The limit when the route does not resolve the visitor's address: everyone behind one proxy or NAT address then
+ * shares it, so it allows what several visitors send at once.
+ */
+export const ACCESS_BASIC_SHARED_ADDRESS_LIMIT = { rate: '40r/s', burst: 400 } as const;
 
 const PASSWORD_FILE_MARKER = '/htpasswd/access-list-';
 
@@ -35,7 +41,11 @@ function turnsBasicOff(children: NginxConfigDirective[]): boolean {
  * inherited stops applying. The zone is declared at the top of the file. A config without such a block, or one that
  * cannot be parsed, is returned unchanged.
  */
-export function withAccessBasicRateLimit(rendered: string, hostId: string): string {
+export function withAccessBasicRateLimit(
+  rendered: string,
+  hostId: string,
+  options: AccessSignInRateLimitOptions = {}
+): string {
   if (!rendered.includes(PASSWORD_FILE_MARKER)) return rendered;
   let directives: NginxConfigDirective[];
   try {
@@ -43,8 +53,10 @@ export function withAccessBasicRateLimit(rendered: string, hostId: string): stri
   } catch {
     return rendered;
   }
+  const limit =
+    options.clientAddressResolved || setsRealIpHeader(directives) ? ACCESS_BASIC_LIMIT : ACCESS_BASIC_SHARED_ADDRESS_LIMIT;
   const zone = accessBasicZone(hostId);
-  const limitLine = `limit_req zone=${zone} burst=${ACCESS_BASIC_LIMIT.burst} nodelay;`;
+  const limitLine = `limit_req zone=${zone} burst=${limit.burst} nodelay;`;
   const ownLimits = (children: NginxConfigDirective[]) =>
     children.filter((child) => child.name === 'limit_req').map((child) => rendered.slice(child.start, child.end));
   const edits: Array<{ position: number; lines: string[] }> = [];
@@ -76,5 +88,5 @@ export function withAccessBasicRateLimit(rendered: string, hostId: string): stri
       directive.name === 'limit_req_zone' && directive.args.some((arg) => arg.value.startsWith(`zone=${zone}:`))
   );
   if (declared) return result;
-  return `limit_req_zone $binary_remote_addr zone=${zone}:1m rate=${ACCESS_BASIC_LIMIT.rate};\n${result}`;
+  return `limit_req_zone $binary_remote_addr zone=${zone}:1m rate=${limit.rate};\n${result}`;
 }

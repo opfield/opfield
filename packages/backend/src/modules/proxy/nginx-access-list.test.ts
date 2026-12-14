@@ -325,6 +325,7 @@ describe('lists nginx decides by itself (IP rules and basic authentication only)
     const config = await render({
       accessList: { ...basicOnly, authRequest: false },
       advancedConfig: 'location /api {\n    proxy_pass http://127.0.0.1:9000;\n}',
+      clientAddressResolved: true,
     });
     for (const path of ['/', '/api']) {
       expect(lines(locations(config).get(path))).toContain(`limit_req zone=${zone} burst=100 nodelay`);

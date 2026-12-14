@@ -24,7 +24,7 @@ function isSignInLocation(directive: NginxConfigDirective): boolean {
   );
 }
 
-function setsRealIpHeader(directives: NginxConfigDirective[]): boolean {
+export function setsRealIpHeader(directives: NginxConfigDirective[]): boolean {
   return directives.some(
     (directive) =>
       directive.name === 'real_ip_header' || (!!directive.block && setsRealIpHeader(directive.block.children))
