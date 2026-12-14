@@ -94,7 +94,11 @@ export const CreateStatusPageIncidentUpdateSchema = z.object({
 });
 
 export const IncidentListQuerySchema = z.object({
-  status: z.enum(['active', 'resolved', 'all']).optional().default('all'),
+  status: z
+    .enum(['active', 'resolved', 'all'])
+    .optional()
+    .default('all')
+    .describe('active or resolved incidents only; all (the default) applies no status filter.'),
   limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).max(100_000).default(0),
 });

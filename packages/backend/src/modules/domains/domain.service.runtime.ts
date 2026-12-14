@@ -4,6 +4,7 @@ import type { DrizzleClient } from '@/db/client.js';
 import type { DnsRecords } from '@/db/schema/domains.js';
 import { domains } from '@/db/schema/domains.js';
 import { nodes } from '@/db/schema/nodes.js';
+import { escapeLike } from '@/lib/utils.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import { domainsServedByNode } from '@/modules/ingress-groups/ingress-nodes.js';
@@ -101,7 +102,7 @@ export abstract class DomainsServiceRuntime {
   }
 
   async searchDomains(query: string, options?: { allowedIds?: string[] }) {
-    const conditions = [ilike(domains.domain, `%${query}%`)];
+    const conditions = [ilike(domains.domain, `%${escapeLike(query)}%`)];
     if (options?.allowedIds) conditions.push(inArray(domains.id, options.allowedIds));
     return this.db
       .select({

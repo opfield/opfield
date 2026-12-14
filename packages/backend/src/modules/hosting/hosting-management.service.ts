@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import type { DrizzleClient, DrizzleTransaction } from '@/db/client.js';
 import { hostingFirewalls, hostingNodeBindings, hostingResources, nodes } from '@/db/schema/index.js';
 import { createChildLogger } from '@/lib/logger.js';
-import { hasScope } from '@/lib/permissions.js';
+import { hasScope, hasScopeForResource } from '@/lib/permissions.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import type { AuthService } from '@/modules/auth/auth.service.js';
@@ -195,7 +195,10 @@ export class HostingManagementService {
     if (replay) return this.operations.get(replay.id, user);
     // Refuse before anything is destroyed when a node of this VM cannot be removed afterwards (typed 409).
     if (input.action === 'delete')
-      for (const binding of bound) await assertNodeRemovableBeforeDestroy(this.db, binding.nodeId);
+      for (const binding of bound)
+        await assertNodeRemovableBeforeDestroy(this.db, binding.nodeId, (databaseId) =>
+          hasScopeForResource(user.scopes, 'databases:view', databaseId)
+        );
     const adapter = this.connectors.adapter(connector);
     await this.validateResize(adapter, resource.snapshot, input);
     // What the stored observation already rules out is refused now, not by the worker after a 202.

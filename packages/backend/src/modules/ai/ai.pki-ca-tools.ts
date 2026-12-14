@@ -71,7 +71,9 @@ export async function executePkiCaTool(
     }
     case 'delete_ca': {
       await requireCaRevokeScope(context, user, a.caId, includeSystem);
-      const deleted = await context.caService.deleteCA(a.caId, user.id);
+      const deleted = await context.caService.deleteCA(a.caId, user.id, {
+        canView: (caId) => hasScope(user.scopes, `pki:ca:view:${caId}`),
+      });
       return { success: true, ...(deleted ?? {}) };
     }
     case 'manage_ca':

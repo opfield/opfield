@@ -98,7 +98,12 @@ export const UpdateNodeServiceCreationLockSchema = z.object({
 export const NodeListQuerySchema = z.object({
   hosting: z.union([z.string().uuid(), z.literal('unmanaged')]).optional(),
   search: z.string().optional(),
-  type: z.enum(['nginx', 'monitoring', 'docker', 'builder', 'databases', 'storage', 'relay']).optional(),
+  type: z
+    .enum(['nginx', 'monitoring', 'docker', 'builder', 'databases', 'storage', 'relay'])
+    .optional()
+    .describe(
+      'Only nodes of exactly this type. Legacy databases nodes and storage nodes both take managed databases and storage; list both types to see all of them.'
+    ),
   status: z.enum(['pending', 'online', 'offline', 'error']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(50),

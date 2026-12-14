@@ -9,6 +9,7 @@ import {
   databaseConnections,
   domains,
   gitLabUserCredentials,
+  inferenceLimitPolicies,
   inferenceOAuthSessions,
   inferenceTokens,
   loggingEnvironments,
@@ -41,6 +42,7 @@ import { canonicalizeInboundScopes, canonicalizeScopes, isValidInboundScope } fr
 import { AppError } from '@/middleware/error-handler.js';
 import type { AISandboxService } from '@/modules/ai/ai.sandbox.service.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
+import { publishInferenceUsageChanged } from '@/modules/inference/accounting/inference-usage-events.js';
 import { type LicenseQuotaService, requireConfiguredLicenseQuota } from '@/modules/license/license-quota.service.js';
 import { GeneralSettingsService } from '@/modules/settings/general-settings.service.js';
 import type { CacheService } from '@/services/cache.service.js';
@@ -1384,7 +1386,12 @@ export class AuthService {
       this.db.update(inferenceTokens).set({ revokedAt: deletedAt }).where(eq(inferenceTokens.userId, userId)),
       this.db.delete(gitLabUserCredentials).where(eq(gitLabUserCredentials.userId, userId)),
       this.db.delete(inferenceOAuthSessions).where(eq(inferenceOAuthSessions.userId, userId)),
+      // The account's inference limit override goes with it: a deleted user is not listed among the limited users.
+      this.db
+        .delete(inferenceLimitPolicies)
+        .where(and(eq(inferenceLimitPolicies.policyType, 'user'), eq(inferenceLimitPolicies.userId, userId))),
     ]);
+    publishInferenceUsageChanged(this.eventBus, { targetUserId: userId, reason: 'limits' });
 
     logger.info('User soft-deleted', { userId, deletedByUserId });
     this.emitUser(userId, 'deleted');

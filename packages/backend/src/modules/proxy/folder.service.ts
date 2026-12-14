@@ -4,7 +4,7 @@ import { proxyHostFolders } from '@/db/schema/proxy-host-folders.js';
 import { proxyHosts } from '@/db/schema/proxy-hosts.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { announceResourceScopeChanges, removeDanglingResourceScopes } from '@/lib/resource-scope-cleanup.js';
-import { buildWhere } from '@/lib/utils.js';
+import { buildWhere, escapeLike } from '@/lib/utils.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { appMemberFolderCondition, withAppMembers } from '@/modules/apps/app-membership.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
@@ -506,7 +506,7 @@ export class FolderService {
       );
     }
     if (query.search) {
-      conditions.push(ilike(sql`${proxyHosts.domainNames}::text`, `%${query.search}%`));
+      conditions.push(ilike(sql`${proxyHosts.domainNames}::text`, `%${escapeLike(query.search)}%`));
     }
 
     // Without `appId`, app members are not listed here (they appear on their app's page). With `appId`, only that

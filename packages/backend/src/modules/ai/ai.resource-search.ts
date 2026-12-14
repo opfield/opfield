@@ -8,6 +8,7 @@ import { AppsService } from '@/modules/apps/apps.service.js';
 import type { DockerManagementService } from '@/modules/docker/docker.service.js';
 import { dockerScopedNodeIds, hasDockerResourceScope } from '@/modules/docker/docker-access-resource.service.js';
 import type { DockerSnapshotKind, DockerSnapshotService } from '@/modules/docker/docker-snapshot.service.js';
+import { LoggingFeatureService } from '@/modules/logging/logging-feature.service.js';
 import type { NodesService } from '@/modules/nodes/nodes.service.js';
 import type { User } from '@/types.js';
 import {
@@ -51,6 +52,12 @@ async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, concurrency
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker()));
   return output;
+}
+
+/** Whether external logging is on; without the feature service (a partial runtime) the lists are tried as before. */
+function externalLoggingEnabled(): boolean {
+  if (!container.isRegistered(LoggingFeatureService)) return true;
+  return container.resolve(LoggingFeatureService).isEnabled();
 }
 
 export async function findResource(deps: ResourceSearchDeps, user: User, args: Record<string, unknown>) {
@@ -140,6 +147,8 @@ export async function findResource(deps: ResourceSearchDeps, user: User, args: R
     }
     return batch;
   };
+  // A feature that is turned off has nothing to find: its lists are skipped, not reported as failed searches.
+  const loggingOn = externalLoggingEnabled();
   const flattenCas = (cas: Record<string, any>[]): Record<string, any>[] =>
     cas.flatMap((ca) => [ca, ...(Array.isArray(ca.children) ? flattenCas(ca.children) : [])]);
 
@@ -271,7 +280,7 @@ export async function findResource(deps: ResourceSearchDeps, user: User, args: R
       }))
     );
   }
-  if (typeWanted('logging_environment') && hasScopeBase(user.scopes, 'logs:environments:view')) {
+  if (typeWanted('logging_environment') && loggingOn && hasScopeBase(user.scopes, 'logs:environments:view')) {
     searchTasks.push(() =>
       collect('logging_environment', 'manage_logging', {
         resource: 'environment',
@@ -283,7 +292,7 @@ export async function findResource(deps: ResourceSearchDeps, user: User, args: R
       })
     );
   }
-  if (typeWanted('logging_schema') && hasScopeBase(user.scopes, 'logs:schemas:view')) {
+  if (typeWanted('logging_schema') && loggingOn && hasScopeBase(user.scopes, 'logs:schemas:view')) {
     searchTasks.push(() =>
       collect('logging_schema', 'manage_logging', {
         resource: 'schema',

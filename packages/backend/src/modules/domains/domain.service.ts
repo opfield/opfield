@@ -51,7 +51,7 @@ export class DomainsService extends DomainsServiceIngressGroups {
       conditions.push(inArray(domains.id, options.allowedIds));
     }
     if (params.search) {
-      conditions.push(ilike(domains.domain, `%${params.search}%`));
+      conditions.push(ilike(domains.domain, `%${escapeLike(params.search)}%`));
     }
     if (params.dnsStatus) {
       conditions.push(eq(domains.dnsStatus, params.dnsStatus));

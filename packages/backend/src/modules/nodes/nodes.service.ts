@@ -10,7 +10,6 @@ import {
   hostingResources,
   ingressGroupMembers,
   ingressGroups,
-  managedDatabaseInstances,
   nodes,
   proxyHosts,
   relayAssignmentSourceProbes,
@@ -25,7 +24,7 @@ import { createChildLogger } from '@/lib/logger.js';
 import { passwordHashPool } from '@/lib/password-hash-pool.js';
 import { transactionWithScopeCleanup } from '@/lib/resource-scope-cleanup.js';
 import { writeWithAllocatedSlug } from '@/lib/resource-slugs.js';
-import { buildWhere } from '@/lib/utils.js';
+import { buildWhere, escapeLike } from '@/lib/utils.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import { lockHostingFirewalls } from '@/modules/hosting/hosting-firewall-lock.js';
@@ -58,7 +57,12 @@ import {
   sweepNodeFileUploads,
   writeNodeFile,
 } from './node-file-operations.js';
-import { mapNodeForeignKeyViolation, prepareNodeRemoval } from './node-removal-references.js';
+import {
+  type ManagedDatabaseVisibility,
+  mapNodeForeignKeyViolation,
+  nodeManagedDatabasesRefusal,
+  prepareNodeRemoval,
+} from './node-removal-references.js';
 
 /** settings key of the node file uploads in progress (node-file-operations.ts PendingNodeFileUploads). */
 const PENDING_FILE_UPLOADS_KEY = 'nodes:file_uploads:pending';
@@ -193,15 +197,11 @@ export class NodesService {
     }
 
     if (query.search) {
-      conditions.push(ilike(nodes.hostname, `%${query.search}%`));
+      conditions.push(ilike(nodes.hostname, `%${escapeLike(query.search)}%`));
     }
-    if (query.type) {
-      conditions.push(
-        query.type === 'storage' || query.type === 'databases'
-          ? inArray(nodes.type, ['storage', 'databases'])
-          : eq(nodes.type, query.type)
-      );
-    }
+    // Exactly the asked type: legacy databases nodes and storage nodes are listed apart (ask both for every node that
+    // takes managed databases and storage).
+    if (query.type) conditions.push(eq(nodes.type, query.type));
     if (query.status) {
       conditions.push(eq(nodes.status, query.status));
     }
@@ -789,6 +789,8 @@ export class NodesService {
       cascadeOfflineProxyHosts?: boolean;
       /** Internal hosting worker only: validate identity, binding, permissions and lease under deletion locks. */
       hostingDelete?: { operationId: string; guard: (tx: DrizzleTransaction) => Promise<void> };
+      /** The managed databases a NODE_HAS_MANAGED_DATABASES refusal may name (the caller may view them). */
+      canViewDatabase?: ManagedDatabaseVisibility;
     } = {}
   ) {
     if (this.daemonUpdateService && (await this.daemonUpdateService.isNodeUpdateInProgress(id))) {
@@ -921,17 +923,8 @@ export class NodesService {
       );
     }
 
-    const [managedDatabaseCount] = await this.db
-      .select({ count: count() })
-      .from(managedDatabaseInstances)
-      .where(eq(managedDatabaseInstances.nodeId, id));
-    if (managedDatabaseCount && managedDatabaseCount.count > 0) {
-      throw new AppError(
-        409,
-        'NODE_HAS_MANAGED_DATABASES',
-        `Cannot delete node with ${managedDatabaseCount.count} managed database(s). Reassign or delete them first.`
-      );
-    }
+    const databasesRefusal = await nodeManagedDatabasesRefusal(this.db, id, options.canViewDatabase);
+    if (databasesRefusal) throw databasesRefusal;
 
     // A finished migration's history stays (it keeps the node's id); one still running needs both of its nodes.
     const [runningMigration] = await this.db

@@ -264,6 +264,42 @@ export async function assertNoNodeReferenceBlockers(executor: DrizzleExecutor, n
   }
 }
 
+/** Which managed databases a refusal may name: those the caller may view (by their database id); others are counted. */
+export type ManagedDatabaseVisibility = (databaseId: string) => boolean;
+
+/**
+ * The NODE_HAS_MANAGED_DATABASES refusal for a node that still holds managed databases, or null. Its details list the
+ * databases the caller may view (id, name, engine) and count the rest.
+ */
+export async function nodeManagedDatabasesRefusal(
+  executor: DrizzleExecutor,
+  nodeId: string,
+  canView?: ManagedDatabaseVisibility
+): Promise<AppError | null> {
+  const rows = await executor
+    .select({
+      id: managedDatabaseInstances.id,
+      databaseId: managedDatabaseInstances.databaseConnectionId,
+      name: managedDatabaseInstances.name,
+      type: managedDatabaseInstances.type,
+    })
+    .from(managedDatabaseInstances)
+    .where(eq(managedDatabaseInstances.nodeId, nodeId))
+    .orderBy(managedDatabaseInstances.name);
+  if (rows.length === 0) return null;
+  const visible = rows.filter((row) => !!row.databaseId && (canView?.(row.databaseId) ?? false));
+  return new AppError(
+    409,
+    'NODE_HAS_MANAGED_DATABASES',
+    `Cannot delete node with ${rows.length} managed database(s). Reassign or delete them first.`,
+    {
+      managedDatabaseCount: rows.length,
+      managedDatabases: visible.map((row) => ({ id: row.databaseId, name: row.name, type: row.type })),
+      ...(visible.length < rows.length ? { otherManagedDatabaseCount: rows.length - visible.length } : {}),
+    }
+  );
+}
+
 /**
  * Read-only preflight of removing a node whose server is about to be destroyed (hosting delete): the typed 409 that
  * NodesService.remove would answer, checked while the server still runs, so nothing is destroyed that leaves a node
@@ -271,7 +307,11 @@ export async function assertNoNodeReferenceBlockers(executor: DrizzleExecutor, n
  * A relay must be drained (no assignments, no tunnels) while it is still connected: once its server is gone it is
  * offline, and an offline relay may only be removed after its signed policy expired.
  */
-export async function assertNodeRemovableBeforeDestroy(executor: DrizzleExecutor, nodeId: string): Promise<void> {
+export async function assertNodeRemovableBeforeDestroy(
+  executor: DrizzleExecutor,
+  nodeId: string,
+  canViewDatabase?: ManagedDatabaseVisibility
+): Promise<void> {
   const [node] = await executor
     .select({ id: nodes.id, type: nodes.type, status: nodes.status, certificateSerial: nodes.certificateSerial })
     .from(nodes)
@@ -297,16 +337,8 @@ export async function assertNodeRemovableBeforeDestroy(executor: DrizzleExecutor
       'NODE_HAS_PROXY_UPSTREAMS',
       `Cannot delete node with ${Number(upstreams!.count)} linked proxy upstream(s). Change or delete them first.`
     );
-  const [databases] = await executor
-    .select({ count: count() })
-    .from(managedDatabaseInstances)
-    .where(eq(managedDatabaseInstances.nodeId, nodeId));
-  if (Number(databases?.count ?? 0) > 0)
-    throw new AppError(
-      409,
-      'NODE_HAS_MANAGED_DATABASES',
-      `Cannot delete node with ${Number(databases!.count)} managed database(s). Reassign or delete them first.`
-    );
+  const databasesRefusal = await nodeManagedDatabasesRefusal(executor, nodeId, canViewDatabase);
+  if (databasesRefusal) throw databasesRefusal;
   const [migration] = await executor
     .select({ id: dockerMigrations.id })
     .from(dockerMigrations)

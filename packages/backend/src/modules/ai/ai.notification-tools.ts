@@ -42,6 +42,7 @@ import {
   UpdateWebhookSchema,
   WebhookListQuerySchema,
 } from '@/modules/notifications/notification-webhook.schemas.js';
+import { webhookSecretRevealer } from '@/modules/notifications/notification-webhook-reveal.js';
 import type { User } from '@/types.js';
 import { agentPage, agentPageLimit } from './ai.service-helpers.js';
 
@@ -87,9 +88,7 @@ export interface NotificationToolContext {
 
 /** Same reveal rules as the webhook and delivery routes: URL, headers and payloads need manage on the webhook. */
 function canRevealWebhookSecrets(user: User) {
-  return (webhookId: string | null) =>
-    hasScope(user.scopes, 'notifications:webhooks:manage') ||
-    (!!webhookId && hasScope(user.scopes, `notifications:webhooks:manage:${webhookId}`));
+  return webhookSecretRevealer(user.scopes);
 }
 
 /** Rules, webhooks and deliveries a caller without broad view may see: those granted one by one or by folder. */
