@@ -177,13 +177,15 @@ func TestManagedDatabaseLinkChoosesTheEnginePortByTheFirstBytes(t *testing.T) {
 			defer tlsEngine.Close()
 			dialedTLS := false
 			stream := &scriptedFrames{frames: []*relayv1.TunnelFrame{dataFrame(tc.opening)}}
-			got := make(chan []byte, 2)
-			for _, engine := range []net.Conn{plainEngine, tlsEngine} {
-				go func(engine net.Conn) {
+			// What each engine port received; the port not chosen is closed
+			// (or never written), so only the chosen one gets the bytes.
+			received := map[net.Conn]chan []byte{plainEngine: make(chan []byte, 1), tlsEngine: make(chan []byte, 1)}
+			for engine, got := range received {
+				go func(engine net.Conn, got chan<- []byte) {
 					buffer := make([]byte, 64)
 					n, _ := io.ReadAtLeast(engine, buffer, len(tc.opening))
 					got <- buffer[:n]
-				}(engine)
+				}(engine, got)
 			}
 			linked, err := chooseManagedDatabaseLinkPort(context.Background(), plainBridge, stream, func(context.Context) (net.Conn, error) {
 				dialedTLS = true
@@ -196,20 +198,27 @@ func TestManagedDatabaseLinkChoosesTheEnginePortByTheFirstBytes(t *testing.T) {
 			if dialedTLS != tc.wantTLS {
 				t.Fatalf("TLS port dialed: %v, want %v", dialedTLS, tc.wantTLS)
 			}
-			want := plainBridge
+			want, wantEngine, otherEngine := plainBridge, plainEngine, tlsEngine
 			if tc.wantTLS {
-				want = tlsBridge
+				want, wantEngine, otherEngine = tlsBridge, tlsEngine, plainEngine
 			}
 			if linked != want {
 				t.Fatal("the link uses the wrong engine port")
 			}
 			select {
-			case received := <-got:
-				if !bytes.Equal(received, tc.opening) {
-					t.Fatalf("the engine got %q, want %q", received, tc.opening)
+			case got := <-received[wantEngine]:
+				if !bytes.Equal(got, tc.opening) {
+					t.Fatalf("the engine got %q, want %q", got, tc.opening)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("the client's first bytes did not reach the engine")
+			}
+			select {
+			case got := <-received[otherEngine]:
+				if len(got) != 0 {
+					t.Fatalf("the other engine port got %q", got)
+				}
+			default:
 			}
 		})
 	}
