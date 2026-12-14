@@ -105,6 +105,8 @@ export interface RelayGrantAssignment {
     maxSessions: number;
     tlsCaPem?: string;
     tlsServerName?: string;
+    tlsIdentityCaPem?: string;
+    tlsIdentity?: string;
     routeGeneration: number;
     /** The connector image, for a node that has egress but no proxy Secure Link binding to take it from. */
     connectorImage?: string;

@@ -45,7 +45,9 @@ export function secureLinkEgressServesEqual(
     current.alias === desired.alias &&
     current.listenPort === desired.listenPort &&
     (current.tlsCaPem ?? '') === (desired.tlsCaPem ?? '') &&
-    (current.tlsServerName ?? '') === (desired.tlsServerName ?? '')
+    (current.tlsServerName ?? '') === (desired.tlsServerName ?? '') &&
+    (current.tlsIdentityCaPem ?? '') === (desired.tlsIdentityCaPem ?? '') &&
+    (current.tlsIdentity ?? '') === (desired.tlsIdentity ?? '')
   );
 }
 

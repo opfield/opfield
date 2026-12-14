@@ -128,6 +128,12 @@ export interface RelaySecureLinkEgressConfig {
   tlsCaPem?: string;
   tlsServerName?: string;
   /**
+   * Database links to a TLS-enabled Redis or ClickHouse whose nodes serve a TLS opening: the connector originates TLS
+   * and accepts the leaf that chains to this CA with `tlsIdentity` as its common name. Older connectors ignore them.
+   */
+  tlsIdentityCaPem?: string;
+  tlsIdentity?: string;
+  /**
    * Database links: the daemon recreates the link's consumers without the host listener's ExtraHosts entry, so they
    * reach the alias through the connector. Set only once the egress listens for the route's generation (and on the
    * connector); absent while the egress is not ready and while reverting. Changing it keeps the route's generation.

@@ -1513,6 +1513,9 @@ export interface SecureLinkEgress {
   /** storage only: the connector originates TLS */
   tlsCaPem?: string;
   tlsServerName?: string;
+  /** Database links: the connector originates TLS to the leaf with this CA and common name (tls_identity). */
+  tlsIdentityCaPem?: string;
+  tlsIdentity?: string;
   /** uint64: relay_routes.generation (proto-loader accepts a number or a decimal string) */
   routeGeneration: number | string;
   /** The secure-link connector image, for a node without a proxy secure-link target binding to take it from. */
