@@ -11,6 +11,7 @@ import os
 import paramiko
 import pathlib
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -403,8 +404,15 @@ def restore(config):
     if config["engine"] == "postgres":
         artifact = next(artifact_dir.glob("*.dump"))
         target = config["restoreTarget"]
-        # pg_restore restores into a database only with -d; a checked name is never read as a connection string.
-        run(db_args(target, postgres_restore_tool(target, artifact)) + ["-d", postgres_database(target), "--no-owner", "--no-privileges", "--exit-on-error", str(artifact)], postgres_env(target))
+        tool = postgres_restore_tool(target, artifact)
+        entries = postgres_archive_entries(tool, artifact)
+        refuse_unsafe_postgres_entries(entries)
+        owner = postgres_restore_owner(target)
+        if owner:
+            restore_postgres_as_owner(config, target, tool, artifact, entries, owner)
+        else:
+            # pg_restore restores into a database only with -d; a checked name is never read as a connection string.
+            run(db_args(target, tool) + ["-d", postgres_database(target), "--no-owner", "--no-privileges", "--exit-on-error", str(artifact)], postgres_env(target))
         if target.get("managedDatabaseId"):
             transfer_postgres_ownership(target)
     elif config["engine"] == "redis":
@@ -439,6 +447,107 @@ $opfield$;
 
 def transfer_postgres_ownership(target):
     run(db_args(target, "psql") + ["-v", "ON_ERROR_STOP=1", "-Atq"], postgres_env(target), POSTGRES_OWNERSHIP_TRANSFER_SQL)
+
+
+# Languages whose code runs inside the database server's own sandbox. Any other language in a backup (plpython3u,
+# plperlu and the like) runs code as the server's operating system user, and an event trigger runs its function on
+# the DDL of every role: a restore refuses both rather than replay them.
+POSTGRES_TRUSTED_LANGUAGES = {"plpgsql", "sql", "plperl", "pltcl", "plv8"}
+POSTGRES_ARCHIVE_ENTRY = re.compile(r"^\d+;\s+\d+\s+\d+\s+(.*)$")
+
+
+def postgres_archive_entries(tool, artifact):
+    """The archive's table of contents as (line, description) pairs, as `pg_restore --list` prints them."""
+    entries = []
+    for line in str(run([tool, "--list", str(artifact)])).splitlines():
+        match = POSTGRES_ARCHIVE_ENTRY.match(line.strip())
+        if match:
+            entries.append((line, match.group(1)))
+    if not entries:
+        # Every archive pg_dump writes lists its settings at least; restoring by a list read from nothing would
+        # restore nothing.
+        raise BackupError("pg_restore listed no entries in the backup")
+    return entries
+
+
+def postgres_untrusted_language(name):
+    """plpython3u, plperlu, pltclu and the like: by convention an untrusted language's name ends in u."""
+    return name not in POSTGRES_TRUSTED_LANGUAGES and re.fullmatch(r"pl[a-z0-9]*u", name) is not None
+
+
+def refuse_unsafe_postgres_entries(entries):
+    for _, description in entries:
+        words = description.split()
+        if description.startswith("EVENT TRIGGER "):
+            raise BackupError("the backup contains an event trigger; Opfield does not restore event triggers")
+        if description.startswith("PROCEDURAL LANGUAGE ") and len(words) > 3 and words[3] not in POSTGRES_TRUSTED_LANGUAGES:
+            raise BackupError(f"the backup contains the untrusted language {words[3]}; Opfield does not restore it")
+        if description.startswith("EXTENSION ") and len(words) > 2 and postgres_untrusted_language(words[2]):
+            raise BackupError(f"the backup contains the untrusted language {words[2]}; Opfield does not restore it")
+
+
+POSTGRES_RESTORE_OWNER_SQL = "SELECT r.rolname, r.rolsuper FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.oid = d.datdba WHERE d.datname = pg_catalog.current_database()"
+
+
+def postgres_restore_owner(target):
+    """The owner a managed database's restore runs as: its application role. None when there is none to run as (an
+    external target, or a database still owned by the restoring account or by another superuser)."""
+    if not target.get("managedDatabaseId"):
+        return None
+    owner, _, superuser = str(run(db_args(target, "psql") + ["-Atqc", POSTGRES_RESTORE_OWNER_SQL], postgres_env(target))).strip().partition("|")
+    if not owner or superuser == "t" or owner == target.get("username"):
+        return None
+    return owner
+
+
+def postgres_identifier(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def postgres_literal(value):
+    return "'" + value.replace("'", "''") + "'"
+
+
+# Restored as the control account before the rest: they need it (extension scripts, schemas an extension lives in),
+# and run no code from the backup. Their objects are then handed to the database owner.
+POSTGRES_SETUP_ENTRIES = ("SCHEMA ", "EXTENSION ", "COMMENT - SCHEMA ", "COMMENT - EXTENSION ")
+
+
+def restore_postgres_as_owner(config, target, tool, artifact, entries, owner):
+    """Least privilege for a managed database: everything the backup defines (functions, indexes, constraints, data)
+    is restored by a short-lived login that is not a superuser, acting as the database owner, so code from the backup
+    runs with the owner's rights only. The login is removed afterwards."""
+    setup = [line for line, description in entries if description.startswith(POSTGRES_SETUP_ENTRIES)]
+    rest = [line for line, description in entries if not description.startswith(POSTGRES_SETUP_ENTRIES)]
+    database = postgres_database(target)
+    if setup:
+        setup_list = WORK / "restore-setup.list"; setup_list.write_text("\n".join(setup) + "\n")
+        run(db_args(target, tool) + ["-d", database, "--no-owner", "--no-privileges", "--exit-on-error", "-L", str(setup_list), str(artifact)], postgres_env(target))
+        transfer_postgres_ownership(target)
+    if not rest:
+        return
+    rest_list = WORK / "restore-objects.list"; rest_list.write_text("\n".join(rest) + "\n")
+    login = "opfield_restore_" + secrets.token_hex(8)
+    password = secrets.token_hex(24)
+    valid_seconds = int(config.get("limits", {}).get("timeoutSeconds", 3600)) + 600
+    run(db_args(target, "psql") + ["-v", "ON_ERROR_STOP=1", "-Atq"], postgres_env(target), (
+        "SET search_path = pg_catalog, pg_temp;\n"
+        f"CREATE ROLE {postgres_identifier(login)} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 2 PASSWORD {postgres_literal(password)};\n"
+        f"DO $opfield$ BEGIN EXECUTE pg_catalog.format('ALTER ROLE %I VALID UNTIL %L', {postgres_literal(login)}, (pg_catalog.now() + pg_catalog.make_interval(secs => {valid_seconds}))::text); END $opfield$;\n"
+        f"GRANT {postgres_identifier(owner)} TO {postgres_identifier(login)};\n"
+    ))
+    def drop_login():
+        run(db_args(target, "psql") + ["-v", "ON_ERROR_STOP=1", "-Atq"], postgres_env(target), (
+            "SET search_path = pg_catalog, pg_temp;\n"
+            f"SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE usename = {postgres_literal(login)};\n"
+            f"REASSIGN OWNED BY {postgres_identifier(login)} TO {postgres_identifier(owner)};\n"
+            f"DROP OWNED BY {postgres_identifier(login)};\n"
+            f"DROP ROLE {postgres_identifier(login)};\n"
+        ))
+
+    with cleanup_after(drop_login):
+        restorer = {**target, "username": login, "password": password}
+        run(db_args(restorer, tool) + ["-d", database, "--role", owner, "--no-owner", "--no-privileges", "--exit-on-error", "-L", str(rest_list), str(artifact)], postgres_env(restorer))
 
 
 def upload_artifacts(config, artifact_dir, engine_version):

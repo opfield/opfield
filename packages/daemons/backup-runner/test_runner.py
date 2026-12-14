@@ -210,6 +210,20 @@ class FileProtocolKeyTests(unittest.TestCase):
         runner.POSTGRES_TOOLS = original_tools
 
 
+POSTGRES_SETTINGS_TOC = "2; 0 0 ENCODING - ENCODING\n3; 0 0 STDSTRINGS - STDSTRINGS\n"
+
+
+def fake_postgres_run(toc=POSTGRES_SETTINGS_TOC, owner="app_owner|f"):
+    """`run` for a Postgres restore: the archive listing, the database owner, and empty output otherwise."""
+    def fake(args, env=None, input_text=None):
+        if "--list" in args:
+            return toc
+        if "-Atqc" in args:
+            return owner + "\n"
+        return ""
+    return fake
+
+
 class RestoreHardeningTests(unittest.TestCase):
     def test_managed_postgres_restore_hands_objects_to_the_database_owner(self):
         original_work = runner.WORK
@@ -228,17 +242,92 @@ class RestoreHardeningTests(unittest.TestCase):
             def download(_, __, local):
                 local.write_bytes(payload)
 
-            with patch.object(runner, "download", side_effect=download), patch.object(runner, "assert_empty_target"), patch.object(runner, "postgres_restore_tool", return_value="pg_restore"), patch.object(runner, "run") as ran:
+            with patch.object(runner, "download", side_effect=download), patch.object(runner, "assert_empty_target"), patch.object(runner, "postgres_restore_tool", return_value="pg_restore"), patch.object(runner, "run", side_effect=fake_postgres_run()) as ran:
                 runner.restore(config)
             statements = [call.args[2] for call in ran.call_args_list if len(call.args) > 2 and call.args[2]]
             self.assertTrue(any("REASSIGN OWNED BY" in statement for statement in statements))
             # External targets keep the restoring account as owner.
             ran.reset_mock()
             config["restoreTarget"].pop("managedDatabaseId")
-            with patch.object(runner, "download", side_effect=download), patch.object(runner, "assert_empty_target"), patch.object(runner, "postgres_restore_tool", return_value="pg_restore"), patch.object(runner, "run") as ran:
+            with patch.object(runner, "download", side_effect=download), patch.object(runner, "assert_empty_target"), patch.object(runner, "postgres_restore_tool", return_value="pg_restore"), patch.object(runner, "run", side_effect=fake_postgres_run()) as ran:
                 runner.restore(config)
             self.assertFalse(any(len(call.args) > 2 and call.args[2] for call in ran.call_args_list))
         runner.WORK = original_work
+
+    def postgres_restore_config(self, payload, managed=True):
+        target = {"host": "127.0.0.1", "port": 5432, "database": "app", "username": "gw_admin_x", "password": "pw"}
+        if managed:
+            target["managedDatabaseId"] = "m-1"
+        return {
+            "runId": "run-1",
+            "engine": "postgres",
+            "limits": {"timeoutSeconds": 3600},
+            "destination": {"provider": "s3"},
+            "restoreTarget": target,
+            "restoreArtifact": {"artifactKeys": ["owned/run-1/database.dump"], "fileChecksums": {"owned/run-1/database.dump": hashlib.sha256(payload).hexdigest()}},
+        }
+
+    def run_postgres_restore(self, config, payload, toc, owner="app_owner|f"):
+        original_work = runner.WORK
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                runner.WORK = pathlib.Path(directory)
+
+                def download(_, __, local):
+                    local.write_bytes(payload)
+
+                with patch.object(runner, "download", side_effect=download), patch.object(runner, "assert_empty_target"), patch.object(runner, "postgres_restore_tool", return_value="pg_restore"), patch.object(runner, "run", side_effect=fake_postgres_run(toc, owner)) as ran:
+                    runner.restore(config)
+                return ran
+        finally:
+            runner.WORK = original_work
+
+    def test_postgres_restore_refuses_event_triggers_and_untrusted_languages(self):
+        for entry in (
+            "210; 3466 16420 EVENT TRIGGER - audit_ddl app_owner",
+            "4; 2612 16386 PROCEDURAL LANGUAGE - plpython3u app_owner",
+            "2; 3079 16387 EXTENSION - plperlu ",
+        ):
+            for managed in (True, False):
+                with self.subTest(entry=entry, managed=managed):
+                    payload = b"dump"
+                    toc = "; Archive created at 2026-12-01\n3; 2615 2200 SCHEMA - public app_owner\n" + entry + "\n"
+                    with self.assertRaises(runner.BackupError):
+                        self.run_postgres_restore(self.postgres_restore_config(payload, managed), payload, toc)
+
+    def test_managed_postgres_restore_runs_as_a_temporary_login_acting_as_the_owner(self):
+        payload = b"dump"
+        toc = "\n".join((
+            "2; 3079 16387 EXTENSION - pgcrypto ",
+            "5; 1259 16400 TABLE public orders app_owner",
+            "6; 1255 16410 FUNCTION public touch() app_owner",
+            "7; 0 16400 TABLE DATA public orders app_owner",
+        )) + "\n"
+        ran = self.run_postgres_restore(self.postgres_restore_config(payload), payload, toc)
+        calls = [call.args for call in ran.call_args_list]
+        restores = [args[0] for args in calls if args[0][0] == "pg_restore" and "-d" in args[0]]
+        self.assertEqual(len(restores), 2)
+        setup, objects = restores
+        # Extensions as the control account, everything else as a non-superuser login acting as the owner.
+        self.assertIn("gw_admin_x", setup)
+        self.assertNotIn("--role", setup)
+        login = objects[objects.index("-U") + 1]
+        self.assertTrue(login.startswith("opfield_restore_"))
+        self.assertEqual(objects[objects.index("--role") + 1], "app_owner")
+        statements = [args[2] for args in calls if len(args) > 2 and args[2]]
+        created = next(statement for statement in statements if "CREATE ROLE" in statement)
+        self.assertIn("NOSUPERUSER", created)
+        self.assertIn(f'GRANT "app_owner" TO "{login}"', created)
+        self.assertTrue(any(f'DROP ROLE "{login}"' in statement for statement in statements))
+
+    def test_managed_postgres_restore_keeps_the_control_account_when_it_owns_the_database(self):
+        payload = b"dump"
+        toc = "5; 1259 16400 TABLE public orders gw_admin_x\n"
+        ran = self.run_postgres_restore(self.postgres_restore_config(payload), payload, toc, owner="gw_admin_x|t")
+        restores = [call.args[0] for call in ran.call_args_list if call.args[0][0] == "pg_restore" and "-d" in call.args[0]]
+        self.assertEqual(len(restores), 1)
+        self.assertNotIn("--role", restores[0])
+        self.assertNotIn("-L", restores[0])
 
     def test_clickhouse_restore_quotes_a_non_identifier_source_database(self):
         self.assertEqual(runner.quote_source_identifier("my-app"), "`my-app`")
