@@ -4,6 +4,8 @@ import type { DrizzleClient } from '@/db/client.js';
 import { appEnvironmentVariables } from '@/db/schema/index.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
+import { hasDockerResourceScope } from '@/modules/docker/docker-access-resource.service.js';
+import { envChangeRequiredScopes } from '@/modules/docker/docker-container-scope-requirements.js';
 import { DockerTaskService } from '@/modules/docker/docker-task.service.js';
 import type { CryptoService } from '@/services/crypto.service.js';
 import { APP_ENV_MANAGE_SCOPE, assertAppScope } from './app-access.js';
@@ -76,6 +78,9 @@ export class AppVariablesService {
     const previous = new Map(
       before.filter((row) => !row.secret).map((row) => [row.key, this.decrypt(row.encryptedValue)])
     );
+    await this.assertWorkloadExecutionAccess(actor, env.id, Object.fromEntries(previous), {
+      env: Object.fromEntries(variables.map(({ key, value }) => [key, value])),
+    });
     const changed = variables.filter(({ key, value }) => previous.get(key) !== value).map(({ key }) => key);
     const removed = [...previous.keys()].filter((key) => !keys.has(key));
     if (changed.length > 0 || removed.length > 0) {
@@ -146,6 +151,13 @@ export class AppVariablesService {
     if (secretKeys.size + variableKeys.size > APP_VARIABLE_MAX_KEYS) {
       throw new AppError(400, 'APP_VARIABLE_LIMIT', `An environment holds at most ${APP_VARIABLE_MAX_KEYS} keys`);
     }
+    const storedSecrets = Object.fromEntries(
+      before.filter((row) => row.secret).map((row) => [row.key, this.decrypt(row.encryptedValue)])
+    );
+    await this.assertWorkloadExecutionAccess(actor, env.id, storedSecrets, {
+      env: Object.fromEntries(set),
+      removeEnv: deleted,
+    });
     if (set.length > 0 || deleted.length > 0) {
       await this.db.transaction(async (tx) => {
         if (deleted.length > 0) {
@@ -218,6 +230,36 @@ export class AppVariablesService {
       error: task.error ?? null,
       completedAt: task.completedAt ?? null,
     };
+  }
+
+  /**
+   * The environment's values reach every workload in it. A loader or interpreter variable set to a new value changes
+   * what those workloads run, as a console session in them can (envChangeRequiredScopes): it needs
+   * docker:containers:console on each container and deployment of the environment, and docker:compose:manage on each
+   * Compose project. Removing one, or saving the same value again, needs nothing more.
+   */
+  private async assertWorkloadExecutionAccess(
+    actor: AppActor,
+    environmentId: string,
+    current: Record<string, string>,
+    change: { env?: Record<string, string>; removeEnv?: readonly string[] }
+  ): Promise<void> {
+    if (!envChangeRequiredScopes(current, change, { hostBinds: false }).includes('docker:containers:console')) return;
+    const scopes = [...actor.scopes];
+    for (const member of await this.layer.workloadMembers(environmentId)) {
+      const nodeId = member.nodeId ?? member.nodeIds[0] ?? '';
+      const allowed =
+        member.type === 'compose'
+          ? hasDockerResourceScope(scopes, 'docker:compose:manage', nodeId, member.id)
+          : hasDockerResourceScope(scopes, 'docker:containers:console', nodeId, member.scopeResourceId ?? '');
+      if (!allowed) {
+        throw new AppError(
+          403,
+          'APP_VARIABLE_CONSOLE_REQUIRED',
+          'A loader or interpreter variable changes what the workloads of this environment run: it needs docker:containers:console on each of them (docker:compose:manage on Compose projects)'
+        );
+      }
+    }
   }
 
   private async authorize(actor: AppActor, appId: string, environmentId: string) {

@@ -4,7 +4,7 @@ import type { DrizzleClient, DrizzleExecutor } from '@/db/client.js';
 import { appEnvironmentLayerState, appEnvironmentVariables } from '@/db/schema/index.js';
 import type { CryptoService } from '@/services/crypto.service.js';
 import { APP_FAMILY_TABLES, type AppFamily } from './app-families.js';
-import type { AppMembersReader } from './app-members.service.js';
+import type { AppMember, AppMembersReader } from './app-members.service.js';
 
 /** Kinds of workloads that receive an environment layer, and how their state rows are keyed. */
 export type LayerOwnerKind = 'container' | 'deployment' | 'compose';
@@ -197,12 +197,17 @@ export class AppEnvLayerService {
       .where(and(eq(appEnvironmentLayerState.ownerKind, kind), eq(appEnvironmentLayerState.ownerKey, ownerKey)));
   }
 
+  /** The containers, deployments and Compose projects of the environment: the workloads its values reach. */
+  async workloadMembers(environmentId: string): Promise<AppMember[]> {
+    return (await this.members.listMembers([environmentId])).filter(
+      (member) => member.type === 'container' || member.type === 'deployment' || member.type === 'compose'
+    );
+  }
+
   /** Workloads of the environment that have not received its current values yet. */
   async pendingWorkloads(environmentId: string, digest?: string): Promise<PendingWorkload[]> {
     const current = digest ?? (await this.resolveLayer(environmentId)).digest;
-    const workloads = (await this.members.listMembers([environmentId])).filter(
-      (member) => member.type === 'container' || member.type === 'deployment' || member.type === 'compose'
-    );
+    const workloads = await this.workloadMembers(environmentId);
     if (workloads.length === 0) return [];
     const keyed = workloads.map((member) => ({
       member,
