@@ -2,7 +2,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { enforceWorkspaceQuotas, measureWorkspaceWithinLimits, sandboxUlimits } from './workspace-policy.js';
+import {
+  enforceWorkspaceQuotas,
+  measureWorkspaceWithinLimits,
+  sandboxUlimits,
+  WORKSPACE_FULL_MEASURE_INTERVAL_MS,
+  WorkspaceMeasureSchedule,
+} from './workspace-policy.js';
 
 const created: string[] = [];
 
@@ -84,5 +90,73 @@ describe('sandbox workspace quotas', () => {
       { Name: 'fsize', Soft: 2 * 1024 * 1024 * 1024, Hard: 2 * 1024 * 1024 * 1024 },
       { Name: 'core', Soft: 0, Hard: 0 },
     ]);
+  });
+});
+
+describe('when sandbox workspaces are measured', () => {
+  const MiB = 1024 * 1024;
+
+  function measuredAt(schedule: WorkspaceMeasureSchedule, at: number, diskUsedBytes: number, headroomBytes: number) {
+    schedule.measured({ startedAt: at, finishedAt: at + 20, diskUsedBytes, headroomBytes });
+  }
+
+  it('measures within a second once the disk grows past the room a workspace had left', () => {
+    const schedule = new WorkspaceMeasureSchedule();
+    measuredAt(schedule, 0, 1000 * MiB, 100 * MiB);
+
+    expect(schedule.due(1_000, 1050 * MiB)).toBe(false);
+    expect(schedule.due(2_000, 1100 * MiB)).toBe(true);
+  });
+
+  it('measures every few seconds while the disk does not grow', () => {
+    const schedule = new WorkspaceMeasureSchedule();
+    measuredAt(schedule, 0, 1000 * MiB, 100 * MiB);
+
+    for (let at = 1_000; at < WORKSPACE_FULL_MEASURE_INTERVAL_MS; at += 1_000) {
+      expect(schedule.due(at, 1000 * MiB)).toBe(false);
+    }
+    expect(schedule.due(WORKSPACE_FULL_MEASURE_INTERVAL_MS, 1000 * MiB)).toBe(true);
+    expect(schedule.due(WORKSPACE_FULL_MEASURE_INTERVAL_MS, null)).toBe(true);
+  });
+
+  it('counts growth from the emptiest the disk was seen since the last measurement', () => {
+    const schedule = new WorkspaceMeasureSchedule();
+    measuredAt(schedule, 0, 1000 * MiB, 100 * MiB);
+
+    expect(schedule.due(1_000, 950 * MiB)).toBe(false);
+    expect(schedule.due(2_000, 1050 * MiB)).toBe(true);
+  });
+
+  it('brings a measurement forward only after four times as long as the last one took', () => {
+    const schedule = new WorkspaceMeasureSchedule();
+    schedule.measured({ startedAt: 0, finishedAt: 600, diskUsedBytes: 1000 * MiB, headroomBytes: MiB });
+
+    expect(schedule.due(1_000, 1100 * MiB)).toBe(false);
+    expect(schedule.due(2_400, 1100 * MiB)).toBe(true);
+  });
+
+  it('measures at the next check after a sandbox starts', () => {
+    const schedule = new WorkspaceMeasureSchedule();
+    measuredAt(schedule, 0, 1000 * MiB, 100 * MiB);
+
+    schedule.sandboxStarted();
+
+    expect(schedule.due(1_000, 1000 * MiB)).toBe(true);
+  });
+
+  it('reports the room each measured workspace has left', async () => {
+    const dir = await workspace({ 'a.bin': 64 * 1024 });
+    const rooms: number[] = [];
+
+    await enforceWorkspaceQuotas(
+      [{ containerId: 'c1', workspaceDir: dir, reservationBytes: 1024 * 1024 }],
+      vi.fn(async () => {}),
+      undefined,
+      (watched, measured) => rooms.push(watched.reservationBytes - measured.bytes)
+    );
+
+    expect(rooms).toHaveLength(1);
+    expect(rooms[0]).toBeGreaterThan(0);
+    expect(rooms[0]).toBeLessThanOrEqual(1024 * 1024 - 64 * 1024);
   });
 });

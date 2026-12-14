@@ -60,6 +60,8 @@ import {
   measureWorkspaceUsageBytes,
   remainingWorkspaceReservationBytes,
   sandboxUlimits,
+  WORKSPACE_DISK_CHECK_INTERVAL_MS,
+  WorkspaceMeasureSchedule,
 } from './workspace-policy.js';
 
 const logger = createChildLogger('SandboxRunner');
@@ -110,8 +112,6 @@ const LEGACY_WORKSPACE_RESERVATION_BYTES: Record<string, number> = {
   high: 5 * 1024 * 1024 * 1024,
 };
 const RECONCILE_INTERVAL_MS = 30_000;
-/** How often running sandboxes' workspaces are checked against their reservation. */
-const WORKSPACE_QUOTA_INTERVAL_MS = 5_000;
 const ARTIFACT_ROOT = '/workspace';
 const WORKSPACE_HOST_ROOT =
   process.env.SANDBOX_RUNNER_WORKSPACE_DIR ||
@@ -480,13 +480,20 @@ async function activeWorkspaceReservationBytes(): Promise<number> {
   return remainingBytes;
 }
 
+/** The size and the used bytes of the disk the workspaces are on. */
+async function workspaceDiskUsage(): Promise<{ totalBytes: number; usedBytes: number }> {
+  const filesystem = await fs.statfs(WORKSPACE_HOST_ROOT);
+  const blockSize = Number(filesystem.bsize);
+  return {
+    totalBytes: Number(filesystem.blocks) * blockSize,
+    usedBytes: (Number(filesystem.blocks) - Number(filesystem.bfree)) * blockSize,
+  };
+}
+
 async function assertWorkspaceAdmission(requestedReservationBytes: number): Promise<void> {
   try {
     await fs.mkdir(WORKSPACE_HOST_ROOT, { recursive: true, mode: 0o700 });
-    const filesystem = await fs.statfs(WORKSPACE_HOST_ROOT);
-    const blockSize = Number(filesystem.bsize);
-    const totalBytes = Number(filesystem.blocks) * blockSize;
-    const usedBytes = (Number(filesystem.blocks) - Number(filesystem.bfree)) * blockSize;
+    const { totalBytes, usedBytes } = await workspaceDiskUsage();
     const activeReservationBytes = await activeWorkspaceReservationBytes();
     const admission = evaluateWorkspaceAdmission({
       totalBytes,
@@ -585,15 +592,23 @@ const WORKSPACE_QUOTA_STOPPED_NOTE = '[sandbox] stopped: the workspace passed it
 /** Sandboxes the quota watch stopped, so their result can say why. */
 const workspaceQuotaStopped = new Set<string>();
 let workspaceQuotaSweepRunning = false;
+const workspaceMeasureSchedule = new WorkspaceMeasureSchedule();
 
 /**
  * Stops a running sandbox within seconds of its workspace passing the reservation (bytes or file count). The
- * workspace shares the host's disk, so admission alone does not bound what a running job writes.
+ * workspace shares the host's disk, so admission alone does not bound what a running job writes. Runs every
+ * second; the workspaces are measured when WorkspaceMeasureSchedule says so.
  */
 async function enforceRunningWorkspaceQuotas(): Promise<void> {
   if (workspaceQuotaSweepRunning) return;
   workspaceQuotaSweepRunning = true;
   try {
+    const startedAt = Date.now();
+    const diskUsedBytes = await workspaceDiskUsage()
+      .then((usage) => usage.usedBytes)
+      .catch(() => null);
+    if (!workspaceMeasureSchedule.due(startedAt, diskUsedBytes)) return;
+    let headroomBytes = Number.POSITIVE_INFINITY;
     const workspaces = [...workspaceDirs.entries()]
       .filter(([containerId]) => runningTimeouts.has(containerId) && !workspaceQuotaStopped.has(containerId))
       .map(([containerId, workspaceDir]) => ({
@@ -601,19 +616,28 @@ async function enforceRunningWorkspaceQuotas(): Promise<void> {
         workspaceDir,
         reservationBytes: workspaceReservations.get(containerId) ?? 0,
       }));
-    await enforceWorkspaceQuotas(workspaces, async (containerId) => {
-      workspaceQuotaStopped.add(containerId);
-      logger.warn('Stopping a sandbox whose workspace passed its reservation', { containerId });
-      await killContainerIfRunning(containerId).catch((error) => {
-        logger.warn('Failed to stop a sandbox over its workspace reservation', { containerId, error });
-      });
-    });
+    await enforceWorkspaceQuotas(
+      workspaces,
+      async (containerId) => {
+        workspaceQuotaStopped.add(containerId);
+        logger.warn('Stopping a sandbox whose workspace passed its reservation', { containerId });
+        await killContainerIfRunning(containerId).catch((error) => {
+          logger.warn('Failed to stop a sandbox over its workspace reservation', { containerId, error });
+        });
+      },
+      undefined,
+      (workspace, measured) => {
+        if (!measured.exceeded) headroomBytes = Math.min(headroomBytes, workspace.reservationBytes - measured.bytes);
+      }
+    );
+    workspaceMeasureSchedule.measured({ startedAt, finishedAt: Date.now(), diskUsedBytes, headroomBytes });
   } finally {
     workspaceQuotaSweepRunning = false;
   }
 }
 
 function scheduleKill(containerId: string, ttlSeconds: number): void {
+  workspaceMeasureSchedule.sandboxStarted();
   const timeout = setTimeout(() => {
     runningTimeouts.delete(containerId);
     killContainerIfRunning(containerId)
@@ -1234,7 +1258,7 @@ async function main(): Promise<void> {
     enforceRunningWorkspaceQuotas().catch((error) => {
       logger.warn('Sandbox workspace quota check failed', { error });
     });
-  }, WORKSPACE_QUOTA_INTERVAL_MS);
+  }, WORKSPACE_DISK_CHECK_INTERVAL_MS);
   workspaceQuotaTimer.unref();
 
   const shutdown = () => {

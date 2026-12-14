@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -85,9 +86,14 @@ export interface WorkspaceMeasurement {
   exceeded: boolean;
 }
 
+/** Entries measured between two yields to the event loop: a long walk does not hold up the runner's requests. */
+const MEASURE_ENTRIES_PER_YIELD = 2_000;
+
 /**
  * Measures a workspace and stops as soon as it is over `maxBytes` or holds more than `maxEntries` entries, so a
- * workspace filled with millions of files costs no more to check than one at the limit.
+ * workspace filled with millions of files costs no more to check than one at the limit. The directory reads and
+ * stats are synchronous (several times faster than one promise per entry), and the walk yields to the event loop
+ * every MEASURE_ENTRIES_PER_YIELD entries.
  */
 export async function measureWorkspaceWithinLimits(
   directory: string,
@@ -96,9 +102,10 @@ export async function measureWorkspaceWithinLimits(
   let bytes = 0;
   let entries = 0;
   let exceeded = false;
+  const yieldToRequests = () => new Promise<void>((resolve) => setImmediate(resolve));
 
   const walk = async (current: string): Promise<void> => {
-    const dirEntries = await fs.readdir(current, { withFileTypes: true });
+    const dirEntries = fsSync.readdirSync(current, { withFileTypes: true });
     for (const entry of dirEntries) {
       if (exceeded) return;
       entries += 1;
@@ -106,11 +113,16 @@ export async function measureWorkspaceWithinLimits(
         exceeded = true;
         return;
       }
+      if (entries % MEASURE_ENTRIES_PER_YIELD === 0) await yieldToRequests();
       const entryPath = path.join(current, entry.name);
-      const stat = await fs.lstat(entryPath).catch(() => null);
-      if (!stat) continue;
+      let stat: fsSync.Stats | undefined;
+      try {
+        stat = fsSync.lstatSync(entryPath);
+      } catch {
+        continue;
+      }
       if (stat.isDirectory()) {
-        await walk(entryPath);
+        await walk(entryPath).catch(() => {});
         continue;
       }
       if (stat.isFile()) {
@@ -141,7 +153,8 @@ export interface WatchedWorkspace {
 export async function enforceWorkspaceQuotas(
   workspaces: WatchedWorkspace[],
   stop: (containerId: string) => Promise<void>,
-  maxEntries = SANDBOX_WORKSPACE_MAX_ENTRIES
+  maxEntries = SANDBOX_WORKSPACE_MAX_ENTRIES,
+  onMeasured?: (workspace: WatchedWorkspace, measured: WorkspaceMeasurement) => void
 ): Promise<string[]> {
   const stopped: string[] = [];
   for (const workspace of workspaces) {
@@ -150,11 +163,59 @@ export async function enforceWorkspaceQuotas(
       maxBytes: workspace.reservationBytes,
       maxEntries,
     }).catch(() => null);
+    if (measured) onMeasured?.(workspace, measured);
     if (!measured?.exceeded) continue;
     await stop(workspace.containerId);
     stopped.push(workspace.containerId);
   }
   return stopped;
+}
+
+/** How often the runner looks at the disk the workspaces are on (one statfs call). */
+export const WORKSPACE_DISK_CHECK_INTERVAL_MS = 1_000;
+/** Every running sandbox's workspace is measured at least this often. */
+export const WORKSPACE_FULL_MEASURE_INTERVAL_MS = 5_000;
+/** A measurement brought forward waits this many times as long as the last one took, so measuring stays a small share. */
+const EARLY_MEASURE_GAP_FACTOR = 4;
+
+/**
+ * When to measure the running sandboxes' workspaces. Measuring walks every workspace, so it runs every
+ * WORKSPACE_FULL_MEASURE_INTERVAL_MS; in between, the disk the workspaces are on is looked at every second, and once
+ * it has grown by more than the smallest room any workspace had left at the last measurement, the measurement runs
+ * at once. A sandbox writing to its disk is then stopped within about a second of passing its reservation, while
+ * workspaces that do not grow cost one statfs a second. A measurement is brought forward at most once per
+ * EARLY_MEASURE_GAP_FACTOR times the duration of the last one.
+ */
+export class WorkspaceMeasureSchedule {
+  private lastStartedAt: number | null = null;
+  private lastDurationMs = 0;
+  /** The disk's used bytes when the last measurement started, lowered when the disk is seen emptier since. */
+  private baselineUsedBytes: number | null = null;
+  private headroomBytes = Number.POSITIVE_INFINITY;
+
+  constructor(private readonly fullIntervalMs = WORKSPACE_FULL_MEASURE_INTERVAL_MS) {}
+
+  /** Whether to measure now, given the disk's used bytes (null when they could not be read). */
+  due(now: number, diskUsedBytes: number | null): boolean {
+    if (this.lastStartedAt === null || now - this.lastStartedAt >= this.fullIntervalMs) return true;
+    if (diskUsedBytes === null || this.baselineUsedBytes === null) return false;
+    this.baselineUsedBytes = Math.min(this.baselineUsedBytes, diskUsedBytes);
+    if (now - this.lastStartedAt < this.lastDurationMs * EARLY_MEASURE_GAP_FACTOR) return false;
+    return diskUsedBytes - this.baselineUsedBytes >= this.headroomBytes;
+  }
+
+  /** A measurement ran: when, the disk's used bytes when it started, and the smallest room a workspace had left. */
+  measured(input: { startedAt: number; finishedAt: number; diskUsedBytes: number | null; headroomBytes: number }) {
+    this.lastStartedAt = input.startedAt;
+    this.lastDurationMs = Math.max(0, input.finishedAt - input.startedAt);
+    this.baselineUsedBytes = input.diskUsedBytes;
+    this.headroomBytes = Math.max(0, input.headroomBytes);
+  }
+
+  /** A sandbox started: its room is not known yet, so the next check measures. */
+  sandboxStarted(): void {
+    this.lastStartedAt = null;
+  }
 }
 
 /**
