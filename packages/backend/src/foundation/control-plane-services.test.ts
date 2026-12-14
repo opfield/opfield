@@ -134,7 +134,7 @@ describe('control-plane services in docker-compose.yml', () => {
     expect(service(patched, 'relay').networks).toEqual(['relay']);
     expect(service(patched, 'registry').networks).toEqual(['default', 'relay']);
     expect(service(patched, 'redis').command).toBe(
-      `redis-server --appendonly yes --requirepass ${DOLLAR}{REDIS_PASSWORD}`
+      `redis-server --appendonly yes --requirepass ${DOLLAR}{REDIS_PASSWORD} --maxmemory ${DOLLAR}{REDIS_MAXMEMORY:-1gb} --maxmemory-policy noeviction`
     );
     expect(patchCompose(patched)).toBe(patched);
   });
