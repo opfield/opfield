@@ -673,14 +673,20 @@ export class DomainsService extends DomainsServiceIngressGroups {
     return row;
   }
 
-  async updateDomain(id: string, input: UpdateDomainInput, userId: string) {
+  async updateDomain(
+    id: string,
+    input: UpdateDomainInput,
+    userId: string,
+    placementOptions: { allowSystemRoutes?: boolean } = {}
+  ) {
     let [existing] = await this.db.select().from(domains).where(eq(domains.id, id)).limit(1);
     if (!existing) throw new AppError(404, 'NOT_FOUND', 'Domain not found');
     if (input.ingressGroupId !== undefined && input.ingressGroupId !== existing.ingressGroupId) {
       await this.changeDomainIngressPlacement(
         id,
         { ingressGroupId: input.ingressGroupId, nginxNodeId: input.nginxNodeId },
-        userId
+        userId,
+        placementOptions
       );
       [existing] = await this.db.select().from(domains).where(eq(domains.id, id)).limit(1);
       if (!existing) throw new AppError(404, 'NOT_FOUND', 'Domain not found');

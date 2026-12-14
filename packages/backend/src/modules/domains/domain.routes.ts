@@ -21,6 +21,7 @@ import {
   assertCanPreviewDomainDestination,
   assertDomainCreationOnGroup,
   assertDomainPlacementAccess,
+  domainPlacementOptions,
 } from '@/modules/ingress-groups/ingress-group-operations.js';
 import {
   CreateResourceFolderSchema,
@@ -342,7 +343,12 @@ domainRoutes.openapi({ ...updateDomainRoute, middleware: requireScopeForResource
   if (input.ingressGroupId !== undefined)
     await assertDomainPlacementAccess(c.get('effectiveScopes') || [], c.req.param('id')!, input);
   try {
-    const domain = await domainsService.updateDomain(c.req.param('id')!, input, user.id);
+    const domain = await domainsService.updateDomain(
+      c.req.param('id')!,
+      input,
+      user.id,
+      domainPlacementOptions(c.get('effectiveScopes') || [])
+    );
     return c.json({ data: domain });
   } catch (err) {
     if (err instanceof AppError) {
@@ -458,7 +464,14 @@ domainRoutes.openapi(
     const id = c.req.param('id')!;
     const input = DomainIngressPlacementSchema.parse(await c.req.json());
     await assertDomainPlacementAccess(c.get('effectiveScopes') || [], id, input);
-    const data = await container.resolve(DomainsService).changeDomainIngressPlacement(id, input, c.get('user')!.id);
+    const data = await container
+      .resolve(DomainsService)
+      .changeDomainIngressPlacement(
+        id,
+        input,
+        c.get('user')!.id,
+        domainPlacementOptions(c.get('effectiveScopes') || [])
+      );
     return c.json({ data });
   }
 );
@@ -504,12 +517,15 @@ domainRoutes.openapi(
           folderId: folderId ?? null,
         },
         user.id,
-        user.email
+        user.email,
+        { scopes: c.get('effectiveScopes') || [] }
       );
       // Like every other certificate creation: the issuer keeps sight of the new certificate.
       await grantCreatedResourcePermissions(user.id, 'ssl:cert', cert.certificate.id, { folderId: folderId ?? null });
       return c.json({ data: cert }, 201);
     } catch (err) {
+      // A refused name and the per-name order limit keep their own status.
+      if (err instanceof AppError && (err.statusCode === 403 || err.statusCode === 429)) throw err;
       return c.json({ code: 'CERT_ERROR', message: domainFailureText(err, 'Failed to issue cert') }, 400);
     }
   }

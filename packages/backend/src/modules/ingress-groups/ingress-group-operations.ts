@@ -146,8 +146,8 @@ export async function convertRouteToIngressGroupFor(actor: IngressGroupActor, id
 }
 
 /**
- * Places an existing domain (and its routes) on the group: domains:edit on it, view of the group and domains:create
- * on every member.
+ * Places an existing domain (and its routes) on the group: domains:edit on it, view of the group, and the checks of an
+ * ingress migration for everything that moves with it (assertDomainJoinAccess).
  */
 export async function convertDomainToIngressGroupFor(actor: IngressGroupActor, id: string, domainId: string) {
   if (!hasScope(actor.scopes, `domains:edit:${domainId}`)) {
@@ -156,21 +156,60 @@ export async function convertDomainToIngressGroupFor(actor: IngressGroupActor, i
     });
   }
   await requirePlaceableGroup(actor.scopes, id);
-  const group = await service().getSummary(id);
-  const domain = await container.resolve(DomainsService).getDomain(domainId);
-  assertCanPlaceOnMembers(
-    actor.scopes,
-    'domains:create',
-    domain.folderId ?? null,
-    group.members.map((member) => member.nodeId)
-  );
+  await assertDomainJoinAccess(actor.scopes, domainId, id);
   await requireGroupEntitlement();
-  return service().convertDomain(domainId, { ingressGroupId: id }, actor.userId);
+  return service().convertDomain(domainId, { ingressGroupId: id }, actor.userId, domainPlacementOptions(actor.scopes));
+}
+
+/** What a caller's scopes allow a domain placement change to move: system routes need admin:system. */
+export function domainPlacementOptions(scopes: readonly string[]): { allowSystemRoutes: boolean } {
+  return { allowSystemRoutes: hasScope(scopes, 'admin:system') };
+}
+
+/**
+ * A domain joining an ingress group moves every domain and route that shares a route with it (the closure an ingress
+ * migration moves) onto every member, so the caller needs what migrateIngress needs for each of them: domains:edit
+ * on each domain and domains:create on every member for its folder, proxy:edit on each route and proxy:create on
+ * every member for its folder, and admin:system for a system route.
+ */
+export async function assertDomainJoinAccess(
+  scopes: readonly string[],
+  domainId: string,
+  ingressGroupId: string
+): Promise<void> {
+  const closure = await container.resolve(DomainsService).ingressPlacementClosure(domainId);
+  const members = await service().memberNodeIds(ingressGroupId);
+  for (const domain of closure.domains) {
+    if (!hasScope(scopes, `domains:edit:${domain.id}`)) {
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'Moving a domain onto an ingress group needs domains:edit on every domain that moves with it',
+        {
+          requiredScope: `domains:edit:${domain.id}`,
+        }
+      );
+    }
+    assertCanPlaceOnMembers(scopes, 'domains:create', domain.folderId ?? null, members);
+  }
+  for (const host of closure.hosts) {
+    if (host.isSystem && !hasScope(scopes, 'admin:system')) {
+      throw new AppError(403, 'FORBIDDEN', 'Moving system routes requires admin:system scope', {
+        requiredScope: 'admin:system',
+      });
+    }
+    if (!hasScope(scopes, `proxy:edit:${host.id}`)) {
+      throw new AppError(403, 'FORBIDDEN', `Missing required scope: proxy:edit:${host.id}`, {
+        requiredScope: `proxy:edit:${host.id}`,
+      });
+    }
+    assertCanPlaceOnMembers(scopes, 'proxy:create', host.folderId ?? null, members);
+  }
 }
 
 /**
  * Moving a domain onto an ingress group places it (and its routes) on every member: the caller must be able to view
- * the group, domains:create must cover each member, and the entitlement is required. Moving it back to one member
+ * the group, pass assertDomainJoinAccess for everything that moves, and the entitlement is required. Moving it back to one member
  * node only shrinks the runtime, and keeping the group it is on changes nothing: neither needs any of it.
  */
 export async function assertDomainPlacementAccess(
@@ -182,8 +221,7 @@ export async function assertDomainPlacementAccess(
   const domain = await container.resolve(DomainsService).getDomain(domainId);
   if (domain.ingressGroupId === input.ingressGroupId) return;
   await requirePlaceableGroup(scopes, input.ingressGroupId);
-  const members = await service().memberNodeIds(input.ingressGroupId);
-  assertCanPlaceOnMembers(scopes, 'domains:create', domain.folderId ?? null, members);
+  await assertDomainJoinAccess(scopes, domainId, input.ingressGroupId);
   await requireGroupEntitlement();
 }
 

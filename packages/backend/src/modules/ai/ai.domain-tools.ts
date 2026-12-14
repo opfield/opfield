@@ -22,6 +22,7 @@ import {
   assertCanPreviewDomainDestination,
   assertDomainCreationOnGroup,
   assertDomainPlacementAccess,
+  domainPlacementOptions,
 } from '@/modules/ingress-groups/ingress-group-operations.js';
 import { SSLService } from '@/modules/ssl/ssl.service.js';
 import { SSLCertificateFolderService } from '@/modules/ssl/ssl-certificate-folders.service.js';
@@ -140,7 +141,7 @@ async function manageDomain(context: DomainToolContext, user: User, a: Record<st
     });
     // Like PUT /domains/{id}: moving onto an ingress group needs domains:create on every member.
     if (input.ingressGroupId !== undefined) await assertDomainPlacementAccess(user.scopes, domainId, input);
-    return context.domainsService.updateDomain(domainId, input, user.id);
+    return context.domainsService.updateDomain(domainId, input, user.id, domainPlacementOptions(user.scopes));
   }
   if (a.operation === 'check_dns') {
     context.ensureToolScopeForResource(user, 'domains:edit', domainId);
@@ -181,7 +182,8 @@ async function manageDomain(context: DomainToolContext, user: User, a: Record<st
         folderId: folderId ?? null,
       },
       user.id,
-      user.email
+      user.email,
+      { scopes: user.scopes }
     );
     // Mirrors the REST route: the issuer keeps sight of the new certificate.
     await grantCreatedResourcePermissions(user.id, 'ssl:cert', result.certificate.id, { folderId: folderId ?? null });

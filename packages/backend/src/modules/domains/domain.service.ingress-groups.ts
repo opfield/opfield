@@ -260,7 +260,13 @@ export abstract class DomainsServiceIngressGroups extends DomainsServiceRuntime 
    * the new members first (the domain's current node, which must be a member, keeps serving), then DNS gets the
    * members' union. Leaving: DNS first, then the routes leave the other members.
    */
-  async changeDomainIngressPlacement(id: string, input: DomainIngressPlacementInput, userId: string) {
+  async changeDomainIngressPlacement(
+    id: string,
+    input: DomainIngressPlacementInput,
+    userId: string,
+    /** allowSystemRoutes: the caller holds admin:system, so system routes in the closure may join (as migrateIngress). */
+    options: { allowSystemRoutes?: boolean } = {}
+  ) {
     if (!this.proxyService) throw new AppError(503, 'PROXY_SERVICE_UNAVAILABLE', 'Route service is unavailable');
     const closure = await this.ingressPlacementClosure(id);
     const root = closure.domains.find((row) => row.id === id)!;
@@ -311,6 +317,10 @@ export abstract class DomainsServiceIngressGroups extends DomainsServiceRuntime 
           { nodeIds: missing, ingressGroupId: group.group.id }
         );
       }
+      const allowSystemNodeMove = options.allowSystemRoutes === true;
+      if (!allowSystemNodeMove && closure.hosts.some((host) => host.isSystem)) {
+        throw new AppError(403, 'FORBIDDEN', 'Moving system routes requires admin:system scope');
+      }
       const moved: string[] = [];
       try {
         for (const host of closure.hosts) {
@@ -318,7 +328,7 @@ export abstract class DomainsServiceIngressGroups extends DomainsServiceRuntime 
             host.id,
             { ingressGroupId: group.group.id, nodeId: null },
             userId,
-            { skipDomainNodeValidation: true, allowSystemNodeMove: true }
+            { skipDomainNodeValidation: true, allowSystemNodeMove }
           );
           moved.push(host.id);
         }
@@ -328,7 +338,7 @@ export abstract class DomainsServiceIngressGroups extends DomainsServiceRuntime 
           await this.proxyService
             .changeRoutePlacement(hostId, { ingressGroupId: null, nodeId: previous.nodeId }, userId, {
               skipDomainNodeValidation: true,
-              allowSystemNodeMove: true,
+              allowSystemNodeMove,
             })
             .catch((rollbackError) =>
               logger.error('Failed to move a route back after a failed domain conversion', {
@@ -412,7 +422,7 @@ export abstract class DomainsServiceIngressGroups extends DomainsServiceRuntime 
   }
 
   /** A domain with every registered domain and route that shares a route with it (they move together). */
-  protected async ingressPlacementClosure(id: string) {
+  async ingressPlacementClosure(id: string) {
     const [allDomains, allHosts] = await Promise.all([
       this.db.select().from(domains),
       this.db
@@ -421,6 +431,8 @@ export abstract class DomainsServiceIngressGroups extends DomainsServiceRuntime 
           domainNames: proxyHosts.domainNames,
           nodeId: proxyHosts.nodeId,
           ingressGroupId: proxyHosts.ingressGroupId,
+          folderId: proxyHosts.folderId,
+          isSystem: proxyHosts.isSystem,
         })
         .from(proxyHosts),
     ]);

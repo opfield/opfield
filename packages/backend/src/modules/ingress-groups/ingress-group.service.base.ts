@@ -170,8 +170,9 @@ export class IngressGroupServiceBase {
   async convertDomain(
     domainId: string,
     target: { ingressGroupId: string | null; nginxNodeId?: string },
-    userId: string
+    userId: string,
+    options: { allowSystemRoutes?: boolean } = {}
   ) {
-    return this.requireDomains().changeDomainIngressPlacement(domainId, target, userId);
+    return this.requireDomains().changeDomainIngressPlacement(domainId, target, userId, options);
   }
 }
