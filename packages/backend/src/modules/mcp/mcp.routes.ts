@@ -5,12 +5,22 @@ import { container } from '@/container.js';
 import type { AppEnv } from '@/types.js';
 import { buildMcpAccessInstructions, isMcpInitializeRequest } from './mcp-access.js';
 import { mcpAuthMiddleware } from './mcp-auth.middleware.js';
+import { BoundedSessionMap } from './mcp-session-cache.js';
 import { createMcpServer } from './mcp-server.factory.js';
 import { McpSettingsService } from './mcp-settings.service.js';
 
 export const mcpRoutes = new Hono<AppEnv>();
 const MCP_ROUTE_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
-const issuedMcpSessions = new Map<string, number>();
+/** Issued session ids: bounded in total and per token, the least recently used dropped first, expired by a timer. */
+const MCP_ROUTE_SESSIONS_MAX = 10_000;
+const MCP_ROUTE_SESSIONS_PER_TOKEN_MAX = 256;
+const MCP_SESSION_KEY_SEPARATOR = ':session:';
+const issuedMcpSessions = new BoundedSessionMap<true>({
+  ttlMs: MCP_ROUTE_SESSION_TTL_MS,
+  maxEntries: MCP_ROUTE_SESSIONS_MAX,
+  maxPerGroup: MCP_ROUTE_SESSIONS_PER_TOKEN_MAX,
+  groupOf: (key) => key.slice(0, Math.max(0, key.indexOf(MCP_SESSION_KEY_SEPARATOR))),
+});
 
 function mcpSessionIdFromRequest(request: Request): string | undefined {
   const value = request.headers.get('mcp-session-id')?.trim();
@@ -22,29 +32,18 @@ function mcpRouteAuthKey(auth: { tokenId: string; tokenPrefix: string; authType?
 }
 
 function mcpRouteSessionKey(authKey: string, sessionId: string): string {
-  return `${authKey}:session:${sessionId}`;
-}
-
-function cleanupIssuedMcpSessions(now = Date.now()): void {
-  for (const [key, lastAccessAt] of issuedMcpSessions) {
-    if (now - lastAccessAt > MCP_ROUTE_SESSION_TTL_MS) {
-      issuedMcpSessions.delete(key);
-    }
-  }
+  return `${authKey}${MCP_SESSION_KEY_SEPARATOR}${sessionId}`;
 }
 
 function acceptedMcpSessionId(authKey: string, request: Request): string | undefined {
-  cleanupIssuedMcpSessions();
   const sessionId = mcpSessionIdFromRequest(request);
   if (!sessionId) return undefined;
-  const key = mcpRouteSessionKey(authKey, sessionId);
-  if (!issuedMcpSessions.has(key)) return undefined;
-  issuedMcpSessions.set(key, Date.now());
-  return sessionId;
+  // A read counts as use: the session stays for another TTL.
+  return issuedMcpSessions.get(mcpRouteSessionKey(authKey, sessionId)) ? sessionId : undefined;
 }
 
 function rememberIssuedMcpSession(authKey: string, sessionId: string): void {
-  issuedMcpSessions.set(mcpRouteSessionKey(authKey, sessionId), Date.now());
+  issuedMcpSessions.set(mcpRouteSessionKey(authKey, sessionId), true);
 }
 
 function withMcpSessionHeader(response: Response, sessionId: string): Response {

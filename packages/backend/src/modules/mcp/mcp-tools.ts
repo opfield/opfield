@@ -23,6 +23,7 @@ import {
   mcpToolListing,
   runMcpToolIdempotently,
 } from './mcp-idempotency.js';
+import { BoundedSessionMap } from './mcp-session-cache.js';
 import type { McpAuthContext } from './mcp-types.js';
 
 /**
@@ -98,7 +99,15 @@ interface McpDiscoveryState {
   lastAccessAt: number;
 }
 
-const mcpDiscoveryStates = new Map<string, McpDiscoveryState>();
+/** Discovery states of tokens and their sessions: bounded in size and per token, expired by a timer. */
+const MCP_DISCOVERY_STATES_MAX = 10_000;
+const MCP_DISCOVERY_STATES_PER_TOKEN_MAX = 256;
+const mcpDiscoveryStates = new BoundedSessionMap<McpDiscoveryState>({
+  ttlMs: MCP_DISCOVERY_STATE_TTL_MS,
+  maxEntries: MCP_DISCOVERY_STATES_MAX,
+  maxPerGroup: MCP_DISCOVERY_STATES_PER_TOKEN_MAX,
+  groupOf: (key) => key.split(':session:')[0] ?? key,
+});
 
 function toolNamesForCategories(categories: string[]): string[] {
   const categorySet = new Set(categories);
@@ -323,14 +332,6 @@ function hasToolScopeForArgs(scopes: string[], tool: AIToolDefinition, args: Rec
   return hasAIToolCallScope(scopes, tool, args);
 }
 
-function cleanupMcpDiscoveryStates(now = Date.now()): void {
-  for (const [key, state] of mcpDiscoveryStates) {
-    if (now - state.lastAccessAt > MCP_DISCOVERY_STATE_TTL_MS) {
-      mcpDiscoveryStates.delete(key);
-    }
-  }
-}
-
 function mcpDiscoveryStateKey(auth: McpAuthContext): string {
   const authKey = [
     auth.authType ?? 'unknown',
@@ -351,7 +352,6 @@ function mcpIssuedSessionStateKey(auth: McpAuthContext): string | undefined {
 }
 
 function getMcpDiscoveryState(auth: McpAuthContext): McpDiscoveryState {
-  cleanupMcpDiscoveryStates();
   const key = mcpDiscoveryStateKey(auth);
   const existing = mcpDiscoveryStates.get(key);
   if (existing) {
