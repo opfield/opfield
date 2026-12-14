@@ -38,6 +38,7 @@ import {
   LeaseVoterSightings,
   leaseReportOversized,
   loadLeasePolicyVoting,
+  leaseObservationInBounds,
   trustedLeaseCandidates,
 } from './lease-report-trust.js';
 import { pendingLeaseTakeover, persistPendingLeaseTakeover } from './lease-takeover-audit.js';
@@ -397,23 +398,27 @@ export class AvailabilityLeaseReports {
           )
         )
         .for('update');
-      const candidates = trustedLeaseCandidates(input.candidates, stored ?? null, (holderId) =>
-        this.voterSightings.corroborated(keyOf(policyId, slot), holderId, state.quorumSets ?? [], input.now.getTime())
-      );
+      const support = (holderId: string) =>
+        this.voterSightings.corroborated(keyOf(policyId, slot), holderId, state.quorumSets ?? [], input.now.getTime());
+      // A ballot stored before reports were bounded, far from what the voters report now, does not hold them back.
+      const current = leaseObservationInBounds(stored ?? null, [
+        ...new Set(input.candidates.map((candidate) => candidate.holderId)),
+      ].map(support));
+      const candidates = trustedLeaseCandidates(input.candidates, current, support);
       if (!stored && candidates.length === 0) return null;
-      const previous: LeaseObservationState | null = stored
+      const previous: LeaseObservationState | null = current
         ? {
-            holderId: stored.holderId,
-            ballot: stored.ballot,
-            epoch: stored.epoch,
-            manifestVersion: stored.manifestVersion,
-            source: stored.source,
-            sourceId: stored.sourceId,
-            observedAt: stored.observedAt,
-            holderSince: stored.holderSince,
-            lastHolderId: stored.lastHolderId,
-            claimants: stored.claimants,
-            stateHash: stored.stateHash,
+            holderId: current.holderId,
+            ballot: current.ballot,
+            epoch: current.epoch,
+            manifestVersion: current.manifestVersion,
+            source: current.source,
+            sourceId: current.sourceId,
+            observedAt: current.observedAt,
+            holderSince: current.holderSince,
+            lastHolderId: current.lastHolderId,
+            claimants: current.claimants,
+            stateHash: current.stateHash,
           }
         : null;
       const { next, change } = mergeLeaseObservation(previous, { ...input, candidates });

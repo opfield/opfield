@@ -61,6 +61,30 @@ export function leaseBallotStepAllowed(
   return round <= known || round - known <= LEASE_MAX_BALLOT_JUMP;
 }
 
+/**
+ * The stored observation of a key as reports are measured against it. A record stored before reports were bounded
+ * (2.13.10) may carry a ballot no report could bring today: one that is not a canonical ballot, or one more than
+ * LEASE_MAX_BALLOT_JUMP above the ballot a voter majority reports for the key now (`supports`, one per reported
+ * holder; null where the voters do not corroborate it). Such a ballot is read as none, so the voters' reports apply
+ * again and the row takes their ballot at its next write. A stored ballot the voters are near, or one no voter
+ * majority reports against, stays as it is: a live lease reads as before.
+ */
+export function leaseObservationInBounds<T extends { ballot: DockerAvailabilityLeaseBallot | null }>(
+  stored: T | null,
+  supports: Array<DockerAvailabilityLeaseBallot | null>
+): T | null {
+  if (!stored?.ballot) return stored;
+  if (!wellFormedLeaseBallot(stored.ballot)) return { ...stored, ballot: null };
+  const round = uint64(stored.ballot.round)!;
+  const highest = supports.reduce<bigint | null>((max, support) => {
+    const value = support && wellFormedLeaseBallot(support) ? uint64(support.round) : null;
+    return value !== null && (max === null || value > max) ? value : max;
+  }, null);
+  return highest !== null && round > highest && round - highest > LEASE_MAX_BALLOT_JUMP
+    ? { ...stored, ballot: null }
+    : stored;
+}
+
 type Strings = Array<string | undefined | null>;
 
 function tooLong(values: Strings, limit: number): boolean {

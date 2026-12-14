@@ -301,6 +301,48 @@ describe.skipIf(!url)('availability set leases on disposable PostgreSQL', () => 
     expect(await service.observeSet(setId)).toMatchObject({ holderMemberId: memberIds[0], holderNodeId: nodeIds[0] });
   });
 
+  it('takes the voters\' ballot over a stored one far above it, keeping the holder and telling no one of a change', async () => {
+    controller.holderChanged.mockClear();
+    const top = { round: '18446744073709551615', incarnation: '1', proposerId: nodeIds[0]! };
+    // As a record stored before reports were bounded may be.
+    await q('update docker_availability_lease_observations set ballot = $2 where policy_id = $1', [
+      leasePolicyId,
+      JSON.stringify(top),
+    ]);
+    const live = { round: '4', incarnation: '1', proposerId: nodeIds[0]! };
+    const accepted = (nodeId: string) =>
+      report(nodeId, {
+        acceptor: [
+          {
+            policyId: leasePolicyId,
+            slot: 0,
+            state: 'held',
+            holderId: nodeIds[0]!,
+            reservedFor: '',
+            promised: live,
+            committed: live,
+            epoch: '1',
+            manifestVersion: '1',
+            gateOpen: true,
+            gateHolderId: nodeIds[0]!,
+            gateBallot: live,
+          },
+        ],
+      });
+    await at(1_000, async () => {
+      await service.ingestDaemonReport(nodeIds[1]!, 'databases', accepted(nodeIds[1]!));
+      await service.ingestDaemonReport(nodeIds[2]!, 'databases', accepted(nodeIds[2]!));
+      await service.ingestDaemonReport(nodeIds[0]!, 'databases', holding(nodeIds[0]!, 4, 1));
+    });
+    const { rows } = await q(
+      'select holder_id, ballot from docker_availability_lease_observations where policy_id = $1',
+      [leasePolicyId]
+    );
+    expect(rows).toEqual([{ holder_id: nodeIds[0], ballot: live }]);
+    expect(controller.holderChanged).not.toHaveBeenCalled();
+    expect(await service.observeSet(setId)).toMatchObject({ holderMemberId: memberIds[0], holderNodeId: nodeIds[0] });
+  });
+
   it('audits a failover once on the database, dated at the takeover, and tells the set controller', async () => {
     controller.holderChanged.mockClear();
     // C-4: the members' last reports give the lost-range estimate at takeover.

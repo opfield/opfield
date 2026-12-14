@@ -6,6 +6,7 @@ import {
   LEASE_SIGHTING_TTL_MS,
   LeaseVoterSightings,
   leaseBallotStepAllowed,
+  leaseObservationInBounds,
   leaseReportOversized,
   trustedLeaseCandidates,
 } from './lease-report-trust.js';
@@ -135,5 +136,47 @@ describe('LatestReportQueue', () => {
     release();
     expect(await Promise.all([first, third])).toEqual(['first', 'third']);
     expect(order).toEqual(['first', 'other', 'third']);
+  });
+});
+
+describe('stored lease observations from before reports were bounded', () => {
+  const stored = (round: string, holderId = 'node-1') => ({ holderId, ballot: ballot(round, holderId) });
+
+  it('reads a stored ballot far above what the voters report now as none', () => {
+    expect(leaseObservationInBounds(stored(TOP), [ballot('12', 'node-1')])).toEqual({ holderId: 'node-1', ballot: null });
+    expect(leaseObservationInBounds(stored('4294967309'), [null, ballot('12', 'node-2')])).toEqual({
+      holderId: 'node-1',
+      ballot: null,
+    });
+  });
+
+  it('reads a stored ballot that is no canonical ballot as none', () => {
+    expect(leaseObservationInBounds(stored('012'), [])).toEqual({ holderId: 'node-1', ballot: null });
+    expect(leaseObservationInBounds(stored('18446744073709551616'), [])).toEqual({ holderId: 'node-1', ballot: null });
+    expect(
+      leaseObservationInBounds({ holderId: 'node-1', ballot: { round: '5', incarnation: '1', proposerId: 'x'.repeat(129) } }, [])
+    ).toMatchObject({ ballot: null });
+  });
+
+  it('keeps a live lease as it is: a ballot near the voters, above them within bounds, or with no voter majority', () => {
+    const live = stored('40');
+    expect(leaseObservationInBounds(live, [ballot('38', 'node-1')])).toBe(live);
+    expect(leaseObservationInBounds(stored('4294967306'), [ballot('10', 'node-1')])).toEqual(stored('4294967306'));
+    // A lease whose rounds were pushed high long ago and run on from there is live too: its voters report it high.
+    expect(leaseObservationInBounds(stored(TOP), [ballot('18446744073709551000', 'node-1')])).toEqual(stored(TOP));
+    // Nothing to measure against: no voter majority reports the key.
+    expect(leaseObservationInBounds(stored(TOP), [null])).toEqual(stored(TOP));
+    expect(leaseObservationInBounds(stored(TOP), [])).toEqual(stored(TOP));
+    expect(leaseObservationInBounds(null, [ballot('1', 'node-1')])).toBeNull();
+    expect(leaseObservationInBounds({ holderId: null, ballot: null }, [ballot('1', 'node-1')])).toEqual({
+      holderId: null,
+      ballot: null,
+    });
+  });
+
+  it('lets the voters\' reports apply again once a far stored ballot is read as none', () => {
+    const current = leaseObservationInBounds(stored(TOP), [ballot('12', 'node-1')]);
+    const candidates = [{ source: 'daemon', holderId: 'node-1', ballot: ballot('13', 'node-1') }];
+    expect(trustedLeaseCandidates(candidates, current, () => null)).toEqual(candidates);
   });
 });
