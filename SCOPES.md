@@ -460,6 +460,7 @@ OAuth consent leaves high-risk scopes unchecked by default. The user must explic
 | `admin:audit` | Can read audit history. |
 | `audit:siem:manage` | Can configure authenticated SIEM endpoints and replay failed audit exports. |
 | `admin:details:certificates` | Can view internal system PKI and SSL certificates. |
+| `diagnostics:logs` | Can read Opfield's own logs, including error stacks. |
 | `admin:update` | Can check for and apply Opfield/daemon updates. |
 | `admin:system` | Protected system administration: deleted-user restore, MFA reset, relay control, configuration export, and changing the identity-trust settings: SMTP and the email transport, the OIDC provider, the public URL, relaxing OIDC verified-email enforcement, OIDC user auto-creation and its default group, the sign-in methods, the MFA grace period, the absolute session lifetime, client IP trust (Settings > Network) and the outbound webhook policy. Resubmitting their current values needs only `settings:opfield:edit`. |
 | `admin:users` | Can create, reconfigure, block, and delete users and revoke their sessions. |

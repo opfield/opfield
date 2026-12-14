@@ -23,6 +23,8 @@ const HIGH_IMPACT_SCOPES = [
   'logs:tokens:manage',
   'integrations:ssh:manage',
   'integrations:cloudflare:manage',
+  // Joined in v2.14: diagnostics logs carry error stacks.
+  'diagnostics:logs',
 ];
 const EVERYDAY_SCOPES = ['proxy:view', 'pki:cert:view', 'notifications:webhooks:view', 'nodes:details'];
 
