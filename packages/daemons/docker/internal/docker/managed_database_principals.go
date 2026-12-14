@@ -150,25 +150,25 @@ DECLARE
   database_name text := %s;
   schema_name name;
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = reader AND rolsuper) THEN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = reader AND rolsuper) THEN
     RAISE EXCEPTION 'query principal %% is an existing superuser', reader;
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = reader) THEN
-    EXECUTE format('CREATE ROLE %%I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS PASSWORD %%L', reader, reader_password);
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = reader) THEN
+    EXECUTE pg_catalog.format('CREATE ROLE %%I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS PASSWORD %%L', reader, reader_password);
   ELSE
-    EXECUTE format('ALTER ROLE %%I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS PASSWORD %%L', reader, reader_password);
+    EXECUTE pg_catalog.format('ALTER ROLE %%I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS PASSWORD %%L', reader, reader_password);
   END IF;
-  EXECUTE format('ALTER ROLE %%I SET default_transaction_read_only = on', reader);
-  EXECUTE format('GRANT CONNECT ON DATABASE %%I TO %%I', database_name, reader);
-  IF current_setting('server_version_num')::int >= 140000 THEN
-    EXECUTE format('GRANT pg_read_all_data TO %%I', reader);
+  EXECUTE pg_catalog.format('ALTER ROLE %%I SET default_transaction_read_only = on', reader);
+  EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %%I TO %%I', database_name, reader);
+  IF pg_catalog.current_setting('server_version_num')::int >= 140000 THEN
+    EXECUTE pg_catalog.format('GRANT pg_read_all_data TO %%I', reader);
   ELSE
     FOR schema_name IN
-      SELECT nspname FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
+      SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
     LOOP
-      EXECUTE format('GRANT USAGE ON SCHEMA %%I TO %%I', schema_name, reader);
-      EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %%I TO %%I', schema_name, reader);
-      EXECUTE format('GRANT SELECT ON ALL SEQUENCES IN SCHEMA %%I TO %%I', schema_name, reader);
+      EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA %%I TO %%I', schema_name, reader);
+      EXECUTE pg_catalog.format('GRANT SELECT ON ALL TABLES IN SCHEMA %%I TO %%I', schema_name, reader);
+      EXECUTE pg_catalog.format('GRANT SELECT ON ALL SEQUENCES IN SCHEMA %%I TO %%I', schema_name, reader);
     END LOOP;
   END IF;
 END
@@ -182,14 +182,21 @@ END
 
 // postgresDollarQuotedDO wraps a PL/pgSQL body. Passwords are the only
 // free-form values in these bodies, so pick a dollar-quote tag the body cannot
-// contain; a password can then never close the block early.
+// contain; a password can then never close the block early. The block runs
+// with the pinned search path (postgresPinnedSearchPathSQL).
 func postgresDollarQuotedDO(body string) string {
 	tag := "$opfield$"
 	for suffix := 0; strings.Contains(body, tag); suffix++ {
 		tag = fmt.Sprintf("$opfield%d$", suffix)
 	}
-	return "RESET ROLE;\nDO " + tag + body + tag + ";\n"
+	return "RESET ROLE;\n" + postgresPinnedSearchPathSQL + "DO " + tag + body + tag + ";\n"
 }
+
+// postgresPinnedSearchPathSQL pins the search path of an owner session that
+// applies principals or bindings. Binding roles may create objects in the
+// public schema, so a function or operator there must never be what a name in
+// these statements resolves to while they run with owner privileges.
+const postgresPinnedSearchPathSQL = "SET search_path = pg_catalog, pg_temp;\n"
 
 // postgresQueryWriterCommand provisions the non-superuser role the control
 // plane runs write-scoped interactive queries as. It reaches the application's
@@ -285,22 +292,22 @@ DECLARE
   application_owner text := %s;
   database_name text := %s;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = application_owner) THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = application_owner) THEN
     RAISE EXCEPTION 'application role %% does not exist', application_owner;
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_roles s WHERE %s AND pg_has_role(application_owner::name, s.oid, 'MEMBER')) THEN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles s WHERE %s AND pg_catalog.pg_has_role(application_owner::name, s.oid, 'MEMBER')) THEN
     RAISE EXCEPTION 'application role %% can reach administrative privileges', application_owner;
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = writer AND rolsuper) THEN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = writer AND rolsuper) THEN
     RAISE EXCEPTION 'query writer %% is an existing superuser', writer;
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = writer) THEN
-    EXECUTE format('CREATE ROLE %%I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %%L', writer, writer_password);
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = writer) THEN
+    EXECUTE pg_catalog.format('CREATE ROLE %%I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %%L', writer, writer_password);
   ELSE
-    EXECUTE format('ALTER ROLE %%I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %%L', writer, writer_password);
+    EXECUTE pg_catalog.format('ALTER ROLE %%I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %%L', writer, writer_password);
   END IF;
-  EXECUTE format('GRANT %%I TO %%I', application_owner, writer);
-  EXECUTE format('GRANT CONNECT ON DATABASE %%I TO %%I', database_name, writer);
+  EXECUTE pg_catalog.format('GRANT %%I TO %%I', application_owner, writer);
+  EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %%I TO %%I', database_name, writer);
 END
 `,
 		quoteSQLLiteral(input.Username),
@@ -643,14 +650,14 @@ func postgresBindingPrincipalV2ApplySQL(input managedDatabasePrincipalV2Command)
 	principal := quoteSQLIdentifier(input.PrincipalName)
 	application := quoteSQLIdentifier(input.ApplicationPrincipalName)
 	return fmt.Sprintf(
-		"RESET ROLE; DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %s) THEN EXECUTE 'CREATE ROLE ' || quote_ident(%s) || ' LOGIN NOINHERIT PASSWORD ' || quote_literal(%s); ELSE EXECUTE 'ALTER ROLE ' || quote_ident(%s) || ' LOGIN NOINHERIT PASSWORD ' || quote_literal(%s); END IF; END $$; REASSIGN OWNED BY %s TO %s; DROP OWNED BY %s; GRANT %s TO %s; ALTER ROLE %s IN DATABASE %s SET role TO %s; GRANT CONNECT ON DATABASE %s TO %s;\n",
+		"RESET ROLE; SET search_path = pg_catalog, pg_temp; DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %s) THEN EXECUTE 'CREATE ROLE ' || quote_ident(%s) || ' LOGIN NOINHERIT PASSWORD ' || quote_literal(%s); ELSE EXECUTE 'ALTER ROLE ' || quote_ident(%s) || ' LOGIN NOINHERIT PASSWORD ' || quote_literal(%s); END IF; END $$; REASSIGN OWNED BY %s TO %s; DROP OWNED BY %s; GRANT %s TO %s; ALTER ROLE %s IN DATABASE %s SET role TO %s; GRANT CONNECT ON DATABASE %s TO %s;\n",
 		quoteSQLLiteral(input.PrincipalName), quoteSQLLiteral(input.PrincipalName), quoteSQLLiteral(input.Password), quoteSQLLiteral(input.PrincipalName), quoteSQLLiteral(input.Password), principal, application, principal, application, principal, principal, quoteSQLIdentifier(input.DatabaseName), quoteSQLLiteral(input.ApplicationPrincipalName), quoteSQLIdentifier(input.DatabaseName), principal,
 	)
 }
 
 func postgresBindingPrincipalV2DropSQL(input managedDatabasePrincipalV2Command) string {
 	return fmt.Sprintf(
-		"RESET ROLE; DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %s) THEN EXECUTE 'ALTER ROLE ' || quote_ident(%s) || ' NOLOGIN'; PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = %s AND pid <> pg_backend_pid(); EXECUTE 'REASSIGN OWNED BY ' || quote_ident(%s) || ' TO ' || quote_ident(%s); EXECUTE 'DROP OWNED BY ' || quote_ident(%s); EXECUTE 'DROP ROLE ' || quote_ident(%s); END IF; END $$;\n",
+		"RESET ROLE; SET search_path = pg_catalog, pg_temp; DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %s) THEN EXECUTE 'ALTER ROLE ' || quote_ident(%s) || ' NOLOGIN'; PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = %s AND pid <> pg_backend_pid(); EXECUTE 'REASSIGN OWNED BY ' || quote_ident(%s) || ' TO ' || quote_ident(%s); EXECUTE 'DROP OWNED BY ' || quote_ident(%s); EXECUTE 'DROP ROLE ' || quote_ident(%s); END IF; END $$;\n",
 		quoteSQLLiteral(input.PrincipalName), quoteSQLLiteral(input.PrincipalName), quoteSQLLiteral(input.PrincipalName), quoteSQLLiteral(input.PrincipalName), quoteSQLLiteral(input.ApplicationPrincipalName), quoteSQLLiteral(input.PrincipalName), quoteSQLLiteral(input.PrincipalName),
 	)
 }
@@ -658,6 +665,7 @@ func postgresBindingPrincipalV2DropSQL(input managedDatabasePrincipalV2Command) 
 func postgresOwnerSeparationPrepareSQL(input managedDatabaseOwnerSeparationCommand) string {
 	return fmt.Sprintf(
 		`RESET ROLE;
+SET search_path = pg_catalog, pg_temp;
 DO $opfield$
 DECLARE
   legacy_owner text := %s;
@@ -969,15 +977,19 @@ func (m *managedDatabaseManager) removeBindingPrincipal(ctx context.Context, rec
 	return m.runManagedDatabaseExec(ctx, record.ContainerID, command, stdin, env)
 }
 
+// postgresBindingCreateSQL keeps the binding's privileges as they were
+// (applications create their tables in public), and runs with the pinned
+// search path and qualified names, so objects the binding creates there are
+// never resolved by this owner session.
 func postgresBindingCreateSQL(input managedDatabaseBindingCommand) string {
-	return fmt.Sprintf(
-		"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %s) THEN EXECUTE 'CREATE ROLE ' || quote_ident(%s) || ' LOGIN PASSWORD ' || quote_literal(%s); ELSE EXECUTE 'ALTER ROLE ' || quote_ident(%s) || ' LOGIN PASSWORD ' || quote_literal(%s); END IF; END $$; GRANT ALL PRIVILEGES ON DATABASE %s TO %s; GRANT USAGE, CREATE ON SCHEMA public TO %s;\n",
+	return postgresPinnedSearchPathSQL + fmt.Sprintf(
+		"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s) THEN EXECUTE 'CREATE ROLE ' || pg_catalog.quote_ident(%s) || ' LOGIN PASSWORD ' || pg_catalog.quote_literal(%s); ELSE EXECUTE 'ALTER ROLE ' || pg_catalog.quote_ident(%s) || ' LOGIN PASSWORD ' || pg_catalog.quote_literal(%s); END IF; END $$; GRANT ALL PRIVILEGES ON DATABASE %s TO %s; GRANT USAGE, CREATE ON SCHEMA public TO %s;\n",
 		quoteSQLLiteral(input.Username), quoteSQLLiteral(input.Username), quoteSQLLiteral(input.Password), quoteSQLLiteral(input.Username), quoteSQLLiteral(input.Password), quoteSQLIdentifier(input.DatabaseName), quoteSQLIdentifier(input.Username), quoteSQLIdentifier(input.Username),
 	)
 }
 
 func postgresBindingRemoveSQL(input managedDatabaseBindingCommand) string {
-	return fmt.Sprintf(
+	return postgresPinnedSearchPathSQL + fmt.Sprintf(
 		"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %s) THEN EXECUTE 'REASSIGN OWNED BY ' || quote_ident(%s) || ' TO ' || quote_ident(%s); EXECUTE 'DROP OWNED BY ' || quote_ident(%s); EXECUTE 'DROP ROLE ' || quote_ident(%s); END IF; END $$;\n",
 		quoteSQLLiteral(input.Username), quoteSQLLiteral(input.Username), quoteSQLLiteral(input.OwnerUsername), quoteSQLLiteral(input.Username), quoteSQLLiteral(input.Username),
 	)
