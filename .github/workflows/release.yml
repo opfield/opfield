@@ -295,6 +295,13 @@ jobs:
             echo "::error::The commercial core run ${run_id} failed; the release stays unpublished" >&2
             exit 1
           fi
+          # A run whose publish job was skipped still ends in success: require the publish job itself.
+          published=$(gh run view "$run_id" --repo "$COMMERCIAL_REPOSITORY" --json jobs \
+            --jq '[.jobs[] | select(.name == "Verify and publish")][0].conclusion // empty')
+          if [[ "$published" != success ]]; then
+            echo "::error::The commercial core run ${run_id} did not publish the core (${published:-no publish job}); the release stays unpublished" >&2
+            exit 1
+          fi
 
   opfield-publish:
     name: Publish the Opfield release
