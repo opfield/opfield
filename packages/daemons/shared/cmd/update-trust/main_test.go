@@ -111,8 +111,8 @@ func TestInstallerListManifestNamesTheListAndItsRelease(t *testing.T) {
 	sha := "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"
 	sign([]string{
 		"--kind", "node-installers",
-		"--version", "v2.13.12",
-		"--tag", "v2.13.12",
+		"--version", "v2.13.11",
+		"--tag", "v2.13.11",
 		"--artifact-name", "opfield-node-installers.sha256",
 		"--sha256", sha,
 		"--out", out,
@@ -135,7 +135,7 @@ func TestInstallerListManifestNamesTheListAndItsRelease(t *testing.T) {
 	}
 	want := map[string]string{
 		"kind":         "node-installers",
-		"tag":          "v2.13.12",
+		"tag":          "v2.13.11",
 		"artifactName": "opfield-node-installers.sha256",
 		"sha256":       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}

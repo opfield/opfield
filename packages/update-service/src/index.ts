@@ -140,7 +140,7 @@ const ARTIFACT_PATTERNS: Readonly<Record<string, RegExp>> = {
 // server installer of the latest stable release.
 // legacy-name: the checksum list of releases before 2.12.1, which Opfield downloads from such a release for the relay
 // installer of a relay pool still on it — remove once every relay pool runs 2.12.1 or later.
-// opfield-node-installers.sha256.update.json is the list's signed release manifest (from 2.13.12 on).
+// opfield-node-installers.sha256.update.json is the list's signed release manifest (from 2.13.11 on).
 const INSTALLER_ASSET_PATTERN = new RegExp(
 	`^(install\\.sh|setup-(daemon|node|docker-node|database-node|storage-node|monitoring-node|relay-node)\\.sh|opfield-node-installers\\.sha256(\\.update\\.json)?|${escapeRegExp(LEGACY_INSTALLER_CHECKSUMS_ASSET)})$`,
 );

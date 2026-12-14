@@ -2017,7 +2017,7 @@ test('the wrapper installers use the installer list only when its signed release
     const keyBody = (key) => shell(`openssl pkey -in '${dir}/${key}.pem' -pubout -outform DER | base64 -w0`);
     const list = 'abc  setup-node.sh\n';
     const digest = spawnSync('sha256sum', { input: list, encoding: 'utf8' }).stdout.split(' ')[0];
-    const tag = 'v2.13.12';
+    const tag = 'v2.13.11';
     const payload = { kind: 'node-installers', version: tag, tag, artifactName: 'opfield-node-installers.sha256', sha256: digest, createdAt: '2026-12-14T00:00:00Z' };
     const manifest = (signer, fields = {}) => {
       const text = JSON.stringify({ ...payload, ...fields });
@@ -2048,7 +2048,7 @@ test('the wrapper installers use the installer list only when its signed release
     assert.match(run({ signed: manifest('release'), version: 'latest' }).output, /TRUSTED/);
     const refused = [
       [{ signed: manifest('release'), served: 'abc  setup-node.sh\nabc  setup-docker-node.sh\n' }, /does not match its signed release manifest/],
-      [{ signed: manifest('release', { tag: 'v2.13.11' }) }, /is not the one of v2\.13\.12/],
+      [{ signed: manifest('release', { tag: 'v2.13.10' }) }, /is not the one of v2\.13\.11/],
       [{ signed: manifest('release', { kind: 'daemon-binary' }) }, /names something other than the installer list \(kind\)/],
       [{ signed: manifest('release', { artifactName: 'setup-node.sh' }) }, /\(artifactName\)/],
       [{ signed: manifest('other') }, /is not signed by a trusted Opfield key/],
