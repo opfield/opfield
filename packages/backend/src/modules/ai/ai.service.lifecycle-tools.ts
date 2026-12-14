@@ -9,6 +9,7 @@ import { RELEASE_VERSION_PATTERN } from '@/lib/semver.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { AlertService } from '@/modules/audit/alert.service.js';
 import { AuditExportSchema } from '@/modules/audit/audit.docs.js';
+import { availabilityLeaseSigning } from '@/modules/docker/availability/docker-availability-lease-view.js';
 import { LicensePolicyService } from '@/modules/license/license-policy.service.js';
 import { publicUrlFallbackOpfield, relayReenrollmentInstallation } from '@/modules/nodes/node-installer.js';
 import { dispatchNodeDaemonUpdate } from '@/services/daemon-node-update.js';
@@ -355,7 +356,8 @@ export class AIServiceLifecycleTools extends AIServiceAdministrationTools {
       const pool = container.isRegistered(RelayPoolService)
         ? await container.resolve(RelayPoolService).getSnapshot()
         : null;
-      return pool ? { ...local, ...pool, local } : local;
+      const snapshot = pool ? { ...local, ...pool, local } : local;
+      return { ...snapshot, availabilityLeaseSigning: await availabilityLeaseSigning() };
     }
     if (operation === 'local_policy_trust_status') {
       this.ensureToolScope(user, 'settings:opfield:view');

@@ -53,6 +53,7 @@ import type {
 import { type RelayLeaseOwner, type RelayLeasePolicyIds, relayLeasePolicyIds } from './lease-relay-gate.js';
 import { LEASE_REPORT_LIMITS } from './lease-report-trust.js';
 import { AvailabilityLeaseReports, type LeaseReporterClock, type LeaseReportSender } from './lease-reports.js';
+import { type AvailabilityLeaseSigningView, loadLeaseSigningView } from './lease-signer-status.js';
 import {
   bumpLeaseRevision,
   ensureLeaseState,
@@ -413,6 +414,11 @@ export class AvailabilityLeaseService {
   /** Read-only lease state of an Availability policy (its API shape). */
   getPolicyLease(policyId: string, now = new Date()): Promise<DockerAvailabilityLeaseView> {
     return availabilityLeaseView(this.viewContext(), policyId, now);
+  }
+
+  /** Who signs the lease manifests and how many reporting members cannot verify it (read-only, key ids only). */
+  getSigningView(now = new Date()): Promise<AvailabilityLeaseSigningView> {
+    return loadLeaseSigningView(this.db, now);
   }
 
   /** Read-only lease state of any lease policy; null when not registered. */

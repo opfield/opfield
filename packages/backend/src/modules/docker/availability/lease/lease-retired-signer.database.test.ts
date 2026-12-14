@@ -28,6 +28,11 @@ import {
   encodeLeaseSignedBlock,
   leaseBlockMessage,
 } from './lease-codec.js';
+import {
+  LEASE_SIGNER_OUT_OF_VERIFICATION,
+  LEASE_SIGNER_UNTRUSTED,
+  observeLeaseSigning,
+} from './lease-signer-alerts.js';
 import { loadLeaseCluster } from './lease-store.js';
 
 const url = process.env.OPFIELD_MIGRATION_TEST_DATABASE_URL;
@@ -124,6 +129,11 @@ describe.skipIf(!url)('availability lease manifests after the signing key left v
     );
     return { block: rows[0].manifest_block as string, version: Number(rows[0].manifest_version) };
   };
+  const observedStates = async (view: Awaited<ReturnType<AvailabilityLeaseService['getSigningView']>>) => {
+    const observeStatefulEvent = vi.fn(async (..._args: unknown[]) => {});
+    await observeLeaseSigning({ observeStatefulEvent }, view);
+    return observeStatefulEvent.mock.calls.map((call) => call[1]);
+  };
   const verifies = (encoded: Buffer, publicKey: Buffer) => {
     const block = decodeLeaseSignedBlock(encoded);
     const key = createPublicKey({
@@ -196,6 +206,10 @@ describe.skipIf(!url)('availability lease manifests after the signing key left v
     await service.reconcile();
     expect((await loadLeaseCluster(db))?.signingKeyId).toBe(KEY_ID);
     expect(decodeLeaseSignedBlock(Buffer.from((await state()).block, 'base64')).signingKeyId).toBe(KEY_ID);
+    // In verification and trusted by every member that reports: nothing to alert on.
+    const overlap = await service.getSigningView();
+    expect(overlap).toMatchObject({ signingKeyId: KEY_ID, signingKeyStatus: 'verification_only', healthy: true });
+    expect(await observedStates(overlap)).toEqual(['ok', 'ok']);
   });
 
   it('signs the unchanged manifest again with the active key once the previous one left verification', async () => {
@@ -212,6 +226,25 @@ describe.skipIf(!url)('availability lease manifests after the signing key left v
       capabilities: new Set(['availability_lease_v2']),
       connectedAt: new Date(now),
     });
+    await q(
+      `insert into nodes (id, type, hostname, slug, status, host_identity_id, capabilities, last_seen_at)
+       values ($1, 'docker', 'retired-signer-fresh', 'retired-signer-fresh', 'online', $2, $3, $4)`,
+      [FRESH, id(69), JSON.stringify({ capabilities: ['availability_lease_v2'] }), new Date(now)]
+    );
+    await service.ingestDaemonReport(FRESH, 'docker', report(FRESH, { trustedPolicyKeyIds: [NEXT_KEY_ID] }));
+
+    // The state before this release's first reconcile: the read and both alerts show it.
+    const stuck = await service.getSigningView();
+    expect(stuck).toMatchObject({
+      signingKeyId: KEY_ID,
+      signingKeyStatus: 'retired',
+      signingKeyInVerification: false,
+      untrustingMemberIds: [FRESH],
+      healthy: false,
+    });
+    expect(stuck.leasePolicies).toBeGreaterThan(0);
+    expect(await observedStates(stuck)).toEqual([LEASE_SIGNER_OUT_OF_VERIFICATION, LEASE_SIGNER_UNTRUSTED]);
+
     sent.splice(0);
     await service.reconcile();
 
@@ -240,6 +273,24 @@ describe.skipIf(!url)('availability lease manifests after the signing key left v
     // A member that held the previous key still gets the chain from it.
     const member = sent.find((entry) => entry.nodeId === NODES[1])?.command.syncAvailabilityLease;
     expect(member?.keyRotations.length).toBe(2);
+
+    // The holder has not reported the active key yet; once it does, the read is clean and both alerts resolve.
+    const switched = await service.getSigningView();
+    expect(switched).toMatchObject({
+      signingKeyId: NEXT_KEY_ID,
+      signingKeyStatus: 'active',
+      signingKeyInVerification: true,
+      untrustingMemberIds: [NODES[0]],
+      healthy: false,
+    });
+    expect(await observedStates(switched)).toEqual(['ok', LEASE_SIGNER_UNTRUSTED]);
+    await service.ingestDaemonReport(NODES[0], 'docker', {
+      ...holding(NODES[0]),
+      trustedPolicyKeyIds: [KEY_ID, NEXT_KEY_ID],
+    });
+    const clean = await service.getSigningView();
+    expect(clean).toMatchObject({ untrustingMembers: 0, healthy: true });
+    expect(await observedStates(clean)).toEqual(['ok', 'ok']);
   });
 
   it('signs again a manifest the policies step left with an earlier key', async () => {
