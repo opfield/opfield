@@ -34,6 +34,7 @@ import {
   type NginxCertificateDistributionService,
   SSL_DISTRIBUTION_ERROR_PREFIX,
 } from '@/services/nginx-certificate-distribution.service.js';
+import { isNodeNotConnectedError } from '@/services/node-connection-errors.js';
 import type { PaginatedResponse } from '@/types.js';
 import type { ACMEService } from './acme.service.js';
 import { assertAcmeOrderAccess } from './acme-order-access.js';
@@ -254,6 +255,11 @@ export class SSLService {
         await this.proxyService.resyncTlsHost(host.id, userId);
         synchronized += 1;
       } catch (error) {
+        if (isNodeNotConnectedError(error)) {
+          // A v2 daemon that is offline receives the bundle through its reconnect reconciliation.
+          logger.warn('TLS certificate refresh deferred until the Nginx node reconnects', { certId, hostId: host.id });
+          continue;
+        }
         if (!(error instanceof AppError) || error.code !== 'NGINX_TLS_DAEMON_UPDATE_REQUIRED') {
           failures.push(this.recordHostSyncFailure(certId, host.id, error));
           continue;

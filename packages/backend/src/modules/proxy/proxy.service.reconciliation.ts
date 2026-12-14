@@ -374,11 +374,19 @@ export class ProxyServiceReconciliation extends ProxyServiceListing {
     });
 
     logger.info('Resyncing all hosts on node', { nodeId, hostCount: hosts.length });
-    const supportsDistribution = hosts.length > 0 ? await this.certificateDistribution.supportsNode(nodeId) : false;
+    const supportsDistribution =
+      hosts.length > 0 ? await this.certificateDistribution.reportsDistribution(nodeId) : false;
     const applied = new Map<string, AppliedNodeHostConfig>();
     let failures = 0;
+    let deferred = 0;
 
-    for (const storedHost of hosts) {
+    for (const [index, storedHost] of hosts.entries()) {
+      // The node dropped again while its resync ran: the rest waits for the resync of its next reconnect instead of
+      // failing one route after another against a node without a control session.
+      if (!this.nodeDispatch.isNodeConnected(nodeId)) {
+        deferred = hosts.length - index;
+        break;
+      }
       try {
         const result = await withProxyHostLock(storedHost.id, async () => {
           // Re-read under the host lock so an edit that committed after the
@@ -436,7 +444,13 @@ export class ProxyServiceReconciliation extends ProxyServiceListing {
       }
     }
 
-    logger.info('Node resync complete', { nodeId, hostCount: hosts.length, failures });
+    if (deferred > 0) {
+      logger.info('Node went away during its resync; the remaining routes are applied when it reconnects', {
+        nodeId,
+        deferred,
+      });
+    }
+    logger.info('Node resync complete', { nodeId, hostCount: hosts.length, failures, deferred });
     try {
       // The node's full Secure Link source set: listeners of links it no longer sources (a route that left its
       // ingress group while it was offline) are dropped, new ones (a group it joined) are opened.
@@ -448,7 +462,7 @@ export class ProxyServiceReconciliation extends ProxyServiceListing {
       });
     }
     try {
-      await this.removeStaleConfigsOnNode(nodeId, applied, failures);
+      await this.removeStaleConfigsOnNode(nodeId, applied, failures + deferred);
     } catch (error) {
       logger.warn('Stale proxy config cleanup failed after node resync', {
         nodeId,
