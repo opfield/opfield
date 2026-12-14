@@ -30,6 +30,7 @@ UPDATE_TRUST_REVOKED='' # key ids, separated by spaces
 # A development build without signed manifests installs only from an artifact server on this host, when the operator
 # allows it.
 ALLOW_UNSIGNED_ARTIFACTS="${OPFIELD_ALLOW_UNSIGNED_ARTIFACTS:-0}"
+ARTIFACT_OPENSSL='' # the openssl that verifies signatures, set by artifact_choose_openssl
 LOG_FILE=/dev/null
 
 artifact_json_field() {
@@ -43,17 +44,17 @@ artifact_base64url_decode() {
     value="${value//_/\/}"
     remainder=$(( ${#value} % 4 ))
     [[ "$remainder" -eq 0 ]] || value="${value}$(printf '=%.0s' $(seq 1 $((4 - remainder))))"
-    printf '%s' "$value" | openssl base64 -d -A
+    printf '%s' "$value" | "${ARTIFACT_OPENSSL:-openssl}" base64 -d -A
 }
 
 artifact_signed_by_trusted_key() {
     local payload="$1" signature="$2" work="$3" slot id
     for slot in "$UPDATE_TRUST_PRIMARY" "$UPDATE_TRUST_SECONDARY"; do
         [[ -n "$slot" ]] || continue
-        id=$(printf '%s' "$slot" | openssl base64 -d -A | sha256sum | awk '{print $1}')
+        id=$(printf '%s' "$slot" | "${ARTIFACT_OPENSSL:-openssl}" base64 -d -A | sha256sum | awk '{print $1}')
         [[ " ${UPDATE_TRUST_REVOKED} " == *" ${id} "* ]] && continue
         printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$slot" >"${work}/key.pem"
-        if openssl pkeyutl -verify -pubin -inkey "${work}/key.pem" -rawin -in "$payload" -sigfile "$signature" >>"$LOG_FILE" 2>&1; then
+        if "${ARTIFACT_OPENSSL:-openssl}" pkeyutl -verify -pubin -inkey "${work}/key.pem" -rawin -in "$payload" -sigfile "$signature" >>"$LOG_FILE" 2>&1; then
             return 0
         fi
     done
@@ -74,6 +75,23 @@ artifact_base_is_loopback() {
     [[ "$host" == "localhost" || "$host" == "::1" || "$host" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]
 }
 
+# The openssl that verifies release manifests, chosen once: pkeyutl -rawin (a raw Ed25519 signature) came with OpenSSL
+# 3.0, and OpenSSL 1.1.1 cannot verify them. RHEL 8, AlmaLinux 8 and Rocky Linux 8 keep OpenSSL 1.1.1 as openssl and
+# install OpenSSL 3 next to it as openssl3 (the EPEL package openssl3). Sets ARTIFACT_OPENSSL to openssl when it
+# verifies, otherwise to openssl3 when that does; fails when neither does.
+artifact_choose_openssl() {
+    local candidate
+    [[ -n "${ARTIFACT_OPENSSL:-}" ]] && return 0
+    for candidate in openssl openssl3; do
+        command -v "$candidate" >/dev/null 2>&1 || continue
+        if [[ "$("$candidate" pkeyutl -help 2>&1 || true)" == *-rawin* ]]; then
+            ARTIFACT_OPENSSL="$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # verify_installer_list <list file> <release download URL> <release tag or latest>: succeeds when the list is the one
 # the release's signed manifest names; otherwise says why on stderr and fails.
 verify_installer_list() {
@@ -82,12 +100,12 @@ verify_installer_list() {
         echo "OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 installs only from an artifact server on this host (localhost, 127.0.0.1 or ::1), not from ${release_url}; nothing was installed. Unset it to install the signed release." >&2
         return 1
     fi
-    if ! command -v openssl >/dev/null 2>&1 || [[ "$(openssl pkeyutl -help 2>&1 || true)" != *-rawin* ]]; then
+    if ! artifact_choose_openssl; then
         if [[ "$ALLOW_UNSIGNED_ARTIFACTS" == "1" ]]; then
             echo "This host's openssl cannot verify signed release manifests; OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 uses the installer list from this host as it is." >&2
             return 0
         fi
-        echo "OpenSSL 3 or later is required to verify the signed release; this host has $(openssl version 2>/dev/null || echo 'no openssl'). Install OpenSSL 3 and run the installer again." >&2
+        echo "OpenSSL 3 or later is required to verify the signed release; this host has $(openssl version 2>/dev/null || echo 'no openssl'). Install OpenSSL 3 (on RHEL 8, AlmaLinux 8 and Rocky Linux 8, the EPEL package openssl3) and run the installer again." >&2
         return 1
     fi
     work=$(mktemp -d) || return 1

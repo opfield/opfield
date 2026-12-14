@@ -1084,15 +1084,32 @@ UPDATE_TRUST_PRIMARY='MCowBQYDK2VwAyEAxLXGD8vCYQCYboK301miZXyAaoOLc43zFVnMlH3FeW
 UPDATE_TRUST_SECONDARY=''
 UPDATE_TRUST_REVOKED='' # key ids, separated by spaces
 
+# The openssl that verifies release manifests, chosen once: pkeyutl -rawin came with OpenSSL 3.0. RHEL 8, AlmaLinux 8
+# and Rocky Linux 8 keep OpenSSL 1.1.1 as openssl and install OpenSSL 3 next to it as openssl3 (the EPEL package
+# openssl3). Sets ARTIFACT_OPENSSL to openssl when it verifies, otherwise to openssl3 when that does.
+ARTIFACT_OPENSSL=''
+choose_signature_openssl() {
+  local candidate
+  [[ -n "${ARTIFACT_OPENSSL:-}" ]] && return 0
+  for candidate in openssl openssl3; do
+    command -v "$candidate" >/dev/null 2>&1 || continue
+    if [[ "$("$candidate" pkeyutl -help 2>&1 || true)" == *-rawin* ]]; then
+      ARTIFACT_OPENSSL="$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Whether one of the trusted, unrevoked keys signed payload with signature.
 signed_by_trusted_key() {
   local payload="$1" signature="$2" slot id
   for slot in "$UPDATE_TRUST_PRIMARY" "$UPDATE_TRUST_SECONDARY"; do
     [[ -n "$slot" ]] || continue
-    id=$(printf '%s' "$slot" | openssl base64 -d -A | sha256sum | awk '{print $1}')
+    id=$(printf '%s' "$slot" | "${ARTIFACT_OPENSSL:-openssl}" base64 -d -A | sha256sum | awk '{print $1}')
     [[ " ${UPDATE_TRUST_REVOKED} " == *" ${id} "* ]] && continue
     printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$slot" >"${TEMP_DIR}/update-public-key.pem"
-    openssl pkeyutl -verify -pubin -inkey "${TEMP_DIR}/update-public-key.pem" -rawin -in "$payload" -sigfile "$signature" >/dev/null 2>&1 && return 0
+    "${ARTIFACT_OPENSSL:-openssl}" pkeyutl -verify -pubin -inkey "${TEMP_DIR}/update-public-key.pem" -rawin -in "$payload" -sigfile "$signature" >/dev/null 2>&1 && return 0
   done
   return 1
 }
@@ -1103,7 +1120,7 @@ decode_base64url() {
   value="${value//_/\/}"
   remainder=$(( ${#value} % 4 ))
   [[ "$remainder" -eq 0 ]] || value="${value}$(printf '=%.0s' $(seq 1 $((4 - remainder))))"
-  printf '%s' "$value" | openssl base64 -d -A
+  printf '%s' "$value" | "${ARTIFACT_OPENSSL:-openssl}" base64 -d -A
 }
 
 # Where a binary is downloaded from. The signed manifest names its origin URL; a mirror (OPFIELD_ARTIFACT_BASE_URL) serves
@@ -1122,10 +1139,9 @@ fetch_verified() {
   local manifest="${TEMP_DIR}/${name}.update.json"
   local payload="${TEMP_DIR}/${name}.payload"
   local signature="${TEMP_DIR}/${name}.sig"
-  local binary="${TEMP_DIR}/${name}" url help
+  local binary="${TEMP_DIR}/${name}" url
   # The relay installer has always verified its binaries with pkeyutl -rawin, which OpenSSL 1.1.1 lacks.
-  help=$(openssl pkeyutl -help 2>&1 || true)
-  [[ "$help" == *-rawin* ]] || { echo "OpenSSL 3 or later is required to verify the signed relay release; this host has $(openssl version 2>/dev/null || echo 'an older openssl'). Install OpenSSL 3 and run the installer again." >&2; exit 1; }
+  choose_signature_openssl || { echo "OpenSSL 3 or later is required to verify the signed relay release; this host has $(openssl version 2>/dev/null || echo 'an older openssl'). Install OpenSSL 3 (on RHEL 8, AlmaLinux 8 and Rocky Linux 8, the EPEL package openssl3) and run the installer again." >&2; exit 1; }
   curl -fsSL "${PACKAGE_BASE}/${name}.update.json" -o "$manifest"
   [[ "$(jq -r '.schemaVersion' "$manifest")" == "1" && "$(jq -r '.keyId' "$manifest")" == "$LEGACY_UPDATE_KEY_ID" ]] || { echo "Untrusted manifest envelope for ${name}" >&2; exit 1; }
   decode_base64url "$(jq -r '.payload' "$manifest")" >"$payload"

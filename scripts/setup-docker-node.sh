@@ -2656,6 +2656,7 @@ UPDATE_TRUST_REVOKED='' # key ids, separated by spaces
 # operator allows it: then the binary is checked against checksums.txt alone, with a warning. The allowance holds only
 # for a release base on this host's loopback address; a base anywhere else is verified by signature or not installed.
 ALLOW_UNSIGNED_ARTIFACTS="${OPFIELD_ALLOW_UNSIGNED_ARTIFACTS:-0}"
+ARTIFACT_OPENSSL='' # the openssl that verifies signatures, set by artifact_choose_openssl
 
 # Whether a release base URL names this host's loopback address: localhost, 127.0.0.0/8 or ::1.
 artifact_base_is_loopback() {
@@ -2703,7 +2704,7 @@ artifact_base64url_decode() {
     value="${value//_/\/}"
     remainder=$(( ${#value} % 4 ))
     [[ "$remainder" -eq 0 ]] || value="${value}$(printf '=%.0s' $(seq 1 $((4 - remainder))))"
-    printf '%s' "$value" | openssl base64 -d -A
+    printf '%s' "$value" | "${ARTIFACT_OPENSSL:-openssl}" base64 -d -A
 }
 
 # Whether one of the trusted, unrevoked keys signed payload with signature.
@@ -2711,22 +2712,31 @@ artifact_signed_by_trusted_key() {
     local payload="$1" signature="$2" work="$3" slot id
     for slot in "$UPDATE_TRUST_PRIMARY" "$UPDATE_TRUST_SECONDARY"; do
         [[ -n "$slot" ]] || continue
-        id=$(printf '%s' "$slot" | openssl base64 -d -A | sha256sum | awk '{print $1}')
+        id=$(printf '%s' "$slot" | "${ARTIFACT_OPENSSL:-openssl}" base64 -d -A | sha256sum | awk '{print $1}')
         [[ " ${UPDATE_TRUST_REVOKED} " == *" ${id} "* ]] && continue
         printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$slot" >"${work}/key.pem"
-        if openssl pkeyutl -verify -pubin -inkey "${work}/key.pem" -rawin -in "$payload" -sigfile "$signature" >>"$LOG_FILE" 2>&1; then
+        if "${ARTIFACT_OPENSSL:-openssl}" pkeyutl -verify -pubin -inkey "${work}/key.pem" -rawin -in "$payload" -sigfile "$signature" >>"$LOG_FILE" 2>&1; then
             return 0
         fi
     done
     return 1
 }
 
-# Whether this host's openssl verifies a raw Ed25519 signature (pkeyutl -rawin): OpenSSL 3.0 and later. OpenSSL 1.1.1
-# (Debian 11, Ubuntu 20.04, RHEL 8 and its rebuilds) has no -rawin and cannot verify the release manifests.
-artifact_signatures_verifiable() {
-    local help
-    help=$(openssl pkeyutl -help 2>&1 || true)
-    [[ "$help" == *-rawin* ]]
+# The openssl that verifies release manifests, chosen once: pkeyutl -rawin (a raw Ed25519 signature) came with OpenSSL
+# 3.0, and OpenSSL 1.1.1 cannot verify them. RHEL 8, AlmaLinux 8 and Rocky Linux 8 keep OpenSSL 1.1.1 as openssl and
+# install OpenSSL 3 next to it as openssl3 (the EPEL package openssl3). Sets ARTIFACT_OPENSSL to openssl when it
+# verifies, otherwise to openssl3 when that does; fails when neither does.
+artifact_choose_openssl() {
+    local candidate
+    [[ -n "${ARTIFACT_OPENSSL:-}" ]] && return 0
+    for candidate in openssl openssl3; do
+        command -v "$candidate" >/dev/null 2>&1 || continue
+        if [[ "$("$candidate" pkeyutl -help 2>&1 || true)" == *-rawin* ]]; then
+            ARTIFACT_OPENSSL="$candidate"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # verify_release_artifact <file> <artifact name> <daemon type> <release tag> <release base URL>: dies unless file is
@@ -2738,13 +2748,13 @@ verify_release_artifact() {
         die "OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 installs only from an artifact server on this host (localhost, 127.0.0.1 or ::1), not from ${base}; nothing was installed. Unset it to install the signed release."
     fi
     ensure_artifact_verifier
-    if ! artifact_signatures_verifiable; then
+    if ! artifact_choose_openssl; then
         if [[ "$ALLOW_UNSIGNED_ARTIFACTS" == "1" ]]; then
             warn "$(openssl version 2>/dev/null || echo 'This openssl') cannot verify signed release manifests; OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 installs ${artifact} from this host checked against checksums.txt only."
             verify_checksum "$file" "$artifact"
             return 0
         fi
-        die "OpenSSL 3 or later is required to verify the signed release; this host has $(openssl version 2>/dev/null || echo 'an older openssl'). Install OpenSSL 3 and run the installer again."
+        die "OpenSSL 3 or later is required to verify the signed release; this host has $(openssl version 2>/dev/null || echo 'an older openssl'). Install OpenSSL 3 (on RHEL 8, AlmaLinux 8 and Rocky Linux 8, the EPEL package openssl3) and run the installer again."
     fi
     work=$(mktemp -d) || die "Could not create a directory to verify ${artifact}."
     manifest="${work}/manifest.json"

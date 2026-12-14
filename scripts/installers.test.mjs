@@ -1841,6 +1841,12 @@ test('every copy of the update signing trust has the same key slots and revoked 
   }
 });
 
+// OpenSSL 1.1.1 as RHEL 8 ships it: it has no pkeyutl -rawin and, here, refuses every call but its version and help.
+const OPENSSL_111_ONLY =
+  'openssl() { case "$1 ${2:-}" in "pkeyutl -help") echo "Usage: pkeyutl [options]" >&2 ;; "version ") echo "OpenSSL 1.1.1k  FIPS 25 Mar 2021" ;; *) echo "OpenSSL 1.1.1 was asked to run $1" >&2; return 1 ;; esac; }';
+// An openssl3 command whose pkeyutl has no -rawin.
+const OPENSSL3_WITHOUT_RAWIN = 'openssl3() { case "$1 ${2:-}" in "pkeyutl -help") echo "Usage: pkeyutl [options]" >&2 ;; *) command openssl "$@" ;; esac; }';
+
 test('the node installers verify a daemon against its signed release manifest before installing it', { skip: !linux || spawnSync('sh', ['-c', 'command -v openssl']).status !== 0 }, async () => {
   const releaseKey = readFileSync(path.resolve('config/update-trust/update-signing-public-key.pem'), 'utf8')
     .split('\n')
@@ -1860,7 +1866,7 @@ test('the node installers verify a daemon against its signed release manifest be
     readFileSync(path.join(scriptsDir, 'install.sh'), 'utf8').includes(`\nUPDATE_TRUST_PRIMARY='${releaseKey}'\n`),
     'install.sh trusts the release signing key'
   );
-  const verifier = ['ensure_artifact_verifier', 'artifact_signatures_verifiable', 'artifact_base_is_loopback', 'artifact_json_field', 'artifact_base64url_decode', 'artifact_signed_by_trusted_key', 'verify_release_artifact'];
+  const verifier = ['ensure_artifact_verifier', 'artifact_choose_openssl', 'artifact_base_is_loopback', 'artifact_json_field', 'artifact_base64url_decode', 'artifact_signed_by_trusted_key', 'verify_release_artifact'];
   for (const script of ['setup-docker-node.sh', 'setup-monitoring-node.sh']) {
     for (const name of verifier) {
       assert.equal(shellFunction(sources[script], name), shellFunction(sources['setup-node.sh'], name), `${script} ${name}`);
@@ -1938,9 +1944,19 @@ test('the node installers verify a daemon against its signed release manifest be
       'openssl() { case "$1 ${2:-}" in "pkeyutl -help") echo "Usage: pkeyutl [options]" >&2 ;; "version ") echo "OpenSSL 1.1.1w  11 Sep 2023" ;; *) command openssl "$@" ;; esac; }';
     const old = run({ signed: manifest('release'), env: openssl111 });
     assert.match(old, /DIE: OpenSSL 3 or later is required to verify the signed release; this host has OpenSSL 1\.1\.1w/);
+    assert.match(old, /on RHEL 8, AlmaLinux 8 and Rocky Linux 8, the EPEL package openssl3/);
     assert.doesNotMatch(old, /CHECKSUMS_ONLY|VERIFIED/);
     const oldLocal = local({ signed: manifest('release'), env: `${openssl111}; OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1` });
     assert.match(oldLocal, /WARN: OpenSSL 1\.1\.1w {2}11 Sep 2023 cannot verify signed release manifests[\s\S]*CHECKSUMS_ONLY[\s\S]*VERIFIED/);
+    // RHEL 8 and its rebuilds: OpenSSL 1.1.1 as openssl, OpenSSL 3 as openssl3 from EPEL. The manifest is verified with
+    // openssl3; this openssl refuses every call but the version and help, so a check through it would fail.
+    const rhel8 = `${OPENSSL_111_ONLY}; openssl3() { command openssl "$@"; }`;
+    assert.match(run({ signed: manifest('release'), env: rhel8 }), /OK: Signed release verified[\s\S]*VERIFIED/);
+    assert.match(run({ signed: manifest('other'), env: rhel8 }), /DIE: .*not signed by a trusted Opfield key/);
+    assert.match(run({ signed: manifest('release'), served: 'tampered\n', env: rhel8 }), /DIE: nginx-daemon-linux-amd64 does not match its signed release manifest/);
+    const oldOpenssl3 = run({ signed: manifest('release'), env: `${OPENSSL_111_ONLY}; ${OPENSSL3_WITHOUT_RAWIN}` });
+    assert.match(oldOpenssl3, /DIE: OpenSSL 3 or later is required to verify the signed release/);
+    assert.doesNotMatch(oldOpenssl3, /VERIFIED/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -1950,7 +1966,7 @@ test('the node installers verify a daemon against its signed release manifest be
 test('the wrapper installers use the installer list only when its signed release manifest names it', { skip: !linux || spawnSync('sh', ['-c', 'command -v openssl']).status !== 0 }, async () => {
   const wrappers = ['setup-daemon.sh', 'setup-storage-node.sh', 'setup-database-node.sh'];
   const sources = Object.fromEntries(['setup-node.sh', ...wrappers].map((script) => [script, readFileSync(path.join(scriptsDir, script), 'utf8')]));
-  const helpers = ['artifact_json_field', 'artifact_base64url_decode', 'artifact_signed_by_trusted_key', 'artifact_base_is_loopback'];
+  const helpers = ['artifact_json_field', 'artifact_base64url_decode', 'artifact_signed_by_trusted_key', 'artifact_base_is_loopback', 'artifact_choose_openssl'];
   for (const script of wrappers) {
     for (const name of helpers) {
       assert.equal(shellFunction(sources[script], name), shellFunction(sources['setup-node.sh'], name), `${script} ${name}`);
@@ -2026,7 +2042,21 @@ test('the wrapper installers use the installer list only when its signed release
     const old = run({ signed: manifest('release'), env: openssl111 });
     assert.notEqual(old.status, 0, old.output);
     assert.match(old.output, /OpenSSL 3 or later is required to verify the signed release; this host has OpenSSL 1\.1\.1w/);
+    assert.match(old.output, /on RHEL 8, AlmaLinux 8 and Rocky Linux 8, the EPEL package openssl3/);
     assert.match(run({ env: `${openssl111}; OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1`, base: 'http://localhost:8080' }).output, /TRUSTED/);
+    // RHEL 8 and its rebuilds: the list is verified with openssl3 from EPEL, not with OpenSSL 1.1.1.
+    const rhel8 = `${OPENSSL_111_ONLY}; openssl3() { command openssl "$@"; }`;
+    const viaOpenssl3 = run({ signed: manifest('release'), env: rhel8 });
+    assert.equal(viaOpenssl3.status, 0, viaOpenssl3.output);
+    assert.match(viaOpenssl3.output, /TRUSTED/);
+    for (const options of [{ signed: manifest('other') }, { signed: manifest('release'), served: 'abc  setup-docker-node.sh\n' }]) {
+      const result = run({ ...options, env: rhel8 });
+      assert.notEqual(result.status, 0, result.output);
+      assert.doesNotMatch(result.output, /TRUSTED/);
+    }
+    const oldOpenssl3 = run({ signed: manifest('release'), env: `${OPENSSL_111_ONLY}; ${OPENSSL3_WITHOUT_RAWIN}` });
+    assert.notEqual(oldOpenssl3.status, 0, oldOpenssl3.output);
+    assert.match(oldOpenssl3.output, /OpenSSL 3 or later is required to verify the signed release/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -2063,7 +2093,9 @@ test('the relay installer downloads its binaries from the mirror and checks them
         ),
         signature: base64url('signature'),
       });
-    const run = (env, digest, served = binary) => {
+    // The signature check is the real openssl call in the installer; here every signature verifies.
+    const verifying = 'openssl() { case "$1" in pkeyutl) [[ "$2" != -help ]] || echo " -rawin"; return 0 ;; base64) base64 -d ;; esac; }';
+    const run = (env, digest, served = binary, openssl = verifying) => {
       runShell(`mkdir -p '${dir}/serve' '${dir}/tmp' && rm -f '${dir}/tmp/'* '${dir}/requests'`);
       return runShell(
         [
@@ -2074,11 +2106,11 @@ test('the relay installer downloads its binaries from the mirror and checks them
           'ARTIFACT_BASE_URL="${OPFIELD_ARTIFACT_BASE_URL:-https://get.opfield.dev/opfield}"',
           `TAG=${tag}; VERSION=v2.11.1; ARCH=amd64; LOG_FILE=/dev/null; TEMP_DIR='${dir}/tmp'`,
           'PACKAGE_BASE="${ARTIFACT_BASE_URL%/}/relay-supervisor/${TAG}"',
-          // The signature check is the real openssl call in the installer; here every signature verifies.
-          'openssl() { case "$1" in pkeyutl) [[ "$2" != -help ]] || echo " -rawin"; return 0 ;; base64) base64 -d ;; esac; }',
+          openssl,
           `curl() { local url="" out=""; while [[ $# -gt 0 ]]; do case "$1" in -o) out="$2"; shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac; done; echo "$url" >> '${dir}/requests'; case "$url" in *.update.json) printf '%s' "$MANIFEST" > "$out" ;; *) printf '%s' "$SERVED" > "$out" ;; esac; }`,
           `MANIFEST='${manifest(digest)}'; SERVED='${served}'`,
           ...source.match(/^UPDATE_TRUST_\w+=.*$/gm),
+          shellFunction(source, 'choose_signature_openssl'),
           shellFunction(source, 'signed_by_trusted_key'),
           shellFunction(source, 'decode_base64url'),
           shellFunction(source, 'relay_artifact_url'),
@@ -2104,6 +2136,14 @@ test('the relay installer downloads its binaries from the mirror and checks them
     assert.notEqual(tampered.status, 0);
     assert.match(tampered.output, /Checksum mismatch for relay-supervisor-linux-amd64/);
     assert.doesNotMatch(tampered.output, /FETCHED/);
+    // RHEL 8 and its rebuilds: OpenSSL 1.1.1 verifies nothing, openssl3 from EPEL verifies the manifest.
+    const viaOpenssl3 = run('', sha256(binary), binary, `${OPENSSL_111_ONLY}; ${verifying.replace('openssl()', 'openssl3()')}`);
+    assert.equal(viaOpenssl3.status, 0, viaOpenssl3.output);
+    assert.match(viaOpenssl3.output, /FETCHED/);
+    const noOpenssl3 = run('', sha256(binary), binary, OPENSSL_111_ONLY);
+    assert.notEqual(noOpenssl3.status, 0);
+    assert.match(noOpenssl3.output, /OpenSSL 3 or later is required to verify the signed relay release[\s\S]*the EPEL package openssl3/);
+    assert.doesNotMatch(noOpenssl3.output, /FETCHED/);
 
     // The feed names its target release; jq is not needed to read it.
     const feed = JSON.stringify({ component: 'relay', current: null, target: { tag_name: 'v2.11.0-relay', body: 'x "tag_name":"v9.9.9-relay"' }, reason: 'latest' });
@@ -2537,8 +2577,14 @@ test('install.sh asks for OpenSSL 3 only when it verifies a signed release', { s
     const release = run([]);
     assert.notEqual(release.status, 0);
     assert.match(release.output, /OpenSSL 3 or later is required to verify the signed release; this host has OpenSSL 1\.1\.1w/);
+    assert.match(release.output, /on RHEL 8, AlmaLinux 8 and Rocky Linux 8, the EPEL package openssl3/);
     const source = run(['--source-dir', path.join(work, 'src')]);
     assert.doesNotMatch(source.output, /OpenSSL 3 or later is required/);
+    // RHEL 8 and its rebuilds: openssl3 from EPEL next to OpenSSL 1.1.1 verifies the release.
+    await writeFile(path.join(work, 'bin/openssl3'), `#!/bin/sh\nexec '${realOpenssl}' "$@"\n`);
+    await chmod(path.join(work, 'bin/openssl3'), 0o755);
+    const rhel8 = run([]);
+    assert.doesNotMatch(rhel8.output, /OpenSSL 3 or later is required/);
   } finally {
     await rm(work, { recursive: true, force: true });
   }

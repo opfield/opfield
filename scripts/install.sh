@@ -523,16 +523,24 @@ decode_base64url() {
     3) value+="=" ;;
     *) return 1 ;;
   esac
-  printf '%s' "$value" | openssl base64 -d -A >"$output"
+  printf '%s' "$value" | "${ARTIFACT_OPENSSL:-openssl}" base64 -d -A >"$output"
 }
 
 # The release manifests are verified with pkeyutl -rawin, which OpenSSL 3.0 added (1.1.1 has no -rawin): say so before
-# anything is changed instead of failing on the first signature.
+# anything is changed instead of failing on the first signature. RHEL 8, AlmaLinux 8 and Rocky Linux 8 keep OpenSSL
+# 1.1.1 as openssl and install OpenSSL 3 next to it as openssl3 (the EPEL package openssl3): the signatures are
+# verified with openssl when it can, otherwise with openssl3 when that can.
+ARTIFACT_OPENSSL=''
 require_signature_verifier() {
-  local help
-  help="$(openssl pkeyutl -help 2>&1 || true)"
-  [[ "$help" == *-rawin* ]] ||
-    die "OpenSSL 3 or later is required to verify the signed release; this host has $(openssl version 2>/dev/null || echo 'an older openssl'). Install OpenSSL 3 and run the installer again."
+  local candidate
+  for candidate in openssl openssl3; do
+    command -v "$candidate" >/dev/null 2>&1 || continue
+    if [[ "$("$candidate" pkeyutl -help 2>&1 || true)" == *-rawin* ]]; then
+      ARTIFACT_OPENSSL="$candidate"
+      return 0
+    fi
+  done
+  die "OpenSSL 3 or later is required to verify the signed release; this host has $(openssl version 2>/dev/null || echo 'an older openssl'). Install OpenSSL 3 (on RHEL 8, AlmaLinux 8 and Rocky Linux 8, the EPEL package openssl3) and run the installer again."
 }
 
 # signed_by_trusted_key <payload file> <signature file> <work dir>: whether one of the trusted, unrevoked keys signed it.
@@ -540,10 +548,10 @@ signed_by_trusted_key() {
   local payload="$1" signature="$2" work="$3" slot id
   for slot in "$UPDATE_TRUST_PRIMARY" "$UPDATE_TRUST_SECONDARY"; do
     [[ -n "$slot" ]] || continue
-    id="$(printf '%s' "$slot" | openssl base64 -d -A | openssl dgst -sha256 -r | awk '{print $1}')"
+    id="$(printf '%s' "$slot" | "${ARTIFACT_OPENSSL:-openssl}" base64 -d -A | "${ARTIFACT_OPENSSL:-openssl}" dgst -sha256 -r | awk '{print $1}')"
     [[ " ${UPDATE_TRUST_REVOKED} " == *" ${id} "* ]] && continue
     printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$slot" >"${work}/update-signing-public-key.pem"
-    if openssl pkeyutl -verify -rawin -pubin -inkey "${work}/update-signing-public-key.pem" -in "$payload" -sigfile "$signature" >>"$LOG_FILE" 2>&1; then
+    if "${ARTIFACT_OPENSSL:-openssl}" pkeyutl -verify -rawin -pubin -inkey "${work}/update-signing-public-key.pem" -in "$payload" -sigfile "$signature" >>"$LOG_FILE" 2>&1; then
       return 0
     fi
   done
