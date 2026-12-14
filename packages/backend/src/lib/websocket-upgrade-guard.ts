@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { NodeWebSocket } from '@hono/node-ws';
 import { logger } from '@/lib/logger.js';
+import { webSocketSubjectSlots } from '@/ws/websocket-limits.js';
 
 type InjectWebSocket = NodeWebSocket['injectWebSocket'];
 type UpgradeServer = Parameters<InjectWebSocket>[0];
@@ -30,8 +31,8 @@ export function upgradeRequestAcceptable(request: Pick<IncomingMessage, 'url' | 
 
 /**
  * The adapter's upgrade listener, guarded: a socket error during the upgrade is ignored instead of thrown, a request
- * the adapter cannot parse gets 400, and a failure of the (async) listener closes that socket instead of becoming an
- * unhandled rejection.
+ * the adapter cannot parse gets 400, a failure of the (async) listener closes that socket instead of becoming an
+ * unhandled rejection, and a socket slot the request took is freed when the upgrade does not complete.
  */
 export function guardUpgradeListener(listener: UpgradeListener): UpgradeListener {
   return (request, socket, head) => {
@@ -40,10 +41,16 @@ export function guardUpgradeListener(listener: UpgradeListener): UpgradeListener
       socket.end(BAD_REQUEST);
       return;
     }
+    // The upgrade completes (or does not) within the listener: a socket slot it took and did not hand to a socket
+    // is freed once it settles.
+    const releaseSlot = () => webSocketSubjectSlots.releaseUnattached(request);
     try {
-      Promise.resolve(listener(request, socket, head)).catch((error: unknown) => closeFailedUpgrade(socket, error));
+      Promise.resolve(listener(request, socket, head))
+        .catch((error: unknown) => closeFailedUpgrade(socket, error))
+        .finally(releaseSlot);
     } catch (error) {
       closeFailedUpgrade(socket, error);
+      releaseSlot();
     }
   };
 }

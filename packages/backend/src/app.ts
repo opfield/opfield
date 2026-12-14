@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import type { IncomingMessage } from 'node:http';
 import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
@@ -113,6 +115,7 @@ import { createCoreResponsesWSHandlers } from '@/modules/inference/core/inferenc
 import { inferenceManagementRoutes } from '@/modules/inference/inference.routes.js';
 import { inferenceAuthMiddleware } from '@/modules/inference/inference-auth.middleware.js';
 import { inferenceDataPlaneRoutes } from '@/modules/inference/inference-data-plane.routes.js';
+import { inferenceErrorResponse } from '@/modules/inference/inference-error.js';
 import { ingressGroupRoutes } from '@/modules/ingress-groups/ingress-group.routes.js';
 import { documentHostingRoutes } from '@/modules/integrations/hosting-api.docs.js';
 import { integrationsRoutes } from '@/modules/integrations/integrations.routes.js';
@@ -164,7 +167,10 @@ import { authenticateEventsConnection, createEventsWSHandlers } from '@/ws/event
 import {
   INFERENCE_RESPONSES_WEBSOCKET_PATH,
   limitWebSocketPayloadPerPath,
+  requestPathname,
   WEBSOCKET_MAX_PAYLOAD_BYTES,
+  watchWebSocketPeers,
+  webSocketSubjectSlots,
   websocketMaxPayloadBytes,
 } from '@/ws/websocket-limits.js';
 
@@ -367,24 +373,35 @@ function getWebSocketSessionId(
 
 type UpgradeCredentialKind = 'session' | 'programmatic';
 
-async function sessionExists(sessionId: string): Promise<boolean> {
+function subjectDigest(value: string): string {
+  return createHash('sha256').update(value).digest('base64url');
+}
+
+/** The subject a session's sockets count against: its user; null when there is no such session. */
+async function sessionSubject(sessionId: string): Promise<string | null> {
   let sessions: SessionService;
   try {
     sessions = container.resolve(SessionService);
   } catch {
     // Isolated route tests run without sessions; the socket authenticates itself after the upgrade.
-    return true;
+    return `session:${subjectDigest(sessionId)}`;
   }
   try {
-    return (await sessions.getSession(sessionId)) !== null;
+    const session = await sessions.getSession(sessionId);
+    if (!session) return null;
+    const userId = session.userId ?? session.user?.id;
+    return userId ? `user:${userId}` : `session:${subjectDigest(sessionId)}`;
   } catch {
     // Not decidable now (Redis unavailable): the socket's own authentication refuses it.
-    return true;
+    return `session:${subjectDigest(sessionId)}`;
   }
 }
 
-/** Whether a WebSocket upgrade carries a credential its endpoint could accept: a live session, or a bearer token. */
-async function hasUpgradeCredential(c: Context<AppEnv>, kind: UpgradeCredentialKind): Promise<boolean> {
+/**
+ * The subject of a WebSocket upgrade's credential its endpoint could accept: the user of a live session, or a bearer
+ * token. null when there is no such credential.
+ */
+async function upgradeSubject(c: Context<AppEnv>, kind: UpgradeCredentialKind): Promise<string | null> {
   const isAllowedOrigin = getAllowedWebSocketOrigin(c.req.url, c.req.header('host'));
   const credential =
     kind === 'session'
@@ -395,22 +412,44 @@ async function hasUpgradeCredential(c: Context<AppEnv>, kind: UpgradeCredentialK
           c.req.header('authorization'),
           isAllowedOrigin
         );
-  if (!credential) return false;
+  if (!credential) return null;
   // A bearer token is checked by the socket's own authentication, with its scopes and address limits.
-  if (credential.type !== 'session') return true;
+  if (credential.type !== 'session') return `token:${subjectDigest(credential.value)}`;
   const sessionId = await admitWebSocketSessionCookie(credential).catch(() => '');
-  return sessionId !== '' && (await sessionExists(sessionId));
+  return sessionId === '' ? null : sessionSubject(sessionId);
+}
+
+/** The request the WebSocket adapter is upgrading; null for a plain HTTP request, which has a response of its own. */
+function upgradingRequest(c: Context<AppEnv>): IncomingMessage | null {
+  const env = c.env as { incoming?: IncomingMessage; outgoing?: unknown } | undefined;
+  return env?.incoming && !env.outgoing ? env.incoming : null;
 }
 
 /**
+ * Takes one of the subject's socket slots for this upgrade (webSocketSubjectSlots). A subject that holds all of them
+ * gets 429 before the upgrade: no socket is opened and no console or stream starts.
+ */
+function reserveUpgradeSlot(c: Context<AppEnv>, subject: string): boolean {
+  const request = upgradingRequest(c);
+  return request === null || webSocketSubjectSlots.reserve(request, subject);
+}
+
+const TOO_MANY_WEBSOCKETS_MESSAGE = 'Too many open WebSocket connections; close some consoles, log streams or tabs';
+
+/**
  * Refuses a WebSocket upgrade without a credential with 401 as a plain HTTP response: no socket, no buffers and no
- * frames for a client that could never authenticate. The socket still authenticates fully after the upgrade.
+ * frames for a client that could never authenticate. The socket still authenticates fully after the upgrade. An
+ * upgrade past its subject's socket limit gets 429.
  */
 export function refuseAnonymousUpgrade(kind: UpgradeCredentialKind): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (c.req.header('upgrade')?.toLowerCase() !== 'websocket') return next();
-    if (!(await hasUpgradeCredential(c, kind))) {
+    const subject = await upgradeSubject(c, kind);
+    if (!subject) {
       return c.json<ApiError>({ code: 'UNAUTHORIZED', message: 'Authentication required' }, 401);
+    }
+    if (!reserveUpgradeSlot(c, subject)) {
+      return c.json<ApiError>({ code: 'TOO_MANY_WEBSOCKETS', message: TOO_MANY_WEBSOCKETS_MESSAGE }, 429);
     }
     await next();
   };
@@ -596,6 +635,12 @@ export function createApp(): OpfieldAppRuntime {
     inferenceSockets.add(socket);
     socket.once('close', () => inferenceSockets.delete(socket));
   });
+  // Gone peers are found by protocol pings; the inference socket keeps its own heartbeat, without a pong deadline.
+  watchWebSocketPeers(wss, {
+    exempt: (request) => requestPathname(request) === INFERENCE_RESPONSES_WEBSOCKET_PATH,
+  });
+  // A socket takes over the slot its upgrade request took (reserveUpgradeSlot) and frees it when it closes.
+  wss.on('connection', (socket, request) => webSocketSubjectSlots.attach(socket, request));
   if (container.isRegistered(EventBusService)) {
     container.resolve(EventBusService).subscribe('system.config.changed', (payload) => {
       if ((payload as { key?: unknown } | null)?.key !== ENVIRONMENT_SETTINGS_KEY) return;
@@ -964,6 +1009,17 @@ export function createApp(): OpfieldAppRuntime {
   });
   app.get(
     '/api/inference/v1/responses',
+    async (c, next) => {
+      const auth = c.get('inferenceAuth');
+      if (
+        auth &&
+        c.req.header('upgrade')?.toLowerCase() === 'websocket' &&
+        !reserveUpgradeSlot(c, `token:${auth.tokenId}`)
+      ) {
+        return inferenceErrorResponse(c, 429, 'rate_limit_exceeded', TOO_MANY_WEBSOCKETS_MESSAGE);
+      }
+      await next();
+    },
     upgradeWebSocket((c) => {
       const user = c.get('user');
       const auth = c.get('inferenceAuth');
