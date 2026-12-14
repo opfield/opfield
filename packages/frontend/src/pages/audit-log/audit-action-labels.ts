@@ -60,6 +60,7 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   "access_list.delete": "Deleted access list",
   "access_list.move_ip_rule": "Moved access list IP rule",
   "access_list.move_to_folder": "Moved access list to a folder",
+  "access_list.sign_in_refused": "Refused route sign-in after repeated failures",
   "access_list.update": "Updated access list",
   "access_list_folder.create": "Created access list folder",
   "access_list_folder.delete": "Deleted access list folder",
