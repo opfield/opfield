@@ -1,9 +1,9 @@
 import { Check, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { AccessPanel } from "@/components/access/AccessPanel";
-import { AccessScopesDialog } from "@/components/access/AccessScopesDialog";
-import { useAccessEditor } from "@/components/access/use-access-editor";
+import { AccessSection } from "@/components/access/AccessSection";
+import type { RequestBound } from "@/components/access/request-access";
+import { type AccessEditor, useAccessEditor } from "@/components/access/use-access-editor";
 import { AuthWindowLoader } from "@/components/auth/AuthShell";
 import { Notice } from "@/components/common/Notice";
 import { OpfieldMark } from "@/components/common/OpfieldMark";
@@ -15,7 +15,11 @@ import {
 } from "@/components/common/scope-list-helpers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { deriveAllowedResourceIdsByScope, parseScopesForForm } from "@/lib/scope-utils";
+import {
+  deriveAllowedResourceIdsByScope,
+  extractBaseScope,
+  parseScopesForForm,
+} from "@/lib/scope-utils";
 import { api } from "@/services/api";
 import { useAuthStore } from "@/stores/auth";
 import { useCAStore } from "@/stores/ca";
@@ -71,6 +75,9 @@ export function OAuthConsent() {
   // What the request grants unless narrowed: everything grantable but the high-risk scopes.
   const [defaultScopes, setDefaultScopes] = useState<string[]>([]);
   const [scopesOpen, setScopesOpen] = useState(false);
+  // High-risk scopes the account approved one by one under Review scopes: only these join the
+  // access a line can give.
+  const [approvedHighRisk, setApprovedHighRisk] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<"approve" | "deny" | null>(null);
   const isSubmitting = submitting !== null;
@@ -183,13 +190,39 @@ export function OAuthConsent() {
     () => deriveAllowedResourceIdsByScope(preview?.grantableScopes ?? []),
     [preview?.grantableScopes]
   );
-  // The request as access lines, narrowed by removing a line or in the scope picker. What it
-  // approves stays within what the request may grant (Opfield refuses anything wider).
-  const access = useAccessEditor({
+  const highRiskBases = useMemo(
+    () => new Set((preview?.manualApprovalScopes ?? []).map(extractBaseScope)),
+    [preview?.manualApprovalScopes]
+  );
+  const isHighRisk = useCallback(
+    (scope: string) => highRiskBases.has(extractBaseScope(scope)),
+    [highRiskBases]
+  );
+  // What a line can give: the request's grantable scopes (what it asked for and the account
+  // holds), high-risk ones only once approved under Review scopes. Opfield refuses anything wider.
+  const request = useMemo<RequestBound>(() => {
+    const grantable = preview?.grantableScopes ?? [];
+    return {
+      client: preview?.client.name ?? "The application",
+      grantable,
+      bound: [...grantable.filter((scope) => !isHighRisk(scope)), ...approvedHighRisk],
+    };
+  }, [approvedHighRisk, isHighRisk, preview?.client.name, preview?.grantableScopes]);
+  // The request as access lines: edited, narrowed or added to the way a token's access is, within
+  // what the request may grant.
+  const editor = useAccessEditor({
     open: preview !== null && accountResolved,
     scopes: defaultScopes,
-    ownerScopes: preview?.grantableScopes,
+    request,
   });
+  // Both scope pickers apply the whole list: the high-risk scopes in it are the approved ones.
+  const access: AccessEditor = {
+    ...editor,
+    replaceScopes: (scopes) => {
+      setApprovedHighRisk(scopes.filter(isHighRisk));
+      editor.replaceScopes(scopes);
+    },
+  };
   const finalSelectedScopes = access.scopes;
   const hasManualApprovalScopes = (preview?.manualApprovalScopes.length ?? 0) > 0;
 
@@ -376,17 +409,31 @@ export function OAuthConsent() {
                 {hasManualApprovalScopes && (
                   <Notice tone="destructive" title="Some requested scopes are high-risk">
                     They can reveal sensitive data, export private key material, or perform
-                    high-risk operations, and stay out of the access below until you approve them
-                    under Review scopes.
+                    high-risk operations. They stay out of the access below, and out of access you
+                    add, until you approve them one by one under Review scopes.
                   </Notice>
                 )}
               </section>
 
               <section className="p-5">
-                <AccessPanel
-                  views={access.views}
-                  description={`What ${preview.client.name} asks for. Remove what it should not get.`}
-                  onRemove={isSubmitting ? undefined : access.removeLine}
+                <AccessSection
+                  editor={access}
+                  subject={preview.client.name}
+                  description={`What ${preview.client.name} asks for. It never gets more than that, or more than you can do.`}
+                  mode={{ kind: "request", ...request }}
+                  readOnly={isSubmitting}
+                  scopesOpen={scopesOpen}
+                  onScopesOpenChange={setScopesOpen}
+                  picker={{
+                    scopes: grantableScopeItems,
+                    cas,
+                    nodes,
+                    proxyHosts,
+                    databases,
+                    loggingSchemas,
+                    restrictableScopes: RESOURCE_SCOPABLE_SCOPES,
+                    allowedResourceIds: allowedResourceIdsByScope,
+                  }}
                 />
               </section>
             </div>
@@ -425,23 +472,6 @@ export function OAuthConsent() {
           </div>
         </div>
       </div>
-      <AccessScopesDialog
-        open={scopesOpen}
-        onOpenChange={setScopesOpen}
-        title={`Scopes for ${preview.client.name}`}
-        scopes={finalSelectedScopes}
-        onApply={access.replaceScopes}
-        picker={{
-          scopes: grantableScopeItems,
-          cas,
-          nodes,
-          proxyHosts,
-          databases,
-          loggingSchemas,
-          restrictableScopes: RESOURCE_SCOPABLE_SCOPES,
-          allowedResourceIds: allowedResourceIdsByScope,
-        }}
-      />
     </>
   );
 }

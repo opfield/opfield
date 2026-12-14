@@ -59,6 +59,7 @@ import {
   typesText,
   typesWithoutFolder,
 } from "./access-model";
+import { type RequestBound, requestBoundNote } from "./request-access";
 
 const SEARCH_DEBOUNCE_MS = 300;
 const PROVIDERS: readonly GitScopeProvider[] = ["gitlab", "github", "git"];
@@ -353,7 +354,9 @@ export type AccessGrantMode =
   /** A group or a user: the actor can only give what it holds; the backend refuses the rest. */
   | { kind: "grant"; actorScopes: readonly string[] }
   /** A token: a line wider than its owner works as the owner's access. */
-  | { kind: "token"; ownerScopes: readonly string[] };
+  | { kind: "token"; ownerScopes: readonly string[] }
+  /** An OAuth consent: a line saves only what the request may grant (its `bound`). */
+  | ({ kind: "request" } & RequestBound);
 
 interface AddAccessDialogProps {
   open: boolean;
@@ -455,10 +458,15 @@ export function AddAccessDialog({
   const scopes = result ? lineScopes(result, ctx) : [];
   // What the line saves as: on a token, the owner's part of it.
   const savedScopes =
-    mode.kind === "token" ? tokenStoredScopes(scopes, mode.ownerScopes, ctx) : scopes;
+    mode.kind === "token"
+      ? tokenStoredScopes(scopes, mode.ownerScopes, ctx)
+      : mode.kind === "request"
+        ? tokenStoredScopes(scopes, mode.bound, ctx)
+        : scopes;
   const note = (() => {
     if (!result) return null;
     if (mode.kind === "token") return narrowedNote(result, mode.ownerScopes, ctx, labels);
+    if (mode.kind === "request") return requestBoundNote(scopes, mode, ctx);
     const lacking = scopes.filter((scope) => !principalHolds(mode.actorScopes, scope, ctx));
     return lacking.length > 0
       ? `You can't grant this: you lack ${lacking.length} of its ${scopes.length} scopes.`

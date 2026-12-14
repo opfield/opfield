@@ -6,8 +6,10 @@ import {
   type AccessLine,
   lineScopes,
   linesToScopes,
+  principalHolds,
   type ResourceAccessLine,
 } from "./access-model";
+import type { RequestBound } from "./request-access";
 import { useAccessEditor } from "./use-access-editor";
 
 const catalog = vi.hoisted(() => ({ current: null as AccessCatalog | null }));
@@ -164,6 +166,66 @@ describe("access editor", () => {
     expect(result.current.scopes.every((scope) => grantable.includes(scope))).toBe(true);
     expect(result.current.scopes).toEqual(
       [...linesToScopes([viewerEverywhere], ctx), ...custom].sort()
+    );
+  });
+
+  it("adds to an OAuth request only what it may grant, high-risk scopes once approved", async () => {
+    const grantable = linesToScopes([developerInBilling], ctx);
+    const highRisk = grantable.filter((scope) => scope.startsWith("docker:containers:create:"));
+    expect(highRisk).not.toHaveLength(0);
+    const unapproved: RequestBound = {
+      client: "Claude",
+      grantable,
+      bound: grantable.filter((scope) => !highRisk.includes(scope)),
+    };
+    const { result, rerender } = renderHook(
+      ({ request }) => useAccessEditor({ open: true, scopes: [], request }),
+      { initialProps: { request: unapproved } }
+    );
+    await waitFor(() => expect(result.current.lines).toEqual([]));
+
+    const developerEverywhere: AccessLine = {
+      kind: "resources",
+      role: "developer",
+      types: ["containers"],
+      where: { kind: "everywhere" },
+      mayDelete: false,
+    };
+    act(() => result.current.saveLine(developerEverywhere));
+    // The line saves its part within the request, without the high-risk scopes.
+    expect(result.current.scopes.length).toBeGreaterThan(0);
+    expect(
+      result.current.scopes.every((scope) => principalHolds(unapproved.bound, scope, ctx))
+    ).toBe(true);
+    expect(result.current.scopes.some((scope) => highRisk.includes(scope))).toBe(false);
+    expect(result.current.views[0]?.note).toBe(
+      "Claude gets part of it: approve the high-risk scopes under Review scopes"
+    );
+
+    // Approved under Review scopes: the high-risk part joins, the rest stays outside the request.
+    rerender({ request: { ...unapproved, bound: grantable } });
+    expect(result.current.scopes).toEqual(expect.arrayContaining(highRisk));
+    expect(result.current.scopes.every((scope) => principalHolds(grantable, scope, ctx))).toBe(
+      true
+    );
+    expect(result.current.views[0]?.note).toBe(
+      "Claude gets only the part it asked for and you hold"
+    );
+
+    act(() =>
+      result.current.saveLine({
+        kind: "resources",
+        role: "viewer",
+        types: ["domains"],
+        where: { kind: "everywhere" },
+        mayDelete: false,
+      })
+    );
+    expect(result.current.views[1]?.note).toBe(
+      "Adds nothing: Claude did not ask for this access, or you lack it"
+    );
+    expect(result.current.scopes.every((scope) => principalHolds(grantable, scope, ctx))).toBe(
+      true
     );
   });
 });
