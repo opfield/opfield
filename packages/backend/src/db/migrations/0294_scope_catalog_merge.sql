@@ -8,7 +8,8 @@
 -- without restoring the database, and that release drops every name it does not know, so it must still find its own.
 -- Merged names grant nothing in v2.14, and its startup converts grants again when such a release wrote them.
 -- OAuth/MCP credentials (delegated) do not gain a target the client must get explicit consent for when the merged
--- name did not need it (OAUTH_CONSENT_GATED_MERGES): the name stays and grants nothing, and the client asks again.
+-- name did not need it (OAUTH_CONSENT_GATED_MERGES; the Git manage names only without a qualifier,
+-- OAUTH_CONSENT_GATED_BARE_MERGES): the name stays and grants nothing, and the client asks again.
 -- Required-scope lists of pending work are replaced. The mapping mirrors MIGRATION_0294_MERGED_SCOPES in
 -- packages/backend/src/lib/scopes-aliases.ts. Re-running is a no-op.
 CREATE OR REPLACE FUNCTION opfield_scope_catalog_merge_0294(scopes jsonb, keep_retired boolean, delegated boolean)
@@ -90,6 +91,11 @@ AS $$
       ('integrations:github:repo:read', 'integrations:git:repo:read'),
       ('integrations:github:repo:write', 'integrations:git:repo:write')
   ),
+  consent_gated_bare(old_scope) AS (
+    VALUES
+      ('integrations:gitlab:manage'),
+      ('integrations:github:manage')
+  ),
   consent_gated(old_scope) AS (
     VALUES
       ('nodes:rename'),
@@ -133,6 +139,7 @@ AS $$
     JOIN retired ON retired.old_scope = matched.old_scope
     WHERE retired.new_scope IS NOT NULL
       AND NOT (delegated AND matched.old_scope IN (SELECT consent_gated.old_scope FROM consent_gated))
+      AND NOT (delegated AND matched.scope IN (SELECT consent_gated_bare.old_scope FROM consent_gated_bare))
   )
   SELECT COALESCE(jsonb_agg(normalized.scope ORDER BY normalized.first_position, normalized.first_rank, normalized.scope), '[]'::jsonb)
   FROM (
