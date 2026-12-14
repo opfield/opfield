@@ -9,6 +9,9 @@ export class LoggingFeatureService {
   private unavailableReason: string | null = null;
   private capacityExhausted = false;
   private capacityReason: string | null = null;
+  /** Environments over their share of a full structured-log store: only these are refused while it is full. */
+  private exhaustedEnvironments = new Set<string>();
+  private environmentCapacityReason: string | null = null;
 
   constructor(private readonly source: LoggingConfigurationSource) {}
 
@@ -40,6 +43,16 @@ export class LoggingFeatureService {
     this.capacityReason = reason;
   }
 
+  /** Replaces the environments refused for storage (an empty list refuses none). */
+  markEnvironmentsCapacityExhausted(environmentIds: string[], reason: string | null): void {
+    this.exhaustedEnvironments = new Set(environmentIds);
+    this.environmentCapacityReason = environmentIds.length > 0 ? reason : null;
+  }
+
+  isEnvironmentCapacityExhausted(environmentId: string): boolean {
+    return this.exhaustedEnvironments.has(environmentId);
+  }
+
   getStatus(): {
     enabled: boolean;
     available: boolean;
@@ -69,7 +82,7 @@ export class LoggingFeatureService {
     }
   }
 
-  requireAvailableForIngest(): void {
+  requireAvailableForIngest(environmentId?: string): void {
     // Log producers keep posting while logging is off; each refusal is expected, not a fault to report. The console and
     // agents that meet disabled logging (requireEnabled) keep their warning.
     if (!this.isEnabled()) {
@@ -81,6 +94,13 @@ export class LoggingFeatureService {
         507,
         'LOGGING_CAPACITY_EXHAUSTED',
         this.capacityReason ?? 'External logging storage capacity is exhausted'
+      );
+    }
+    if (environmentId && this.exhaustedEnvironments.has(environmentId)) {
+      throw new AppError(
+        507,
+        'LOGGING_CAPACITY_EXHAUSTED',
+        this.environmentCapacityReason ?? 'This logging environment has used its share of the log storage'
       );
     }
   }

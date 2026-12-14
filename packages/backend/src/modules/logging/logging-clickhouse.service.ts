@@ -24,6 +24,11 @@ export interface ClickHouseInternalTableStats {
   rows: number;
   bytes: number;
 }
+export interface ClickHouseEnvironmentUsage {
+  environmentId: string;
+  rows: number;
+  bytes: number;
+}
 export class LoggingClickHouseService {
   async configure(_config: LoggingRuntimeSettings): Promise<void> {}
   isConfigured(): boolean {
@@ -49,6 +54,12 @@ export class LoggingClickHouseService {
     return [];
   }
   async dropStructuredPartition(_partition: string): Promise<void> {
+    return commercialModuleUnavailable();
+  }
+  async getEnvironmentUsage(): Promise<ClickHouseEnvironmentUsage[]> {
+    return [];
+  }
+  async evictOldestEnvironmentLogs(_environmentId: string, _fraction: number): Promise<void> {
     return commercialModuleUnavailable();
   }
   async listInternalLogTables(): Promise<ClickHouseInternalTableStats[]> {
