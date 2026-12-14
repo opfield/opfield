@@ -7,7 +7,7 @@ import { expandFolderScopes } from '@/lib/folder-scopes.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { hasScope, isScopeSubset } from '@/lib/permissions.js';
 import { transactionWithScopeCleanup } from '@/lib/resource-scope-cleanup.js';
-import { canonicalizeScopes, withoutRetiredScopes } from '@/lib/scopes.js';
+import { canonicalizeScopes, withoutRetiredScopes, withV213ScopeNames } from '@/lib/scopes.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AISandboxService } from '@/modules/ai/ai.sandbox.service.js';
 import { AuthSettingsService } from '@/modules/auth/auth.settings.service.js';
@@ -361,7 +361,8 @@ export class GroupService {
           isBuiltin: false,
           parentId: input.parentId ?? null,
           folderId: input.folderId ?? null,
-          scopes,
+          // With the v2.13 names merged into them, so a rollback to 2.13 keeps what the group gives.
+          scopes: withV213ScopeNames(scopes),
           require2fa: input.require2fa ?? false,
         })
         .returning();
@@ -392,6 +393,7 @@ export class GroupService {
 
     return {
       ...group,
+      scopes: withoutRetiredScopes(group.scopes),
       inheritedScopes: input.parentId ? await this.getEffectiveScopesForGroupId(input.parentId) : [],
       memberCount: 0,
       createdAt: group.createdAt.toISOString(),
@@ -449,7 +451,7 @@ export class GroupService {
       .set({
         ...(input.name !== undefined && { name: input.name }),
         ...(input.description !== undefined && { description: input.description }),
-        ...(input.scopes !== undefined && { scopes: canonicalizeScopes(input.scopes) }),
+        ...(input.scopes !== undefined && { scopes: withV213ScopeNames(canonicalizeScopes(input.scopes)) }),
         ...(input.parentId !== undefined && { parentId: input.parentId }),
         ...(input.require2fa !== undefined && { require2fa: input.require2fa }),
         updatedAt: new Date(),

@@ -16,6 +16,7 @@ import {
 } from '@/lib/scopes.js';
 import { syncPermissionGroupsAtStartup } from '@/lib/startup-scope-sync.js';
 import { resolveEffectiveUserAccess } from '@/modules/auth/live-session-user.js';
+import { GroupService } from '@/modules/groups/group.service.js';
 import { disposableDatabase, migrateDatabase } from './migration-database.test-helpers.js';
 
 const url = process.env.OPFIELD_MIGRATION_TEST_DATABASE_URL;
@@ -302,8 +303,42 @@ describe.skipIf(!url)('migration 0294 scope catalog merge on disposable PostgreS
     expect(await column('permission_groups', 'scopes', 'id', GROUP)).toEqual(expect.arrayContaining(GROUP_SCOPES));
   });
 
+  const SAVED_ON_V214 = [
+    `domains:edit:${id('901')}`,
+    'nodes:manage',
+    `integrations:git:repo:read:${GITLAB}`,
+    'housekeeping:manage',
+  ];
+  /** What v2.13 must still grant from the group saved on v2.14. */
+  const V213_OF_SAVED = [
+    `domains:delete:${id('901')}`,
+    `domains:edit:${id('901')}`,
+    'nodes:rename',
+    'nodes:lock',
+    'nodes:firewall:manage',
+    'nodes:manage',
+    `integrations:gitlab:repo:read:${GITLAB}`,
+    `integrations:github:repo:read:${GITLAB}`,
+    'housekeeping:run',
+    'housekeeping:configure',
+  ];
+
+  it('stores a group saved on v2.14 with the v2.13 names merged into its scopes and shows only the current ones', async () => {
+    await q(`insert into permission_groups (id, name, scopes) values ($1, 'saved-on-v214', '[]')`, [id('104')]);
+    const groups = new GroupService(db, {} as never, {} as never);
+    const updated = await groups.updateGroup(id('104'), { scopes: SAVED_ON_V214 });
+    expect([...updated.scopes].sort()).toEqual(canonicalizeScopes(SAVED_ON_V214));
+    const stored = await column('permission_groups', 'scopes', 'id', id('104'));
+    expect(canonicalizeScopes(stored)).toEqual(canonicalizeScopes(SAVED_ON_V214));
+    expect(v213Canonicalize(stored)).toEqual(expect.arrayContaining(V213_OF_SAVED));
+  });
+
   it('keeps every grant after a rollback to v2.13 and converts what v2.13 writes on the next start', async () => {
     await startV213();
+    // A group changed on v2.14 keeps on v2.13 what it gives on v2.14.
+    expect(v213Canonicalize(await column('permission_groups', 'scopes', 'id', id('104')))).toEqual(
+      expect.arrayContaining(V213_OF_SAVED)
+    );
     // v2.13 still finds all of its own names. On top it sees only replacements it already knew.
     const rolledBack = await v213UserAccess();
     expect(rolledBack).toEqual(expect.arrayContaining(seededV213));

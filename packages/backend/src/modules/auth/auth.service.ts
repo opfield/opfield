@@ -37,7 +37,12 @@ import { expandFolderScopes } from '@/lib/folder-scopes.js';
 import { LEGACY_SYSTEM_ADMINS_GROUP } from '@/lib/legacy-compat.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { canManageUser, isScopeSubset } from '@/lib/permissions.js';
-import { canonicalizeInboundScopes, canonicalizeScopes, isValidInboundScope } from '@/lib/scopes.js';
+import {
+  canonicalizeInboundScopes,
+  canonicalizeScopes,
+  isValidInboundScope,
+  withV213ScopeNames,
+} from '@/lib/scopes.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AISandboxService } from '@/modules/ai/ai.sandbox.service.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
@@ -251,7 +256,7 @@ export class AuthService {
       .update(users)
       .set({
         // Merge atomically so concurrent creations cannot overwrite one another or existing explicit grants.
-        additionalScopes: sql`(SELECT COALESCE(jsonb_agg(DISTINCT value), '[]'::jsonb) FROM jsonb_array_elements(${users.additionalScopes} || ${JSON.stringify(grants)}::jsonb))`,
+        additionalScopes: sql`(SELECT COALESCE(jsonb_agg(DISTINCT value), '[]'::jsonb) FROM jsonb_array_elements(${users.additionalScopes} || ${JSON.stringify(withV213ScopeNames(grants))}::jsonb))`,
         updatedAt: new Date(),
       })
       .where(and(eq(users.id, userId), isNull(users.deletedAt)))
@@ -1185,7 +1190,8 @@ export class AuthService {
   async updateUserAdditionalScopes(userId: string, additionalScopes: string[]): Promise<User> {
     const [updatedUser] = await this.db
       .update(users)
-      .set({ additionalScopes: canonicalizeScopes(additionalScopes), updatedAt: new Date() })
+      // With the v2.13 names merged into them, so a rollback to 2.13 keeps what the user was given.
+      .set({ additionalScopes: withV213ScopeNames(canonicalizeScopes(additionalScopes)), updatedAt: new Date() })
       .where(and(eq(users.id, userId), isNull(users.deletedAt)))
       .returning();
 

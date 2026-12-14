@@ -17,6 +17,7 @@ import {
   withMigration0200Conversion,
   withoutRetiredScopes,
   withRetiredScopeReplacements,
+  withV213ScopeNames,
 } from './scopes.js';
 import { delegatedScopeIssue } from './scopes-schemas.js';
 
@@ -178,6 +179,33 @@ describe('retired scope aliases', () => {
     ).toBe(false);
     expect(isMigration0200RetiredScope('notifications:manage')).toBe(true);
     expect(isMigration0200RetiredScope('nodes:lock')).toBe(false);
+  });
+
+  it('stores the v2.13 names next to the scopes a grant saved on v2.14 holds', () => {
+    const saved = [
+      'admin:users',
+      'admin:users:impersonate',
+      `domains:edit:folder/${FOLDER}`,
+      'integrations:git:view:c1',
+    ];
+    const stored = withV213ScopeNames(saved);
+    expect(stored).toEqual(
+      expect.arrayContaining([
+        ...saved,
+        'admin:users:folders:manage',
+        `domains:folders:manage:folder/${FOLDER}`,
+        `domains:delete:folder/${FOLDER}`,
+        'integrations:gitlab:view:c1',
+        'integrations:github:view:c1',
+      ])
+    );
+    // admin:users:impersonate is its own scope, not admin:users with a qualifier.
+    expect(stored.filter((scope) => scope.includes('impersonate'))).toEqual(['admin:users:impersonate']);
+    // This release reads the same grants from it, and shows none of the added names.
+    expect(canonicalizeScopes(stored)).toEqual(canonicalizeScopes(saved));
+    expect(withoutRetiredScopes(stored).sort()).toEqual([...saved].sort());
+    // The GitLab sandbox clone gets no Git name back.
+    expect(withV213ScopeNames(['integrations:gitlab:sandbox:clone'])).toEqual(['integrations:gitlab:sandbox:clone']);
   });
 
   it('reads admin:users:folders:manage as the retired name, never as admin:users with a qualifier', () => {

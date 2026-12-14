@@ -392,7 +392,11 @@ describe('TokensService registry access', () => {
     });
 
     expect(values).toHaveBeenCalledWith(
-      expect.objectContaining({ scopes: ['nodes:details'], registryAccess: { pull: ['team/app'] } })
+      // nodes:firewall:view is the v2.13 name merged into nodes:details, kept for a rollback to 2.13.
+      expect.objectContaining({
+        scopes: ['nodes:details', 'nodes:firewall:view'],
+        registryAccess: { pull: ['team/app'] },
+      })
     );
     expect(result.registryAccess).toEqual({ pull: ['team/app'] });
   });
