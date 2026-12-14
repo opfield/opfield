@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import '@/db/schema/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { container } from '@/container.js';
+import { AdminUserFolderService } from '@/modules/admin/admin-user-folders.service.js';
 import { DatabaseFolderService } from '@/modules/databases/database-folders.service.js';
 import { LicensePolicyService } from '@/modules/license/license-policy.service.js';
 import { LoggingEnvironmentFolderService } from '@/modules/logging/logging-environment-folders.service.js';
@@ -102,5 +103,19 @@ describe.each(FAMILIES)('manage_resource_folder for $resourceType with folder-li
       scopes,
       manageScope: family.manageScope,
     });
+  });
+});
+
+describe('list_resource_folders refused for a section whose view and manage scope are one', () => {
+  it('names the missing scope once', async () => {
+    container.registerInstance(AdminUserFolderService, { getFolderTree: vi.fn() } as never);
+    container.registerInstance(LicensePolicyService, {
+      requireFeature: vi.fn().mockResolvedValue(undefined),
+      requireFeatureForExistingRuntime: vi.fn().mockResolvedValue(undefined),
+    } as never);
+    const user = { id: 'user-1', scopes: ['nodes:details'] } as unknown as User;
+    await expect(executeFolderTool(user, 'list_resource_folders', { resourceType: 'admin_users' })).rejects.toThrow(
+      /^PERMISSION_DENIED: Missing one of required scopes: admin:users$/
+    );
   });
 });

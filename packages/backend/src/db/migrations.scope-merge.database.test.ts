@@ -398,6 +398,16 @@ describe.skipIf(!url)('migration 0294 scope catalog merge on disposable PostgreS
       JSON.stringify([`nodes:lock:${NODE}`, 'housekeeping:configure', `integrations:gitlab:manage:${GITLAB}`]),
     ]);
     await q(`update users set additional_group_ids = array[$1::uuid] where id = $2`, [id('102'), USER]);
+    // v2.13.11 writes nodes:firewall:view next to nodes:firewall:manage: on the group saved on v2.14 (which holds
+    // nodes:manage) and on a group whose nodes:manage is limited to a folder.
+    await q(`update permission_groups set scopes = scopes || $2::jsonb where id = $1`, [
+      id('104'),
+      JSON.stringify(['nodes:firewall:view', `nodes:firewall:view:${NODE}`]),
+    ]);
+    await q(`insert into permission_groups (id, name, scopes) values ($1, 'folder-nodes-on-v213', $2)`, [
+      id('105'),
+      JSON.stringify([`nodes:manage:folder/${FOLDER}`, `nodes:firewall:view:${NODE}`]),
+    ]);
     // And an MCP client authorized on v2.13.
     await q(
       `insert into oauth_access_tokens (token_hash, token_prefix, client_id, user_id, scopes, expires_at)
@@ -442,6 +452,13 @@ describe.skipIf(!url)('migration 0294 scope catalog merge on disposable PostgreS
         `integrations:git:use:${GITHUB}`,
         `integrations:git:manage:${GITLAB}/project/42`,
       ])
+    );
+    // nodes:manage already covers nodes:details, bare and on a node: no explicit duplicate is written.
+    const saved = await column('permission_groups', 'scopes', 'id', id('104'));
+    expect(saved.filter((scope) => scope.startsWith('nodes:details'))).toEqual([]);
+    // A folder grant does not cover a node grant: the converted node grant stays.
+    expect(await column('permission_groups', 'scopes', 'id', id('105'))).toEqual(
+      expect.arrayContaining([`nodes:details:${NODE}`, `nodes:manage:folder/${FOLDER}`])
     );
     // Work v2.13 queued is checked against the current names, so it is not cancelled; history keeps its names.
     expect(await column('ai_run_tool_calls', 'required_scopes', 'id', id('403'))).toEqual(

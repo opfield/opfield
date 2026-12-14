@@ -11,8 +11,9 @@ import { OAuthService } from '@/modules/oauth/oauth.service.js';
 import { TokensService } from '@/modules/tokens/tokens.service.js';
 import type { AppEnv, User } from '@/types.js';
 import { mcpRoutes } from './mcp.routes.js';
+import { MCP_EMPTY_GRANT_MESSAGE } from './mcp-auth.middleware.js';
 import { McpSettingsService } from './mcp-settings.service.js';
-import { resetMcpDiscoveryStateForTests } from './mcp-tools.js';
+import { MCP_REAUTHORIZE_HINT, resetMcpDiscoveryStateForTests } from './mcp-tools.js';
 
 vi.mock('@/config/env.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/config/env.js')>()),
@@ -532,7 +533,8 @@ describe('MCP tools', () => {
   });
 
   it('tells an OAuth client refused a tool it was not given that authorizing again can grant it', async () => {
-    registerToken(['nodes:details']);
+    // The account holds nodes:manage, the client was not given it.
+    registerToken(['nodes:details'], { ...USER, scopes: [...USER.scopes, 'nodes:manage'] });
     container.registerInstance(AuditService, { log: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService);
     const call = async (name: string) =>
       (await mcpRequest('tools/call', { name, arguments: { nodeId: 'node-1', displayName: 'edge' } })).body.result;
@@ -544,6 +546,56 @@ describe('MCP tools', () => {
     );
     // A name that is no tool gets no such hint.
     expect((await call('no_such_tool')).content[0].text).toBe('Tool "no_such_tool" is unavailable for this MCP token');
+  });
+
+  it('gives no re-authorize hint for a tool the account may not use either', async () => {
+    registerToken(['nodes:details']);
+    container.registerInstance(AuditService, { log: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService);
+    const { body } = await mcpRequest('tools/call', {
+      name: 'rename_node',
+      arguments: { nodeId: 'node-1', displayName: 'edge' },
+    });
+    expect(body.result.content[0].text).toBe('Tool "rename_node" is unavailable for this MCP token');
+  });
+
+  it('adds the re-authorize hint to a tool refusal only where the account holds a named scope', async () => {
+    const executeTool = vi
+      .fn()
+      .mockResolvedValue({ error: 'PERMISSION_DENIED: Missing one of required scopes: admin:users' });
+    container.registerInstance(AIService, { executeTool } as unknown as AIService);
+    container.registerInstance(AuditService, { log: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService);
+    const call = async () =>
+      (await mcpRequest('tools/call', { name: 'list_nodes', arguments: {} })).body.result.content[0].text;
+
+    registerToken(['nodes:details'], { ...USER, scopes: [...USER.scopes, 'admin:users'] });
+    expect(await call()).toBe(
+      `PERMISSION_DENIED: Missing one of required scopes: admin:users. ${MCP_REAUTHORIZE_HINT}`
+    );
+    registerToken(['nodes:details']);
+    expect(await call()).toBe('PERMISSION_DENIED: Missing one of required scopes: admin:users');
+  });
+
+  it('asks the client to authorize again when its grant holds no permission after the v2.14 merge', async () => {
+    registerOAuth(['nodes:details']);
+    const oauth = container.resolve(OAuthService) as unknown as { validateAccessToken: ReturnType<typeof vi.fn> };
+    oauth.validateAccessToken.mockResolvedValue({
+      user: USER,
+      scopes: [],
+      tokenId: 'oauth-token-1',
+      tokenPrefix: 'opfo_abc123',
+      clientId: 'goc_client',
+      needsConsent: true,
+    });
+    const response = await createApp().request('/api/mcp', {
+      method: 'POST',
+      headers: mcpHeaders('opfo_valid'),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(response.status).toBe(401);
+    const challenge = response.headers.get('WWW-Authenticate') ?? '';
+    expect(challenge).toContain('error="invalid_token"');
+    expect(challenge).toContain(`error_description="${MCP_EMPTY_GRANT_MESSAGE}"`);
+    expect(((await response.json()) as { message: string }).message).toBe(MCP_EMPTY_GRANT_MESSAGE);
   });
 
   it('redacts S3 upload bytes from denied MCP audit records', async () => {

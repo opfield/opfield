@@ -209,11 +209,14 @@ function genericListOptions(user: User, config: GenericFolderConfig, resourceTyp
   const canManageFolders = hasScope(scopes, config.manageScope);
   const hasGlobalView = hasScope(scopes, config.viewScope);
   const hasGlobalCreate = !!config.createScope && hasScope(scopes, config.createScope);
+  // One name each: after the v2.14 merge the view and manage scope of a section can be the same.
   const listScopes = [
-    config.viewScope,
-    config.manageScope,
-    ...(config.createScope ? [config.createScope] : []),
-    ...(config.listScopes ?? []),
+    ...new Set([
+      config.viewScope,
+      config.manageScope,
+      ...(config.createScope ? [config.createScope] : []),
+      ...(config.listScopes ?? []),
+    ]),
   ];
   const listsAll = (config.listScopes ?? []).some((scope) => hasScope(scopes, scope));
   const grantedFolderIds = getFolderScopedIds(scopes, [...folderFamilyBases(resourceType), config.manageScope]);
