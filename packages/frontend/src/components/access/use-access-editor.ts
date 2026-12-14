@@ -4,6 +4,7 @@ import { type AccessCatalog, useAccessCatalog } from "./access-catalog";
 import {
   type AccessLine,
   describeLine,
+  lineScopes,
   linesAddingNothing,
   linesToScopes,
   narrowedNote,
@@ -11,6 +12,7 @@ import {
   scopesToLines,
   tokenStoredScopes,
 } from "./access-model";
+import { type RequestBound, requestBoundNote } from "./request-access";
 
 /** Scopes a subject gets from elsewhere (a parent group, the user's groups): shown, not edited. */
 export interface InheritedAccess {
@@ -60,6 +62,11 @@ interface AccessEditorOptions {
    * token saves only the owner's part of them.
    */
   ownerScopes?: readonly string[];
+  /**
+   * An OAuth consent: lines save only what the request may grant (`request.bound`, instead of
+   * `ownerScopes`), and a wider line's note says so in the client's terms.
+   */
+  request?: RequestBound;
 }
 
 /**
@@ -73,8 +80,10 @@ export function useAccessEditor({
   open,
   scopes: initialScopes,
   inherited = NO_INHERITED,
-  ownerScopes,
+  ownerScopes: tokenOwnerScopes,
+  request,
 }: AccessEditorOptions): AccessEditor {
+  const ownerScopes = request?.bound ?? tokenOwnerScopes;
   const catalog = useAccessCatalog(open, [
     ...initialScopes,
     ...inherited.flatMap((item) => item.scopes),
@@ -118,7 +127,11 @@ export function useAccessEditor({
       index,
       ...describeLine(line, labels),
       note:
-        (ownerScopes ? narrowedNote(line, ownerScopes, ctx, labels) : null) ??
+        (request
+          ? requestBoundNote(lineScopes(line, ctx), request, ctx)
+          : ownerScopes
+            ? narrowedNote(line, ownerScopes, ctx, labels)
+            : null) ??
         (addingNothing[index] ? ADDS_NOTHING : undefined) ??
         newFoldersNote(line, stored, ctx) ??
         undefined,
@@ -145,7 +158,7 @@ export function useAccessEditor({
       }
     });
     return [...own, ...fromElsewhere.values()];
-  }, [ctx, initialKey, inherited, labels, ownLines, ownerScopes, ready]);
+  }, [ctx, initialKey, inherited, labels, ownLines, ownerScopes, ready, request]);
 
   const saveLine = useCallback((line: AccessLine, index?: number) => {
     setLines((current) => {

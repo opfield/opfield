@@ -17,8 +17,8 @@ interface AccessPanelProps {
 }
 
 /**
- * The access list of a group, a user or a token (and of an OAuth request, read-only): one row
- * per line, with its role and place over what it covers. Lines from a group only show.
+ * The access list of a group, a user, a token or an OAuth request: one row per line, with its
+ * role and place over what it covers. Lines from a group only show.
  */
 export function AccessPanel({
   views,

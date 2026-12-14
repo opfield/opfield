@@ -129,6 +129,25 @@ describe("Add Access", () => {
     // The count is what the token keeps: the owner's two scopes, not the line as entered.
     expect(screen.getByRole("button", { name: "Review 2 scopes" })).toBeInTheDocument();
   });
+
+  it("says what an OAuth client gets of a line wider than its request", async () => {
+    const grantable = [
+      "docker:containers:view:folder/docker-billing",
+      "docker:containers:create:folder/docker-billing",
+    ];
+    renderDialog({
+      kind: "request",
+      client: "Claude",
+      grantable,
+      bound: ["docker:containers:view:folder/docker-billing"],
+    });
+    await pickFolder("billing");
+    expect(
+      screen.getByText("Claude gets part of it: approve the high-risk scopes under Review scopes")
+    ).toBeInTheDocument();
+    // The count is what the consent approves: the one scope within the request, not the line.
+    expect(screen.getByRole("button", { name: "Review 1 scope" })).toBeInTheDocument();
+  });
 });
 
 describe("Add Access in an app environment", () => {
