@@ -31,6 +31,7 @@ import {
   type ModelTool,
   splitToolControlMetadata,
   toolOutputPreview,
+  wrapOutsiderWrittenToolResult,
 } from './ai.service.runtime-helpers.js';
 import { safeStringify } from './ai.service.tool-helpers.js';
 import type { AISettingsService } from './ai.settings.service.js';
@@ -164,6 +165,8 @@ export class AIServiceCore {
     sourceRunId: string;
     sourceToolCallId: string;
     toolName: string;
+    /** The call's arguments: they tell which operation of a multi-operation tool ran. */
+    toolArguments?: Record<string, unknown>;
     result: unknown;
     error?: string;
     contextLimits: AIContextLimits;
@@ -183,7 +186,9 @@ export class AIServiceCore {
       return { modelResult: errorResult, eventResult: undefined, error: input.error, resourceReferences: [] };
     }
 
-    const { modelVisible, clientAction } = splitToolControlMetadata(input.toolName, input.result);
+    const split = splitToolControlMetadata(input.toolName, input.result);
+    const { clientAction } = split;
+    const modelVisible = wrapOutsiderWrittenToolResult(input.toolName, input.toolArguments ?? {}, split.modelVisible);
     const format: 'json' | 'text' = typeof modelVisible === 'string' ? 'text' : 'json';
     const serialized = format === 'text' ? (modelVisible as string) : safeStringify(modelVisible);
     const estimatedTokens = estimateTextTokens(serialized);

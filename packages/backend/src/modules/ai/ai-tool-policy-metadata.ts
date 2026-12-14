@@ -679,6 +679,8 @@ const TOOL_POLICIES: Record<string, Pick<AIToolDefinition, 'effect' | 'approvalC
   // Runs another image with the container's env and secrets, like manage_docker_container recreate/update.
   update_docker_container_image: { effect: 'write', approvalClass: 'execute' },
   download_artifact: { effect: 'external', approvalClass: 'destructive' },
+  // The URL itself carries data out (a query string can hold anything the model has read).
+  fetch: { effect: 'external', approvalClass: 'destructive' },
   send_artifact: { effect: 'external', approvalClass: 'destructive' },
 };
 
@@ -694,7 +696,6 @@ const PLANNING_SAFE_TOOL_NAMES = new Set([
   'read_skill',
   'activate_skill',
   'enter_plan_mode',
-  'fetch',
   'find_in_chat',
   'find_resource',
   'finalize_plan_execution',

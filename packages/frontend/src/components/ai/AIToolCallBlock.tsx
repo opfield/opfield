@@ -22,6 +22,7 @@ import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { AIToolCall } from "@/types/ai";
+import { summarizeApprovalCall, toolDisplayLabel } from "./ai-approval-summary";
 import {
   AI_CONTROL_DISABLED,
   AI_DISCLOSURE_HEADER,
@@ -141,9 +142,7 @@ export function AIToolCallBlock({ toolCall, compactSummary }: AIToolCallBlockPro
     safeToolCall.result &&
     typeof safeToolCall.result === "object" &&
     "skipped" in (safeToolCall.result as Record<string, unknown>);
-  const toolLabel =
-    toolName.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) +
-    (isSkipped ? " (skipped)" : "");
+  const toolLabel = toolDisplayLabel(toolName) + (isSkipped ? " (skipped)" : "");
 
   const hasArgs = !isCompactContextTool && Object.keys(toolArguments).length > 0;
   const shouldHideResult = toolName === "send_artifact";
@@ -414,24 +413,40 @@ export function ApprovalBlock({
 }) {
   const isSending = toolCall.approvalDecisionPending === true;
   const hasError = !!toolCall.error;
+  // What is approved: the tool, what it acts on and every argument, with hidden characters spelled out.
+  const summary = summarizeApprovalCall(toolCall.name, toolCall.arguments);
   const label = hasError
     ? `Could not send decision: ${toolCall.error}`
     : isSending
       ? "Sending approval decision..."
-      : "This action requires your approval";
+      : `This action requires your approval: ${summary.toolLabel}`;
 
   return (
-    <div className="flex items-center gap-3 border border-warning bg-muted/30 px-3 py-2">
-      <span className="min-w-0 flex-1 text-sm text-foreground">{label}</span>
-      <div className="flex shrink-0 items-center gap-2">
-        <Button variant="ghost" disabled={isSending} onClick={() => onReject?.(toolCall.id)}>
-          Reject
-        </Button>
-        {/* Warning colours: the kit Button has no warning variant yet. */}
-        <Button variant="warning" disabled={isSending} onClick={() => onApprove?.(toolCall.id)}>
-          Approve
-        </Button>
+    <div className="border border-warning bg-muted/30 px-3 py-2">
+      <div className="flex items-center gap-3">
+        <div className="min-w-0 flex-1 text-sm text-foreground">
+          <span className="block">{label}</span>
+          {summary.target && (
+            <span className="block break-all text-xs text-muted-foreground">
+              Target: {summary.target}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button variant="ghost" disabled={isSending} onClick={() => onReject?.(toolCall.id)}>
+            Reject
+          </Button>
+          {/* Warning colours: the kit Button has no warning variant yet. */}
+          <Button variant="warning" disabled={isSending} onClick={() => onApprove?.(toolCall.id)}>
+            Approve
+          </Button>
+        </div>
       </div>
+      {summary.argumentLines.length > 0 && (
+        <pre className="dashboard-scrollbar mt-2 max-h-32 overflow-auto overscroll-contain whitespace-pre-wrap break-all border border-border bg-muted px-2.5 py-1.5 text-xs">
+          {summary.argumentLines.join("\n")}
+        </pre>
+      )}
     </div>
   );
 }

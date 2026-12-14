@@ -32,7 +32,7 @@ import {
 } from './ai.service.tool-helpers.js';
 import { parseAndValidateAIToolArguments, validateAIToolArguments } from './ai.tools.js';
 import type { PageContext, WSServerMessage } from './ai.types.js';
-import { getAIToolApprovalDecision } from './ai-approval-policy.js';
+import { contextHoldsOutsiderWrittenContent, getAIToolApprovalDecision } from './ai-approval-policy.js';
 import { describeModelCallError } from './ai-model-call-retry.js';
 import type { AIProviderSession } from './ai-provider-runtime.service.js';
 import { assertProviderInputWithinLimits } from './ai-token-estimator.js';
@@ -170,6 +170,7 @@ export class AIServiceContinuation extends AIServiceStreaming {
           sourceRunId: requestId,
           sourceToolCallId: toolCallId,
           toolName,
+          toolArguments: validation.arguments,
           result: result.result,
           error: result.error,
           contextLimits: continuationProvider.contextLimits,
@@ -428,6 +429,7 @@ export class AIServiceContinuation extends AIServiceStreaming {
       this.roundInlineTokens.set(requestId, 0);
       const approvalMode = await this.resolveCurrentApprovalMode(user);
       const toolRound = createToolRoundStartEvent(requestId, parsedToolCalls, approvalMode, messages);
+      const approvalContext = { outsiderContentRead: contextHoldsOutsiderWrittenContent(messages) };
       yield toolRound;
 
       for (const tc of parsedToolCalls.filter((call) => call.validationError)) {
@@ -451,7 +453,7 @@ export class AIServiceContinuation extends AIServiceStreaming {
           questionTools2.push(tc);
           continue;
         }
-        if (getAIToolApprovalDecision(tc.name, approvalMode, tc.parsedArgs).requiresApproval) {
+        if (getAIToolApprovalDecision(tc.name, approvalMode, tc.parsedArgs, approvalContext).requiresApproval) {
           approvalTools2.push(tc);
           continue;
         }
@@ -501,6 +503,7 @@ export class AIServiceContinuation extends AIServiceStreaming {
           sourceRunId: requestId,
           sourceToolCallId: tc.id,
           toolName: tc.name,
+          toolArguments: tc.parsedArgs,
           result: result.result,
           error: result.error,
           contextLimits: provider.contextLimits,

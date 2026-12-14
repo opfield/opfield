@@ -28,7 +28,7 @@ import {
 } from './ai.service.tool-helpers.js';
 import { parseAndValidateAIToolArguments } from './ai.tools.js';
 import type { ChatMessage, PageContext, WSServerMessage } from './ai.types.js';
-import { getAIToolApprovalDecision } from './ai-approval-policy.js';
+import { contextHoldsOutsiderWrittenContent, getAIToolApprovalDecision } from './ai-approval-policy.js';
 import { describeModelCallError } from './ai-model-call-retry.js';
 import type { AIProviderSession } from './ai-provider-runtime.service.js';
 import { assertProviderInputWithinLimits } from './ai-token-estimator.js';
@@ -240,6 +240,7 @@ export abstract class AIServiceStreaming extends AIServiceCompaction {
       this.roundInlineTokens.set(requestId, 0);
       const approvalMode = await this.resolveCurrentApprovalMode(user);
       const toolRound = createToolRoundStartEvent(requestId, parsedToolCalls, approvalMode, messages);
+      const approvalContext = { outsiderContentRead: contextHoldsOutsiderWrittenContent(messages) };
       yield toolRound;
 
       for (const tc of parsedToolCalls.filter((call) => call.validationError)) {
@@ -264,7 +265,7 @@ export abstract class AIServiceStreaming extends AIServiceCompaction {
           questionTools.push(tc);
           continue;
         }
-        if (getAIToolApprovalDecision(tc.name, approvalMode, tc.parsedArgs).requiresApproval) {
+        if (getAIToolApprovalDecision(tc.name, approvalMode, tc.parsedArgs, approvalContext).requiresApproval) {
           approvalTools.push(tc);
           continue;
         }
@@ -315,6 +316,7 @@ export abstract class AIServiceStreaming extends AIServiceCompaction {
           sourceRunId: requestId,
           sourceToolCallId: tc.id,
           toolName: tc.name,
+          toolArguments: tc.parsedArgs,
           result: result.result,
           error: result.error,
           contextLimits: provider.contextLimits,

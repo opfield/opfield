@@ -486,6 +486,8 @@ Operational notes:
 - Saved conversation history is loaded over REST, while active chat turns, approvals, questions, stops, and live snapshots use the AI WebSocket.
 - Tool calls are permission-gated and scopes are checked by the backend before execution.
 - Destructive operations require approval unless the user's AI approval mode allows the backend to auto-approve that class of tool.
+- Some calls ask in every approval mode: GitHub Actions secrets and variables, GitLab CI/CD variables, GitLab project webhooks and notification webhooks, and GitHub or Git file writes to CI configuration (such as `.github/` or `.gitlab-ci.yml`). Sandbox `fetch` counts as an outbound action and asks like the other outbound tools.
+- After the assistant has read the audit log or access and error logs in a chat, every further tool call that is not a read asks for approval, whatever the mode: that text comes from outside the installation. The approval prompt shows the tool, its target and its arguments.
 - AI-initiated actions are flagged in audit logs.
 - AI Workspace can use Opfield-specific context from its knowledge base.
 - The selected model and reasoning effort are stored with each conversation. Changing a model after the conversation starts requires confirmation and adds a model-change marker to history.
