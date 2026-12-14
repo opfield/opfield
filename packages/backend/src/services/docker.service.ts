@@ -1354,7 +1354,7 @@ export interface DockerContainerDetails {
   Image: string;
   /** When Docker created it (RFC 3339). */
   Created?: string;
-  Config: { Image: string; Labels?: Record<string, string>; Env?: string[] };
+  Config: { Image: string; Labels?: Record<string, string>; Env?: string[]; Cmd?: string[] | null };
   State: {
     Status: string;
     Running: boolean;
