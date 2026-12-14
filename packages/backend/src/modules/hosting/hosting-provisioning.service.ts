@@ -138,6 +138,14 @@ export function assertHostingQuote(input: HostingProvisionInput, catalog: Hostin
 // The one-time enrollment token expires 30 minutes after dispatch; past that plus a margin, nothing can finish.
 const SSH_INSTALL_OUTCOME_TIMEOUT_MS = SSH_INSTALL_TOKEN_TTL_MS + 5 * 60 * 1000;
 
+/**
+ * Whether a rented node may land in a node folder: nodes:create or nodes:manage on it. The root needs only
+ * hosting:resources:create on the account, which the caller checks.
+ */
+export function mayPlaceRentedNodeIn(scopes: readonly string[], folderId: string): boolean {
+  return hasScopeForCreation(scopes, 'nodes:create', folderId) || hasScopeForCreation(scopes, 'nodes:manage', folderId);
+}
+
 export class HostingProvisioningService {
   constructor(
     private readonly db: DrizzleClient,
@@ -639,10 +647,7 @@ export class HostingProvisioningService {
    */
   private async assertNodeCreationDestination(scopes: string[], folderId?: string | null) {
     if (!folderId) return;
-    if (
-      !hasScopeForCreation(scopes, 'nodes:create', folderId) &&
-      !hasScopeForCreation(scopes, 'nodes:manage', folderId)
-    )
+    if (!mayPlaceRentedNodeIn(scopes, folderId))
       throw new AppError(403, 'HOSTING_ACCESS_DENIED', 'Node creation is not allowed in the destination folder');
     const [folder] = await this.db
       .select({ id: nodeFolders.id })
