@@ -7,10 +7,13 @@ import { rewritePersistedScopesNaming } from './persisted-scopes.js';
 import {
   canonicalizeScopes,
   getBootstrapBuiltinGroups,
+  isMigration0200RetiredScope,
   isRetiredScope,
   isValidInboundScope,
+  MIGRATION_0200_KEPT_ADDITIONS,
   RETIRED_SCOPE_REPLACEMENTS,
   replaceRetiredScopes,
+  withMigration0200Conversion,
   withRetiredScopeReplacements,
 } from './scopes.js';
 
@@ -50,6 +53,10 @@ export async function syncPermissionGroupsAtStartup(
     const writtenByOlderRelease = storedBuiltins.some(
       (group) => Array.isArray(group.scopes) && group.scopes.some((scope) => isRetiredScope(scope))
     );
+    // Only a release before v2.11 writes a name 0200 retired; it also dropped the grants 0200 added next to them.
+    const writtenBeforeV211 = storedBuiltins.some(
+      (group) => Array.isArray(group.scopes) && group.scopes.some((scope) => isMigration0200RetiredScope(scope))
+    );
     // A stored built-in group without the ingress group scopes this release gives it was written by a release before
     // them. After a rollback to such a release, which drops unknown scopes from custom groups, node grants are
     // mirrored again the way migration 0228 did (on the first start after 0228 this changes nothing). Only the scope
@@ -67,8 +74,10 @@ export async function syncPermissionGroupsAtStartup(
     if (writtenByOlderRelease) {
       const changes = await rewritePersistedScopesNaming(
         tx,
-        Object.keys(RETIRED_SCOPE_REPLACEMENTS),
-        withRetiredScopeReplacements
+        writtenBeforeV211
+          ? [...Object.keys(RETIRED_SCOPE_REPLACEMENTS), ...Object.keys(MIGRATION_0200_KEPT_ADDITIONS)]
+          : Object.keys(RETIRED_SCOPE_REPLACEMENTS),
+        writtenBeforeV211 ? withMigration0200Conversion : withRetiredScopeReplacements
       );
       const work = await rewritePendingRequiredScopes(tx);
       logger.info('Converted permissions written by an older release', {
