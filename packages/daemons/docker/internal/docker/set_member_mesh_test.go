@@ -26,6 +26,8 @@ func newTestMesh(t *testing.T) (*setMesh, chan string) {
 		return netip.MustParseAddr("127.0.0.1"), true, nil
 	}
 	mesh.listen = func(string) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
+	// The test client dials from loopback: it stands for a container on the set network.
+	mesh.peer = func(context.Context, string, netip.Addr, netip.Addr) (bool, error) { return true, nil }
 	mesh.bridge = func(conn net.Conn, setID, alias string) error {
 		bridged <- setID + " " + alias
 		_, _ = conn.Write([]byte("relay " + alias + "\n"))
@@ -274,4 +276,50 @@ func TestSetMeshServesTheOriginsOwnMasterUntilTheMemberRuntimeTakesOver(t *testi
 		t.Fatalf("a released origin dialer serves nothing, got %q", got)
 	}
 	<-bridged
+}
+
+func TestSetMeshRefusesConnectionsFromOutsideTheSetNetwork(t *testing.T) {
+	mesh, bridged := newTestMesh(t)
+	var asked atomic.Int32
+	mesh.peer = func(_ context.Context, network string, _ netip.Addr, address netip.Addr) (bool, error) {
+		asked.Add(1)
+		if network == "" || !address.IsLoopback() {
+			t.Errorf("peer check for network %q address %s", network, address)
+		}
+		return false, nil
+	}
+	peer := "member-33333333-3333-4333-8333-333333333333-sw-volume"
+	mesh.Expose(meshTestSet, peer, 20002, peer)
+	if got := readLine(t, meshListenerAddr(t, mesh, peer)); got != "" {
+		t.Fatalf("a connection from outside the set network was carried: %q", got)
+	}
+	select {
+	case got := <-bridged:
+		t.Fatalf("bridged %q", got)
+	default:
+	}
+	if asked.Load() == 0 {
+		t.Fatal("the listener did not check the peer")
+	}
+}
+
+func TestSetMeshRemembersAVerifiedPeerForAWhile(t *testing.T) {
+	mesh, bridged := newTestMesh(t)
+	var asked atomic.Int32
+	mesh.peer = func(context.Context, string, netip.Addr, netip.Addr) (bool, error) {
+		asked.Add(1)
+		return true, nil
+	}
+	peer := "member-33333333-3333-4333-8333-333333333333-sw-volume"
+	mesh.Expose(meshTestSet, peer, 20002, peer)
+	addr := meshListenerAddr(t, mesh, peer)
+	for range 2 {
+		if got := readLine(t, addr); got != "relay "+peer {
+			t.Fatalf("got %q", got)
+		}
+		<-bridged
+	}
+	if got := asked.Load(); got != 1 {
+		t.Fatalf("peer checked %d times, want 1", got)
+	}
 }

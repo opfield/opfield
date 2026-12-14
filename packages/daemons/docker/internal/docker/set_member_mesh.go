@@ -74,8 +74,11 @@ type setMeshListener struct {
 }
 
 type setMeshSet struct {
-	network   string
-	gateway   netip.Addr
+	network string
+	gateway netip.Addr
+	// peers: container addresses on the set network verified recently, with
+	// the time each check expires (see peerAllowed).
+	peers     map[netip.Addr]time.Time
 	exposed   map[string]setMeshExpose // by host:port
 	listeners map[string]*setMeshListener
 	local     setMeshLocalDial
@@ -94,10 +97,13 @@ type setMesh struct {
 	sets        map[string]*setMeshSet
 	wake        chan struct{}
 	once        sync.Once
-	// inspect and listen are replaced by tests.
+	// inspect, listen and peer are replaced by tests.
 	inspect func(ctx context.Context, name string) (netip.Addr, bool, error)
 	listen  func(address string) (net.Listener, error)
 	bridge  func(conn net.Conn, setID, alias string) error
+	// peer tells whether address is a container on the named set network
+	// (networkPeer); the listeners carry only those connections.
+	peer func(ctx context.Context, network string, gateway, address netip.Addr) (bool, error)
 	// warned: routes (set id + alias) whose failed open was logged as a
 	// warning; later failures of the same route log at info.
 	warned map[string]struct{}
@@ -113,6 +119,7 @@ func (p *DockerPlugin) setMesh() *setMesh {
 	}
 	mesh := &setMesh{plugin: p, sets: map[string]*setMeshSet{}, wake: make(chan struct{}, 1)}
 	mesh.inspect = mesh.inspectNetwork
+	mesh.peer = mesh.networkPeer
 	mesh.listen = func(address string) (net.Listener, error) { return net.Listen("tcp", address) }
 	mesh.bridge = p.BridgeSetPeer
 	actual, _ := setMeshes.LoadOrStore(p, mesh)
@@ -472,6 +479,7 @@ func (s *setMesh) refresh(setID string) bool {
 				delete(entry.listeners, key)
 			}
 			entry.gateway = netip.Addr{}
+			entry.peers = nil
 		}
 		s.mu.Unlock()
 		return false
@@ -479,6 +487,9 @@ func (s *setMesh) refresh(setID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry := s.set(setID)
+	if entry.network != networkName || entry.gateway != gateway {
+		entry.peers = nil
+	}
 	entry.network = networkName
 	if entry.gateway != gateway {
 		for key, l := range entry.listeners {
@@ -577,8 +588,86 @@ func (s *setMesh) track(setID string, conn net.Conn, add bool) {
 	}
 }
 
+// setMeshPeerTTL is how long a verified container address on a set network
+// is trusted before dockerd is asked again.
+const setMeshPeerTTL = 30 * time.Second
+
+// peerAllowed reports whether conn comes from a container attached to the
+// set's own network. The listener address is the network's gateway, which the
+// host and containers on other networks can reach as well; their connections
+// are refused.
+func (s *setMesh) peerAllowed(setID string, conn net.Conn) bool {
+	remote, ok := conn.RemoteAddr().(*net.TCPAddr)
+	if !ok {
+		return false
+	}
+	address, ok := netip.AddrFromSlice(remote.IP)
+	if !ok {
+		return false
+	}
+	address = address.Unmap()
+	s.mu.Lock()
+	entry := s.sets[setID]
+	if entry == nil || entry.network == "" {
+		s.mu.Unlock()
+		return false
+	}
+	networkName, gateway := entry.network, entry.gateway
+	if expires, known := entry.peers[address]; known && time.Now().Before(expires) {
+		s.mu.Unlock()
+		return true
+	}
+	s.mu.Unlock()
+	check := s.peer
+	if check == nil {
+		check = s.networkPeer
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), setMeshInspectWait)
+	defer cancel()
+	allowed, err := check(ctx, networkName, gateway, address)
+	if err != nil || !allowed {
+		if s.plugin != nil && s.plugin.logger != nil {
+			attrs := []any{"set_id", setID, "peer", address.String()}
+			if err != nil {
+				attrs = append(attrs, "error", err)
+			}
+			s.plugin.logger.Warn("availability set mesh refused a connection from outside the set network", attrs...)
+		}
+		return false
+	}
+	s.mu.Lock()
+	if current := s.sets[setID]; current != nil && current.network == networkName {
+		if current.peers == nil {
+			current.peers = map[netip.Addr]time.Time{}
+		}
+		current.peers[address] = time.Now().Add(setMeshPeerTTL)
+	}
+	s.mu.Unlock()
+	return true
+}
+
+// networkPeer asks dockerd whether address belongs to a container endpoint on
+// the network (never the gateway itself, which is the host).
+func (s *setMesh) networkPeer(ctx context.Context, name string, gateway, address netip.Addr) (bool, error) {
+	if !address.Is4() || address == gateway {
+		return false, nil
+	}
+	if s.plugin == nil || s.plugin.client == nil {
+		return false, errors.New("docker is not available")
+	}
+	inspected, err := s.plugin.client.cli.NetworkInspect(ctx, name, mobyclient.NetworkInspectOptions{})
+	if err != nil {
+		return false, err
+	}
+	return managedDatabaseListenerPeerContainerID(inspected.Network, address) != "", nil
+}
+
 // serve carries one container connection to its alias.
 func (s *setMesh) serve(setID string, spec setMeshExpose, conn net.Conn) {
+	if !s.peerAllowed(setID, conn) {
+		_ = conn.Close()
+		return
+	}
 	s.track(setID, conn, true)
 	defer s.track(setID, conn, false)
 	parsed, _ := parseSetPeerAlias(spec.alias)
