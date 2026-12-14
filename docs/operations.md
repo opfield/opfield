@@ -243,14 +243,18 @@ The same slots and revocation list are kept in four places, one line each (the i
 
 A slot holds the base64 body of the key's PEM block on one line: `openssl pkey -pubin -in standby.pem -outform DER | base64 -w0`.
 
-Adding the standby key (do this once, ahead of any need): put its one-line body into the secondary slot in each place and release. From that release on, Opfield, the daemons and the installers accept manifests signed by either key.
+Edit the slots only with `update-trust trust` (`packages/daemons/shared/cmd/update-trust`), which changes every place at once; `update-trust trust show --repo .` prints the current trust. The full procedure, including offline signing (`UPDATE_SIGNING_OFFLINE`, off by default), is in [`config/update-trust/README.md`](../config/update-trust/README.md).
+
+Adding the standby key (do this once, ahead of any need): `update-trust trust add-standby --repo . --key <standby public.pem>`, then release. From that release on, Opfield, the daemons and the installers accept manifests signed by either key.
 
 Retiring the primary key (lost or leaked):
 
-1. Make sure the release that carries the standby key in its secondary slot is installed everywhere that must keep updating automatically. An installation or node on an older release trusts only the old key and must be updated by hand.
+1. Make sure the release that carries the standby key is installed everywhere that must keep updating automatically. An installation or node on an older release trusts only the old key and must be updated by hand.
 2. Switch CI's `UPDATE_SIGNING_PRIVATE_KEY_PEM_B64` to the standby private key.
-3. In the same release, add the old key's id to the revoked list in each place and make the standby key the primary (`config/update-trust/update-signing-public-key.pem`, and the `UPDATE_TRUST_PRIMARY` of every installer, `scripts/install.sh` included); empty the secondary slot or fill it with a new standby key.
+3. `update-trust trust rotate --repo . [--new-standby <next public.pem>]`: the standby key becomes primary, the old primary is revoked, the standby slot is filled or emptied.
 4. Release. Installations and nodes that take this release refuse everything the old key signs, whatever `keyId` its envelope names.
+
+A leaked standby key is revoked with `update-trust trust revoke --repo . --key <its public.pem>`.
 
 `scripts/sync-update-trust-anchor.sh` copies the primary key into the daemon and backend packages; run it after changing `config/update-trust/update-signing-public-key.pem`.
 
