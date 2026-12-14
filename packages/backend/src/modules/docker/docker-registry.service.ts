@@ -9,6 +9,7 @@ import {
   integrationConnectors,
 } from '@/db/schema/index.js';
 import { createChildLogger } from '@/lib/logger.js';
+import { hasScopeForResource } from '@/lib/permissions.js';
 import { buildWhere } from '@/lib/utils.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
@@ -52,6 +53,17 @@ type SafeDockerRegistry = Omit<DockerRegistryRow, 'encryptedPassword'> & {
 
 interface RegistryUseContext {
   actorScopes?: string[];
+}
+
+/**
+ * Whether a pull may use the stored credentials of a registry: a caller needs docker:registries:view on it, which
+ * every built-in group that pulls images holds. Work that runs without a caller (builds, webhooks, rollouts of a saved
+ * configuration) passes no scopes and keeps using them, as before.
+ */
+export function mayUseRegistryCredentials(context: RegistryUseContext, registryId: string): boolean {
+  const scopes = context.actorScopes;
+  if (!scopes || scopes.length === 0) return true;
+  return hasScopeForResource(scopes, 'docker:registries:view', registryId);
 }
 
 export class DockerRegistryService {
@@ -676,10 +688,17 @@ export class DockerRegistryService {
   async getAuthForPull(
     registryId: string,
     targetNodeId: string,
-    _context: RegistryUseContext = {}
+    context: RegistryUseContext = {}
   ): Promise<DockerRegistryAuthCandidate | null> {
     const row = await this.getRegistryRow(registryId);
     this.assertRegistryVisibleFromNode(row, targetNodeId);
+    if (!mayUseRegistryCredentials(context, row.id)) {
+      throw new AppError(
+        403,
+        'REGISTRY_USE_FORBIDDEN',
+        'Pulling with the credentials of this registry requires docker:registries:view on it'
+      );
+    }
     return this.authCandidateFromRegistry(row);
   }
 
@@ -948,10 +967,13 @@ export class DockerRegistryService {
     const imageRepository = this.extractImageRepository(imageRef);
     const imageRegistryHost = this.extractRegistryHostFromImageRef(imageRef);
 
-    const rows = await this.db
-      .select()
-      .from(dockerRegistries)
-      .where(or(eq(dockerRegistries.scope, 'global'), eq(dockerRegistries.nodeId, nodeId)));
+    // Saved registries the caller may not use are left out: the image is then pulled without their credentials.
+    const rows = (
+      await this.db
+        .select()
+        .from(dockerRegistries)
+        .where(or(eq(dockerRegistries.scope, 'global'), eq(dockerRegistries.nodeId, nodeId)))
+    ).filter((row) => mayUseRegistryCredentials(context, row.id));
 
     const candidates: DockerRegistryAuthCandidate[] = [];
     const mappedRegistryId = await this.resolveMappedRegistryId(nodeId, imageRepository);
