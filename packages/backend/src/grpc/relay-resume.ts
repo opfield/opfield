@@ -100,6 +100,11 @@ export const UNPLANNED_BUDGET_MS = 55_000;
 export const UNPLANNED_BACKOFF_MIN_MS = 250;
 export const UNPLANNED_BACKOFF_MAX_MS = 2_000;
 export const TARGET_SUSPEND_TIMEOUT_MS = 60_000;
+/**
+ * After a path failure moved the stream to another relay, a return to the relay it lost waits this long: in an outage
+ * of the target's network that relay still looks stable to Opfield while the target's lane to it may keep dropping.
+ */
+export const RETURN_HOLD_AFTER_PATH_FAILURE_MS = 60_000;
 export const TOMBSTONE_TTL_MS = 120_000;
 export const LEGACY_LATCH_MS = 10 * 60_000;
 export const PROXY_HALF_CLOSE_TIMEOUT_MS = 30_000;
@@ -2117,6 +2122,8 @@ export class ResumableRelayDuplex extends Duplex {
   /** The relay of the current path, and of the path that failed last (tried last when recovering). */
   private lastRelayId: string | null = null;
   private lostRelayId: string | null = null;
+  /** The relay a path failure moved the stream off, and until when no return goes back to it. */
+  private returnHold: { relayId: string; until: number } | null = null;
   private suspendedAt = -1;
   private closedError: ResumeSessionError | undefined;
   private sessionClosed = false;
@@ -2327,6 +2334,15 @@ export class ResumableRelayDuplex extends Duplex {
       opened.path.cancel();
       return;
     }
+    if (
+      trigger === 'return' &&
+      opened.path.relayId === this.returnHold?.relayId &&
+      this.timers.now() < this.returnHold.until
+    ) {
+      // The relay a path failure took the stream off moments ago: it stays where it is, and no move happened.
+      opened.path.cancel();
+      return;
+    }
     const result = await this.resumeOn(opened);
     const outcome = migrationOutcome(result);
     // A lane move is housekeeping: no stall a user would see is recorded for it (as relayresume counts it).
@@ -2365,6 +2381,12 @@ export class ResumableRelayDuplex extends Duplex {
         if (result === 'resumed') {
           const stall = this.suspendedAt >= 0 ? this.timers.now() - this.suspendedAt : 0;
           this.suspendedAt = -1;
+          if (this.lostRelayId && this.lostRelayId !== opened.path.relayId) {
+            this.returnHold = {
+              relayId: this.lostRelayId,
+              until: this.timers.now() + RETURN_HOLD_AFTER_PATH_FAILURE_MS,
+            };
+          }
           this.registry.recordMigration('path_failure', 'ok', stall);
           this.options.onEvent?.('migration', {
             trigger: 'path_failure',

@@ -27,6 +27,7 @@ import {
   parseFrame,
   pathDataKey,
   RELAY_STREAM_AUTH_CAPABILITY,
+  RETURN_HOLD_AFTER_PATH_FAILURE_MS,
   RecordType,
   RejectCode,
   RelayResumeRegistry,
@@ -1302,6 +1303,46 @@ describe('ResumableRelayDuplex', () => {
     expect((await received).toString()).toBe('xy');
     // Staying is no move: only the real one is counted.
     expect(registry.snapshot().migrations).toEqual({ 'return:ok': 1 });
+  }, 30_000);
+
+  it('does not return to the relay a path failure took it off for a minute', async () => {
+    const key = Buffer.alloc(32, 8);
+    const target = echoTarget(key, 'v1');
+    const registry = new RelayResumeRegistry();
+    let later = 0;
+    const timers: ResumeTimers = { ...realTimers, now: () => Date.now() + later };
+    // The local relay is the nearer one: every dial that does not avoid it goes there.
+    const paths: MemoryPath[] = [];
+    const duplex = await ResumableRelayDuplex.open({
+      routeId: 'route-echo',
+      keyId: 'v1',
+      key,
+      registry,
+      timers,
+      dial: async (avoid) => {
+        const pair = memoryPair(avoid === 'local' ? 'uk' : 'local');
+        paths.push(pair.source);
+        target.accept(pair.target);
+        return { path: pair.source };
+      },
+    });
+    const received = collect(duplex);
+    duplex.write(Buffer.from('a'));
+    paths[0]!.cut();
+    await waitFor(() => duplex.relayId === 'uk');
+
+    // Opfield's returner finds the local relay nearer and stable: the stream stays on UK all the same.
+    await duplex.migrate('return', 'uk');
+    expect(duplex.relayId).toBe('uk');
+    expect(paths.at(-1)!.dead).toBe(true);
+
+    later = RETURN_HOLD_AFTER_PATH_FAILURE_MS;
+    await duplex.migrate('return', 'uk');
+    expect(duplex.relayId).toBe('local');
+    duplex.write(Buffer.from('b'));
+    duplex.end();
+    expect((await received).toString()).toBe('ab');
+    expect(registry.snapshot().migrations).toEqual({ 'path_failure:ok': 1, 'return:ok': 1 });
   }, 30_000);
 
   it('spreads drain moves over at most a minute whatever the drain grace', () => {
