@@ -221,6 +221,19 @@ export const relayPools = pgTable('relay_pools', {
  */
 export type RelayRouteResumeState = 'off' | 'enabling' | 'on' | 'rotating' | 'disabling';
 
+/**
+ * Authenticated stream records of a resumable route (relay_stream_auth_v1). off: nothing changes. source: its
+ * sources offer authenticated records, its targets still serve other tunnels. on: its targets also refuse a tunnel
+ * that does not authenticate. Turned on sources first, off targets first (see relay-stream-resume.ts).
+ */
+export type RelayRouteSourceAuthState = 'off' | 'source' | 'on';
+
+/**
+ * Who runs a relay. own: Opfield's operator (every relay unless an admin says otherwise). third_party: a machine run
+ * by someone else; workload endpoints are not placed on it.
+ */
+export type RelayTrustClass = 'own' | 'third_party';
+
 export const relayPolicyState = pgTable('relay_policy_state', {
   id: varchar('id', { length: 32 }).primaryKey(),
   opfieldInstanceId: uuid('instance_id').notNull(),
@@ -293,6 +306,7 @@ export const relayRoutes = pgTable(
     keyVersion: bigint('key_version', { mode: 'number' }).notNull().default(1),
     prevKeyVersion: bigint('prev_key_version', { mode: 'number' }),
     keyRotatedAt: timestamp('key_rotated_at', { withTimezone: true }),
+    sourceAuth: varchar('source_auth', { length: 16 }).$type<RelayRouteSourceAuthState>().notNull().default('off'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -389,6 +403,8 @@ export const relayInstances = pgTable(
      * relay without the local opt-in file) or disabled. Null until a supervisor that knows witnesses reported.
      */
     witnessHostingLocal: varchar('witness_hosting_local', { length: 32 }).$type<RelayWitnessHostingLocal>(),
+    /** Who runs the relay (RelayTrustClass); an admin sets third_party. */
+    trustClass: varchar('trust_class', { length: 16 }).$type<RelayTrustClass>().notNull().default('own'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -400,6 +416,7 @@ export const relayInstances = pgTable(
       'relay_instances_service_port_valid',
       sql`${table.servicePort} > 0 AND ${table.servicePort} <= 65535`
     ),
+    trustClassValid: check('relay_instances_trust_class_valid', sql`${table.trustClass} in ('own', 'third_party')`),
   })
 );
 

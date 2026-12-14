@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type AttachablePath,
   computeMac,
+  DATA_AUTHENTICATION,
   DEFAULT_PROCESS_BUDGET,
   DELAYED_ACK_MS,
   deriveRouteKey,
@@ -24,6 +25,8 @@ import {
   type PathEnd,
   type PathMacContext,
   parseFrame,
+  pathDataKey,
+  RELAY_STREAM_AUTH_CAPABILITY,
   RecordType,
   RejectCode,
   RelayResumeRegistry,
@@ -36,6 +39,7 @@ import {
   type ResumeTimers,
   RstCode,
   realTimers,
+  recordMac,
   resumeAckTranscript,
   resumeTranscript,
   routeKeyId,
@@ -52,6 +56,9 @@ const typeByName: Record<string, number> = {
   fin: RecordType.fin,
   rst: RecordType.rst,
   close: RecordType.close,
+  auth_data: RecordType.authData,
+  auth_fin: RecordType.authFin,
+  auth_ack: RecordType.authAck,
   hello: RecordType.hello,
   hello_ack: RecordType.helloAck,
   resume: RecordType.resume,
@@ -90,6 +97,9 @@ function expectRecord(actual: ResumeRecord, v: Record<string, any>): void {
     [RecordType.fin]: ['ack'],
     [RecordType.rst]: ['code', 'reason'],
     [RecordType.close]: [],
+    [RecordType.authData]: ['ack', 'payload', 'mac'],
+    [RecordType.authFin]: ['ack', 'mac'],
+    [RecordType.authAck]: ['ack', 'wnd', 'mac'],
     [RecordType.hello]: ['keyId', 'sessionId', 'wnd', 'mac'],
     [RecordType.helloAck]: ['sessionId', 'nonce', 'wnd', 'mac'],
     [RecordType.resume]: ['sessionId', 'epoch', 'rcvNxt', 'keyId', 'mac'],
@@ -131,6 +141,38 @@ describe('RSv1 vectors (proto/testdata/relay-resume-v1.json)', () => {
     expect(c.rst_codes.legacy_peer).toBe(RstCode.legacyPeer);
     expect(c.rst_codes.window_violation).toBe(RstCode.windowViolation);
     expect(c.rst_codes.suspend_timeout).toBe(RstCode.suspendTimeout);
+    expect(c.auth_capability).toBe(RELAY_STREAM_AUTH_CAPABILITY);
+    expect(c.data_authentication).toBe(DATA_AUTHENTICATION);
+  });
+
+  it('derives path data keys and authenticates records', () => {
+    expect(vectors.auth.length).toBeGreaterThan(0);
+    for (const v of vectors.auth) {
+      const context: PathMacContext = {
+        routeId: v.route_id,
+        relayId: v.relay_id,
+        keyId: v.key_id,
+        key: hex(v.key_hex),
+        sessionId: hex(v.session_id_hex),
+        targetNonce: hex(v.target_nonce_hex),
+      };
+      const dataKey = pathDataKey(context, BigInt(v.epoch));
+      expect(dataKey.toString('hex'), v.name).toBe(v.data_key_hex);
+      for (const r of v.records) {
+        const record = vectorRecord(r.record);
+        const mac =
+          record.type === RecordType.authData
+            ? recordMac(dataKey, 'D', r.dir, BigInt(r.offset), record.ack!, record.payload)
+            : record.type === RecordType.authFin
+              ? recordMac(dataKey, 'F', r.dir, BigInt(r.offset), record.ack!)
+              : recordMac(dataKey, 'A', r.dir, record.ack!, record.wnd!);
+        expect(mac.toString('hex'), r.name).toBe(r.record.mac_hex);
+        expect(encodeRecord(record).toString('hex'), r.name).toBe(r.hex);
+        const parsed = parseFrame(hex(r.hex));
+        expect(parsed, r.name).toHaveLength(1);
+        expectRecord(parsed[0]!, r.record);
+      }
+    }
   });
 
   it('derives route keys', () => {
@@ -1498,5 +1540,166 @@ describe('RSv1 window extension', () => {
     expect(run.source.peerAnnouncedExtension).toBe(false);
     expect(run.peakSourceWindow).toBeLessThanOrEqual(MAX_WINDOW);
     expect(run.peakQueued).toBeLessThanOrEqual(MAX_WINDOW + 32 * 1024);
+  });
+});
+
+describe('RSv1 authenticated records', () => {
+  type Side = 'source' | 'target';
+
+  /**
+   * A source and a target over one in-memory path. olderTarget: the target ignores the HELLO's DATA_AUTHENTICATION
+   * (a release before it); forceTargetAuth: the target sets it although the source did not offer it; tamper may change
+   * a frame in flight.
+   */
+  function authPair(options: {
+    authenticate: boolean;
+    olderTarget?: boolean;
+    forceTargetAuth?: boolean;
+    tamper?: (frame: Buffer, from: Side) => Buffer;
+  }) {
+    const clock = new VirtualClock();
+    const key = Buffer.alloc(32, 7);
+    const queue: Array<() => void> = [];
+    const sent: Record<Side, Buffer[]> = { source: [], target: [] };
+    const received: Record<Side, Buffer[]> = { source: [], target: [] };
+    const cancelled: Record<Side, number> = { source: 0, target: 0 };
+    const closed: Partial<Record<Side, ResumeSessionError | null>> = {};
+    let target: ResumeSession | null = null;
+    const hooks = (side: Side) => ({
+      deliver: (data: Buffer) => {
+        received[side].push(Buffer.from(data));
+        return true;
+      },
+      peerFinished: () => undefined,
+      writable: () => undefined,
+      finAcknowledged: () => undefined,
+      opened: () => undefined,
+      closed: (error?: ResumeSessionError) => {
+        closed[side] = error ?? null;
+      },
+      suspended: () => undefined,
+    });
+    const handle = (side: Side): ResumePathHandle => ({
+      relayId: 'relay-0',
+      maxFrameBytes: MAX_FRAME_BYTES,
+      send: (frame) => {
+        const copy = Buffer.from(frame);
+        sent[side].push(copy);
+        const out = options.tamper ? options.tamper(copy, side) : copy;
+        queue.push(() => (side === 'source' ? toTarget(out) : source.pathFrame(sourceHandle, out)));
+        return true;
+      },
+      close: () => undefined,
+      cancel: () => {
+        cancelled[side] += 1;
+      },
+    });
+    const sourceHandle = handle('source');
+    const targetHandle = handle('target');
+    const toTarget = (frame: Buffer) => {
+      if (target) {
+        target.pathFrame(targetHandle, frame);
+        return;
+      }
+      const [hello, ...rest] = parseFrame(frame);
+      if (options.olderTarget) hello!.wnd &= ~BigInt(DATA_AUTHENTICATION);
+      if (options.forceTargetAuth) hello!.wnd |= BigInt(DATA_AUTHENTICATION);
+      target = new ResumeSession({
+        role: 'target',
+        routeId: 'route-auth',
+        sessionId: Buffer.from(hello!.sessionId),
+        keyId: 'v1',
+        key,
+        targetNonce: Buffer.alloc(16, 9),
+        timers: clock,
+        budget: new WindowBudget(),
+        hooks: hooks('target'),
+      });
+      target.acceptHello(targetHandle, hello!, rest);
+    };
+    const source = new ResumeSession({
+      role: 'source',
+      routeId: 'route-auth',
+      sessionId: Buffer.alloc(16, 3),
+      keyId: 'v1',
+      key,
+      timers: clock,
+      budget: new WindowBudget(),
+      authenticate: options.authenticate,
+      hooks: hooks('source'),
+    });
+    source.startSource(sourceHandle);
+    const run = () => {
+      for (let step = 0; step < 10_000 && queue.length; step++) queue.shift()!();
+    };
+    return { source, target: () => target, targetHandle, sent, received, cancelled, closed, run };
+  }
+
+  const types = (frames: Buffer[]) => frames.flatMap((frame) => parseFrame(frame).map((record) => record.type));
+
+  it('carries only authenticated records when both ends set the flag', () => {
+    const pair = authPair({ authenticate: true });
+    pair.source.write(Buffer.from('hello'));
+    expect(pair.sent.source).toHaveLength(1);
+    pair.run();
+    pair.target()!.write(Buffer.from('world'));
+    pair.source.finish();
+    pair.target()!.finish();
+    pair.run();
+    expect(pair.source.authenticated).toBe(true);
+    expect(pair.target()!.authenticated).toBe(true);
+    expect(Buffer.concat(pair.received.target).toString()).toBe('hello');
+    expect(Buffer.concat(pair.received.source).toString()).toBe('world');
+    const sourceTypes = types(pair.sent.source.slice(1));
+    // The source proves the route key at once with its first authenticated record.
+    expect(sourceTypes[0]).toBe(RecordType.authAck);
+    for (const list of [sourceTypes, types(pair.sent.target.slice(1))]) {
+      for (const type of [RecordType.data, RecordType.ack, RecordType.fin]) expect(list).not.toContain(type);
+      expect(list).toContain(RecordType.authData);
+      expect(list).toContain(RecordType.authFin);
+    }
+  });
+
+  it('gives up the path when a modified data record does not verify', () => {
+    const pair = authPair({
+      authenticate: true,
+      tamper: (frame, from) => {
+        if (from !== 'source' || frame[0] !== RecordType.authData) return frame;
+        const changed = Buffer.from(frame);
+        changed[changed.length - 1]! ^= 1;
+        return changed;
+      },
+    });
+    pair.run();
+    pair.source.write(Buffer.from('hello'));
+    pair.run();
+    expect(pair.received.target).toHaveLength(0);
+    expect(pair.cancelled.target).toBeGreaterThan(0);
+    expect(pair.target()!.isSuspended).toBe(true);
+  });
+
+  it('refuses a plain record in an authenticated stream', () => {
+    const pair = authPair({ authenticate: true });
+    pair.run();
+    pair
+      .target()!
+      .pathFrame(pair.targetHandle, encodeRecord({ type: RecordType.data, ack: 0n, payload: Buffer.from('x') }));
+    expect(pair.received.target).toHaveLength(0);
+    expect(pair.closed.target?.rstCode).toBe(RstCode.protocol);
+  });
+
+  it('keeps plain records with a target from before authenticated records', () => {
+    const pair = authPair({ authenticate: true, olderTarget: true });
+    pair.source.write(Buffer.from('hello'));
+    pair.run();
+    expect(pair.source.authenticated).toBe(false);
+    expect(Buffer.concat(pair.received.target).toString()).toBe('hello');
+    expect(types(pair.sent.source.slice(1))).toContain(RecordType.data);
+  });
+
+  it('resets a stream whose HELLO_ACK authenticates what the source did not offer', () => {
+    const pair = authPair({ authenticate: false, forceTargetAuth: true });
+    pair.run();
+    expect(pair.closed.source?.rstCode).toBe(RstCode.protocol);
   });
 });

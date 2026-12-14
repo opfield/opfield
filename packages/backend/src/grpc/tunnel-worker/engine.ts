@@ -352,6 +352,7 @@ export class RelayTunnelEngine {
           keyId: config.keyId,
           key: asBuffer(config.key),
           ...(config.halfCloseTimeoutMs !== undefined ? { halfCloseTimeoutMs: config.halfCloseTimeoutMs } : {}),
+          ...(config.authenticate ? { authenticate: true } : {}),
           // Where Opfield's own streams go is checked in every Relay Pool update and relay outage: each move is logged.
           onEvent: (event, detail) => {
             if (event === 'migration')

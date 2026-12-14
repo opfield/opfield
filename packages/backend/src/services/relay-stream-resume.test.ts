@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { relayEndpoints, relayRoutes } from '@/db/schema/index.js';
+import { nodes, relayEndpoints, relayRoutes } from '@/db/schema/index.js';
 import { LEGACY_INSTALL_DIR_NAME, LEGACY_RELAY_SOURCE_KIND } from '@/lib/legacy-compat.js';
 import { RelayGrantIssuerService } from './relay-grant-issuer.service.js';
 import { LOCAL_RELAY_DRAIN_CAPABILITY } from './relay-local-takeover.js';
@@ -17,7 +17,9 @@ import {
   MANUAL_DRAIN_TIMEOUT_MS,
   opfieldStreamReport,
   PROXY_HALF_CLOSE_TIMEOUT_MS,
+  planAuthTransitions,
   planResumeTransitions,
+  RELAY_STREAM_AUTH_CAPABILITY,
   RELAY_STREAM_RESUME_CAPABILITY,
   RELAY_UPDATE_DRAIN_GRACE_MS,
   RESUMABLE_DRAIN_GRACE_MS,
@@ -129,6 +131,69 @@ describe('RSv1 issuance by route state', () => {
       key: deriveRouteResumeKey(SECRET, 'route-1', 3),
       prevKeyId: 'v2',
       prevKey: deriveRouteResumeKey(SECRET, 'route-1', 2),
+    });
+  });
+});
+
+describe('authenticated stream records by route state', () => {
+  it('has sources offer them while the route turns them on and while targets require them', () => {
+    expect(sourceStreamResume(SECRET, routeRow({ sourceAuth: 'off' }))).not.toHaveProperty('authenticate');
+    for (const sourceAuth of ['source', 'on'] as const) {
+      expect(sourceStreamResume(SECRET, routeRow({ sourceAuth }))?.authenticate).toBe(true);
+    }
+  });
+
+  it('has targets require them only once every source offers them', () => {
+    for (const sourceAuth of ['off', 'source'] as const) {
+      expect(targetRouteResume(SECRET, routeRow({ sourceAuth }))).not.toHaveProperty('requireAuth');
+    }
+    expect(targetRouteResume(SECRET, routeRow({ sourceAuth: 'on' }))?.requireAuth).toBe(true);
+  });
+
+  it('leaves a route without a source auth state unauthenticated', () => {
+    expect(sourceStreamResume(SECRET, routeRow())).not.toHaveProperty('authenticate');
+    expect(targetRouteResume(SECRET, routeRow())).not.toHaveProperty('requireAuth');
+  });
+});
+
+describe('authenticated stream record transitions', () => {
+  const state = (overrides: Record<string, unknown>) => ({
+    id: 'r',
+    resumeState: 'on' as never,
+    keyRotatedAt: null,
+    desired: true,
+    authCapable: true,
+    sourceAuth: 'off' as never,
+    ...overrides,
+  });
+
+  it('turns them on for a resumable route whose both ends support them', () => {
+    expect(planAuthTransitions([state({})])).toEqual({ up: ['r'], down: [] });
+    expect(planAuthTransitions([state({ sourceAuth: 'source' })])).toEqual({ up: ['r'], down: [] });
+    expect(planAuthTransitions([state({ resumeState: 'rotating' })])).toEqual({ up: ['r'], down: [] });
+    expect(planAuthTransitions([state({ sourceAuth: 'on' })])).toEqual({ up: [], down: [] });
+  });
+
+  it('waits until the route is resumable', () => {
+    for (const resumeState of ['off', 'enabling'] as const) {
+      expect(planAuthTransitions([state({ resumeState })])).toEqual({ up: [], down: [] });
+    }
+  });
+
+  it('keeps them off where an end does not support them', () => {
+    expect(planAuthTransitions([state({ authCapable: false })])).toEqual({ up: [], down: [] });
+    expect(planAuthTransitions([state({ authCapable: undefined, sourceAuth: undefined })])).toEqual({
+      up: [],
+      down: [],
+    });
+  });
+
+  it('turns them off when an end loses support or the route stops resuming', () => {
+    expect(planAuthTransitions([state({ sourceAuth: 'on', authCapable: false })])).toEqual({ up: [], down: ['r'] });
+    expect(planAuthTransitions([state({ sourceAuth: 'source', desired: false })])).toEqual({ up: [], down: ['r'] });
+    expect(planAuthTransitions([state({ sourceAuth: 'on', resumeState: 'disabling' })])).toEqual({
+      up: [],
+      down: ['r'],
     });
   });
 });
@@ -410,6 +475,58 @@ describe('RelayGrantIssuerService RSv1 fields', () => {
         prevKey: deriveRouteResumeKey(SECRET, 'route-1', 3),
       },
     ]);
+  });
+
+  it('requires authenticated streams on the endpoints of a supporting daemon in the enforced mode', async () => {
+    const rows = [
+      { table: relayEndpoints, projected: false, filtered: true, rows: [endpoint] },
+      { table: relayRoutes, projected: true, filtered: true, rows: [{ ...route, sourceAuth: 'on' }] },
+      {
+        table: nodes,
+        projected: true,
+        filtered: true,
+        rows: [{ capabilities: { capabilities: [RELAY_STREAM_AUTH_CAPABILITY] } }],
+      },
+    ];
+    const enforced = issuer(rows);
+    enforced.settings = { getConfig: vi.fn().mockResolvedValue({ relay: { streamAuthEnforced: true } }) };
+    const registration = (await enforced.getNodeGrantBundle('node-target')).grants.find(
+      (grant: { role: string }) => grant.role === 'endpoint'
+    );
+    expect(registration.sourceAuthRequired).toBe(true);
+    expect(registration.resumeRoutes[0].requireAuth).toBe(true);
+
+    const optional = issuer(rows);
+    optional.settings = { getConfig: vi.fn().mockResolvedValue({ relay: {} }) };
+    const relaxed = (await optional.getNodeGrantBundle('node-target')).grants.find(
+      (grant: { role: string }) => grant.role === 'endpoint'
+    );
+    expect(relaxed).not.toHaveProperty('sourceAuthRequired');
+  });
+
+  it('never requires authenticated streams of a daemon that does not support them', async () => {
+    const service = issuer([
+      { table: relayEndpoints, projected: false, filtered: true, rows: [endpoint] },
+      { table: relayRoutes, projected: true, filtered: true, rows: [route] },
+      { table: nodes, projected: true, filtered: true, rows: [{ capabilities: { capabilities: [] } }] },
+    ]);
+    service.settings = { getConfig: vi.fn().mockResolvedValue({ relay: { streamAuthEnforced: true } }) };
+    const registration = (await service.getNodeGrantBundle('node-target')).grants.find(
+      (grant: { role: string }) => grant.role === 'endpoint'
+    );
+    expect(registration).not.toHaveProperty('sourceAuthRequired');
+    expect(service.settings.getConfig).not.toHaveBeenCalled();
+  });
+
+  it('has the source of an authenticated route offer them', async () => {
+    const service = issuer([
+      { table: relayRoutes, projected: false, filtered: true, rows: [{ ...route, sourceAuth: 'source' }] },
+      { table: relayEndpoints, projected: false, filtered: false, rows: [endpoint] },
+    ]);
+    const bundle = await service.getNodeGrantBundle('node-source');
+    expect(bundle.grants.find((grant: { role: string }) => grant.role === 'connect').streamResume.authenticate).toBe(
+      true
+    );
   });
 
   it("gives Opfield's own source its route key", async () => {

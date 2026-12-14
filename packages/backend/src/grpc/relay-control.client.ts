@@ -325,6 +325,8 @@ export interface RelayResumeConfig {
   keyId: string;
   key: Buffer;
   halfCloseTimeoutMs?: number;
+  /** Authenticated records (RelayStreamResume.authenticate). */
+  authenticate?: boolean;
   /** Diagnostics: the stream's moves between relay paths. */
   onEvent?: (event: string, detail?: Record<string, unknown>) => void;
 }

@@ -12,6 +12,8 @@ import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Duplex } from 'node:stream';
 
 export const RELAY_RESUME_CAPABILITY = 'relay_stream_resume_v1';
+/** Authenticated stream records (relayresume.AuthCapability): AUTH_DATA, AUTH_FIN and AUTH_ACK under a path data key. */
+export const RELAY_STREAM_AUTH_CAPABILITY = 'relay_stream_auth_v1';
 
 export const RESUME_VERSION = 1;
 export const RESUME_MAGIC = Buffer.from('GWRS', 'latin1');
@@ -33,6 +35,9 @@ export const RecordType = {
   fin: 0x03,
   rst: 0x04,
   close: 0x05,
+  authData: 0x06,
+  authFin: 0x07,
+  authAck: 0x08,
   hello: 0x10,
   helloAck: 0x11,
   resume: 0x12,
@@ -77,6 +82,12 @@ export const WINDOW_EXTENSION = 1;
  * Targets send `lane` only to sources that announce it.
  */
 export const LANE_MIGRATION = 2;
+/**
+ * Window flag bit: HELLO offers authenticated records, HELLO_ACK accepts them. Both MACs cover it, so no relay can
+ * strip it. Every DATA, FIN and ACK of such a stream travels as AUTH_DATA, AUTH_FIN and AUTH_ACK.
+ */
+export const DATA_AUTHENTICATION = 4;
+const WINDOW_FLAGS = WINDOW_EXTENSION | LANE_MIGRATION | DATA_AUTHENTICATION;
 export const DEFAULT_PROCESS_BUDGET = 256 * 1024 * 1024;
 export const DELAYED_ACK_MS = 20;
 
@@ -112,11 +123,11 @@ export class MalformedRecordError extends Error {
 /** One decoded record. Only the fields of its type are meaningful. Payload and reason alias the parsed frame. */
 export interface ResumeRecord {
   type: number;
-  /** DATA, ACK, FIN */
+  /** DATA, ACK, FIN and their AUTH_ forms */
   ack: bigint;
-  /** ACK, HELLO, HELLO_ACK */
+  /** ACK, AUTH_ACK, HELLO, HELLO_ACK */
   wnd: bigint;
-  /** DATA */
+  /** DATA, AUTH_DATA */
   payload: Buffer;
   /** RST, RESUME_REJ, MIGRATE_REQ (reason) */
   code: number;
@@ -135,7 +146,7 @@ export interface ResumeRecord {
   rcvNxt: bigint;
   /** RESUME_ACK */
   sendFrom: bigint;
-  /** HELLO, HELLO_ACK, RESUME, RESUME_ACK */
+  /** HELLO, HELLO_ACK, RESUME, RESUME_ACK, AUTH_DATA, AUTH_FIN, AUTH_ACK */
   mac: Buffer;
 }
 
@@ -247,6 +258,21 @@ export function parseRecord(frame: Buffer, offset = 0): { record: ResumeRecord; 
       break;
     }
     case RecordType.close:
+      break;
+    case RecordType.authData:
+      record.ack = reader.uvarint();
+      record.mac = reader.fixed(MAC_LEN);
+      if (reader.remaining === 0) throw new MalformedRecordError('empty AUTH_DATA payload');
+      record.payload = frame.subarray(reader.offset);
+      return { record, next: frame.length };
+    case RecordType.authFin:
+      record.ack = reader.uvarint();
+      record.mac = reader.fixed(MAC_LEN);
+      break;
+    case RecordType.authAck:
+      record.ack = reader.uvarint();
+      record.wnd = reader.uvarint();
+      record.mac = reader.fixed(MAC_LEN);
       break;
     case RecordType.hello:
       record.version = reader.magic();
@@ -375,6 +401,22 @@ export function encodeRecord(record: Partial<ResumeRecord> & { type: number }): 
       break;
     }
     case RecordType.close:
+      break;
+    case RecordType.authData: {
+      const payload = record.payload ?? EMPTY;
+      if (payload.length === 0) throw new MalformedRecordError('empty AUTH_DATA payload');
+      pushUvarint(out, record.ack ?? 0n);
+      pushBytes(out, record.mac ?? ZERO_MAC, MAC_LEN);
+      return Buffer.concat([Buffer.from(out), payload]);
+    }
+    case RecordType.authFin:
+      pushUvarint(out, record.ack ?? 0n);
+      pushBytes(out, record.mac ?? ZERO_MAC, MAC_LEN);
+      break;
+    case RecordType.authAck:
+      pushUvarint(out, record.ack ?? 0n);
+      pushUvarint(out, record.wnd ?? 0n);
+      pushBytes(out, record.mac ?? ZERO_MAC, MAC_LEN);
       break;
     case RecordType.hello:
       pushBytes(out, RESUME_MAGIC);
@@ -510,6 +552,44 @@ export function verifyMac(key: Buffer, transcript: Buffer, mac: Buffer): boolean
   return mac.length === MAC_LEN && timingSafeEqual(computeMac(key, transcript), mac);
 }
 
+/**
+ * The key every authenticated record of a path is MACed with: HMAC-SHA256(route key, prefix("data_key") ‖ target
+ * nonce ‖ u64(epoch)), the epoch 0 for the HELLO path, else its RESUME's. The target draws a fresh nonce for every
+ * authenticated stream, so the records of one stream or path never verify on another.
+ */
+export function pathDataKey(context: PathMacContext, epoch: number | bigint): Buffer {
+  return createHmac('sha256', context.key)
+    .update(Buffer.concat([...transcriptPrefix(context, 'data_key'), context.targetNonce, u64(epoch)]))
+    .digest();
+}
+
+/** Record directions: 0 for what the source sends, 1 for the target's. */
+const DIR_SOURCE_TO_TARGET = 0;
+const DIR_TARGET_TO_SOURCE = 1;
+
+/**
+ * MACs of authenticated records (offset: the record's implicit stream offset):
+ *
+ *   AUTH_DATA: HMAC-SHA256(data key, "D" ‖ dir ‖ u64(offset) ‖ u64(ack) ‖ payload)[:16]
+ *   AUTH_FIN:  HMAC-SHA256(data key, "F" ‖ dir ‖ u64(offset) ‖ u64(ack))[:16]
+ *   AUTH_ACK:  HMAC-SHA256(data key, "A" ‖ dir ‖ u64(ack) ‖ u64(wnd))[:16]
+ */
+export function recordMac(
+  dataKey: Buffer,
+  label: 'D' | 'F' | 'A',
+  dir: number,
+  first: number | bigint,
+  second: number | bigint,
+  payload: Buffer = EMPTY
+): Buffer {
+  const head = Buffer.allocUnsafe(18);
+  head[0] = label.charCodeAt(0);
+  head[1] = dir;
+  head.writeBigUInt64BE(BigInt(first), 2);
+  head.writeBigUInt64BE(BigInt(second), 10);
+  return createHmac('sha256', dataKey).update(head).update(payload).digest().subarray(0, MAC_LEN);
+}
+
 /** HKDF info of a route key: domain ‖ str(route_id) ‖ u64be(key_version). */
 export function routeKeyInfo(routeId: string, keyVersion: number | bigint): Buffer {
   return Buffer.concat([Buffer.from(TRANSCRIPT_DOMAIN, 'latin1'), str(routeId), u64(keyVersion)]);
@@ -631,6 +711,11 @@ export interface ResumeSessionOptions {
   halfCloseTimeoutMs?: number;
   /** Target only: the per-process nonce. */
   targetNonce?: Buffer;
+  /**
+   * Source: offer authenticated records (DATA_AUTHENTICATION); Opfield flags the route when its target advertises
+   * RELAY_STREAM_AUTH_CAPABILITY. Nothing leaves before HELLO_ACK, whose nonce keys the records.
+   */
+  authenticate?: boolean;
   /** Stats sink. */
   stats?: ResumeStats;
 }
@@ -649,6 +734,8 @@ interface PathState {
   /** Waiting for pathDrained(). */
   blocked: boolean;
   alive: boolean;
+  /** Authenticated streams: the path's data key (pathDataKey), set by its handshake. */
+  dataKey: Buffer | null;
 }
 
 type SessionState = 'hello' | 'open' | 'suspended' | 'closing' | 'closed';
@@ -689,6 +776,9 @@ export class ResumeSession {
   private readonly budget: WindowBudget;
   private readonly stats?: ResumeStats;
   private readonly halfCloseTimeoutMs: number;
+  private readonly offerAuth: boolean;
+  /** Both ends set DATA_AUTHENTICATION: DATA, FIN and ACK travel only in their AUTH_ forms. */
+  private auth = false;
 
   private state: SessionState = 'hello';
   private current: PathState | null = null;
@@ -771,6 +861,7 @@ export class ResumeSession {
     this.stats = options.stats;
     this.halfCloseTimeoutMs = options.halfCloseTimeoutMs ?? 0;
     this.targetNonce = options.targetNonce ?? ZERO_ID;
+    this.offerAuth = options.role === 'source' && !!options.authenticate;
     const initial = Math.max(MIN_WINDOW, Math.min(MAX_EXTENDED_WINDOW, options.initialWindow ?? INITIAL_WINDOW));
     this.window = MIN_WINDOW;
     for (const target of [initial, Math.min(initial, FALLBACK_WINDOW)]) {
@@ -822,6 +913,10 @@ export class ResumeSession {
   get currentEpoch(): number {
     return this.epoch;
   }
+  /** Both ends authenticate the stream's records. */
+  get authenticated(): boolean {
+    return this.auth;
+  }
 
   // -- Source handshake ------------------------------------------------------------------------------------------
 
@@ -830,7 +925,8 @@ export class ResumeSession {
     if (this.role !== 'source' || this.current) throw new Error('startSource on a started session');
     this.current = this.newPath(handle, 0, 0);
     const context = this.macContext(handle.relayId);
-    this.helloMac = computeMac(this.key, helloTranscript(context, this.announcedWindow()));
+    const wnd = this.offerAuth ? this.announcedWindow() | BigInt(DATA_AUTHENTICATION) : this.announcedWindow();
+    this.helloMac = computeMac(this.key, helloTranscript(context, wnd));
     this.helloTimer = this.timers.setTimeout(() => {
       this.helloTimer = null;
       // An old target forwards the HELLO to its backend and never answers it.
@@ -842,7 +938,7 @@ export class ResumeSession {
         type: RecordType.hello,
         keyId: this.keyId,
         sessionId: this.sessionId,
-        wnd: this.announcedWindow(),
+        wnd,
         mac: this.helloMac,
       })
     );
@@ -858,7 +954,12 @@ export class ResumeSession {
     this.notePeerWindow(hello.wnd);
     this.helloMac = hello.mac;
     const context = this.macContext(handle.relayId);
-    const wnd = this.announcedWindow();
+    let wnd = this.announcedWindow();
+    if ((hello.wnd & BigInt(DATA_AUTHENTICATION)) !== 0n) {
+      this.auth = true;
+      wnd |= BigInt(DATA_AUTHENTICATION);
+      this.current.dataKey = pathDataKey(context, 0);
+    }
     const mac = computeMac(this.key, helloAckTranscript(context, hello.mac, this.targetNonce, wnd));
     this.rawSend(
       this.current,
@@ -901,6 +1002,7 @@ export class ResumeSession {
     this.cancelSuspendTimer();
     this.state = this.closeSent ? 'closing' : 'open';
     const context = this.macContext(handle.relayId);
+    if (this.auth) path.dataKey = pathDataKey(context, resume.epoch);
     const mac = computeMac(this.key, resumeAckTranscript(context, resume.epoch, this.rcvNxt, sendFrom, resume.mac));
     this.rawSend(
       path,
@@ -1024,6 +1126,7 @@ export class ResumeSession {
     const path = pending.path;
     path.rcvOffset = safeNumber(ack.sendFrom);
     path.sndOffset = targetRcvNxt;
+    if (this.auth) path.dataKey = pathDataKey(context, pending.epoch);
     this.current = path;
     this.newPathTiming();
     this.applyAck(targetRcvNxt, false);
@@ -1182,9 +1285,19 @@ export class ResumeSession {
     if (this.helloTimer) this.timers.clearTimeout(this.helloTimer);
     this.helloTimer = null;
     this.targetNonce = Buffer.from(first.nonce);
+    if ((first.wnd & BigInt(DATA_AUTHENTICATION)) !== 0n) {
+      if (!this.offerAuth) {
+        this.abort(RstCode.protocol, 'HELLO_ACK authenticates a stream that did not offer it');
+        return;
+      }
+      this.auth = true;
+      path.dataKey = pathDataKey(this.macContext(path.handle.relayId), 0);
+    }
     this.notePeerWindow(first.wnd);
     this.state = 'open';
     this.hooks.opened();
+    // The target reaches its backend once a record of this side verifies: say where it stands at once.
+    if (this.auth) this.sendAck(path);
     this.flush();
     this.processRecords(path, rest);
   }
@@ -1243,16 +1356,42 @@ export class ResumeSession {
     for (const record of records) {
       if (this.state === 'closed' || !path.alive) return;
       switch (record.type) {
-        case RecordType.data: {
+        case RecordType.data:
+        case RecordType.ack:
+        case RecordType.fin:
+          if (this.auth) {
+            throw new ResumeSessionError(
+              'unauthenticated record in an authenticated stream',
+              'protocol',
+              RstCode.protocol
+            );
+          }
+          break;
+        case RecordType.authData:
+        case RecordType.authFin:
+        case RecordType.authAck:
+          if (!this.verifyRecord(path, record)) {
+            // Not the peer's (a relay changed or made it up): the path is given up before anything of it counts, and
+            // the stream moves on as after a path failure.
+            this.authenticationFailed(path);
+            return;
+          }
+          break;
+      }
+      switch (record.type) {
+        case RecordType.data:
+        case RecordType.authData: {
           this.onAck(record.ack);
           this.onData(path, record.payload);
           break;
         }
         case RecordType.ack:
+        case RecordType.authAck:
           this.notePeerWindow(record.wnd);
           this.onAck(record.ack);
           break;
         case RecordType.fin:
+        case RecordType.authFin:
           this.onAck(record.ack);
           this.onFin(path);
           break;
@@ -1276,6 +1415,28 @@ export class ResumeSession {
           throw new ResumeSessionError('unexpected handshake record', 'protocol', RstCode.protocol);
       }
     }
+  }
+
+  /** An AUTH_ record received on `path` at its offset verifies under the path's data key. */
+  private verifyRecord(path: PathState, record: ResumeRecord): boolean {
+    if (!this.auth || !path.dataKey) return false;
+    const dir = this.role === 'source' ? DIR_TARGET_TO_SOURCE : DIR_SOURCE_TO_TARGET;
+    let want: Buffer;
+    if (record.type === RecordType.authData) {
+      want = recordMac(path.dataKey, 'D', dir, path.rcvOffset, record.ack, record.payload);
+    } else if (record.type === RecordType.authFin) {
+      want = recordMac(path.dataKey, 'F', dir, path.rcvOffset, record.ack);
+    } else {
+      want = recordMac(path.dataKey, 'A', dir, record.ack, record.wnd);
+    }
+    return record.mac.length === MAC_LEN && timingSafeEqual(want, record.mac);
+  }
+
+  /** A record on `path` did not verify: the path ends as if it failed. */
+  private authenticationFailed(path: PathState): void {
+    const handle = path.handle;
+    this.pathEnded(handle, { error: new Error('relay path record does not authenticate') });
+    handle.cancel();
   }
 
   private onData(path: PathState, payload: Buffer): void {
@@ -1447,7 +1608,9 @@ export class ResumeSession {
     const path = this.current;
     if (!path?.alive || path.blocked || this.sendStopped) return;
     if (this.state !== 'open' && this.state !== 'closing') return;
-    const maxPayload = Math.min(path.handle.maxFrameBytes, MAX_FRAME_BYTES) - MAX_RECORD_HEADER;
+    const maxPayload =
+      Math.min(path.handle.maxFrameBytes, MAX_FRAME_BYTES) - MAX_RECORD_HEADER - (path.dataKey ? MAC_LEN : 0);
+    const dir = this.role === 'source' ? DIR_SOURCE_TO_TARGET : DIR_TARGET_TO_SOURCE;
     // At most the effective window beyond what the peer acknowledged: a retransmission after a resume leaves as
     // acks come (the peer there may be an older release, which resets a stream that queues too much).
     const limit = this.sndUna + this.effectiveWindow;
@@ -1455,8 +1618,12 @@ export class ResumeSession {
       if (this.finOffset >= 0 && path.sndOffset === this.finOffset) {
         this.lastAckSent = this.delivered;
         this.cancelAckTimer();
+        const ack = BigInt(this.delivered);
+        const fin = path.dataKey
+          ? encodeRecord({ type: RecordType.authFin, ack, mac: recordMac(path.dataKey, 'F', dir, path.sndOffset, ack) })
+          : encodeRecord({ type: RecordType.fin, ack });
         path.sndOffset += 1;
-        this.rawSend(path, encodeRecord({ type: RecordType.fin, ack: BigInt(this.delivered) }));
+        this.rawSend(path, fin);
         continue;
       }
       if (path.sndOffset >= limit) break;
@@ -1473,10 +1640,18 @@ export class ResumeSession {
           this.rttClean = clean;
         }
       }
+      const frame = path.dataKey
+        ? encodeRecord({
+            type: RecordType.authData,
+            ack: BigInt(this.delivered),
+            mac: recordMac(path.dataKey, 'D', dir, path.sndOffset, this.delivered, chunk),
+            payload: chunk,
+          })
+        : Buffer.concat([encodeDataHeader(this.delivered), chunk]);
       path.sndOffset += chunk.length;
       this.lastAckSent = this.delivered;
       this.cancelAckTimer();
-      this.rawSend(path, Buffer.concat([encodeDataHeader(this.delivered), chunk]));
+      this.rawSend(path, frame);
     }
     if (this.retainedOffset < this.sndUna) this.release(this.sndUna);
   }
@@ -1527,10 +1702,15 @@ export class ResumeSession {
   private sendAck(path: PathState): void {
     this.cancelAckTimer();
     this.lastAckSent = this.delivered;
-    this.rawSend(
-      path,
-      encodeRecord({ type: RecordType.ack, ack: BigInt(this.delivered), wnd: this.announcedWindow() })
-    );
+    const ack = BigInt(this.delivered);
+    const wnd = this.announcedWindow();
+    if (path.dataKey) {
+      const dir = this.role === 'source' ? DIR_SOURCE_TO_TARGET : DIR_TARGET_TO_SOURCE;
+      const mac = recordMac(path.dataKey, 'A', dir, ack, wnd);
+      this.rawSend(path, encodeRecord({ type: RecordType.authAck, ack, wnd, mac }));
+      return;
+    }
+    this.rawSend(path, encodeRecord({ type: RecordType.ack, ack, wnd }));
   }
 
   private cancelAckTimer(): void {
@@ -1663,7 +1843,7 @@ export class ResumeSession {
 
   private newPath(handle: ResumePathHandle, sndOffset: number, rcvOffset: number): PathState {
     if (handle.maxFrameBytes < MIN_PATH_FRAME_BYTES) throw new Error('relay path frame limit is too small');
-    const path: PathState = { handle, sndOffset, rcvOffset, blocked: false, alive: true };
+    const path: PathState = { handle, sndOffset, rcvOffset, blocked: false, alive: true, dataKey: null };
     return path;
   }
 
@@ -1701,7 +1881,7 @@ export class ResumeSession {
 }
 
 function clampWindow(announced: bigint): number {
-  const value = announced & ~BigInt(WINDOW_EXTENSION | LANE_MIGRATION);
+  const value = announced & ~BigInt(WINDOW_FLAGS);
   if (value < BigInt(MIN_WINDOW)) return MIN_WINDOW;
   if (value > BigInt(MAX_EXTENDED_WINDOW)) return MAX_EXTENDED_WINDOW;
   return Number(value);
@@ -1905,6 +2085,8 @@ export interface ResumableRelayDuplexOptions {
   keyId: string;
   key: Buffer;
   halfCloseTimeoutMs?: number;
+  /** Authenticated records (the route's RelayStreamResume.authenticate): never latched raw. */
+  authenticate?: boolean;
   dial: ResumeDialer;
   registry?: RelayResumeRegistry;
   timers?: ResumeTimers;
@@ -1957,6 +2139,7 @@ export class ResumableRelayDuplex extends Duplex {
       budget: this.registry.budget,
       stats: this.registry.stats,
       halfCloseTimeoutMs: options.halfCloseTimeoutMs,
+      authenticate: options.authenticate,
       hooks: {
         deliver: (data) => this.push(data),
         peerFinished: () => this.push(null),
@@ -2004,7 +2187,8 @@ export class ResumableRelayDuplex extends Duplex {
     try {
       await opened;
     } catch (error) {
-      if (error instanceof ResumeSessionError && error.code === 'legacy_peer') {
+      // A route Opfield flagged authenticated is never latched raw: its targets refuse raw streams.
+      if (error instanceof ResumeSessionError && error.code === 'legacy_peer' && !options.authenticate) {
         duplex.registry.markLegacy(options.routeId, first.keyId ?? options.keyId);
       }
       duplex.destroy();

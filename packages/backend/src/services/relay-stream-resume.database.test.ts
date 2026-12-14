@@ -18,6 +18,7 @@ import {
 import { LEGACY_INSTALL_DIR_NAME, LEGACY_RELAY_SOURCE_KIND } from '@/lib/legacy-compat.js';
 import {
   DRAIN_KEEPS_LOCAL_SERVICES_CAPABILITY,
+  RELAY_STREAM_AUTH_CAPABILITY,
   RELAY_STREAM_RESUME_CAPABILITY,
   RESUME_KEY_ROTATION_MS,
   RelayStreamResumeService,
@@ -98,6 +99,20 @@ describe.skipIf(!url)('resumable relay streams', () => {
         `select column_name from information_schema.columns where table_name = 'relay_instances' and column_name = 'drain_deadline_at'`
       );
       expect(instance.rowCount).toBe(1);
+    });
+
+    it('leaves existing routes unauthenticated and existing relays own', async () => {
+      const route = await pool.query('select source_auth from relay_routes');
+      expect(route.rows).toEqual([{ source_auth: 'off' }]);
+      const trustClass = await pool.query(
+        `select column_default, is_nullable from information_schema.columns
+         where table_name = 'relay_instances' and column_name = 'trust_class'`
+      );
+      expect(trustClass.rows).toEqual([{ column_default: "'own'::character varying", is_nullable: 'NO' }]);
+      const check = await pool.query(
+        `select pg_get_constraintdef(oid) as definition from pg_constraint where conname = 'relay_instances_trust_class_valid'`
+      );
+      expect(check.rows[0]?.definition).toContain('third_party');
     });
   });
 
@@ -324,6 +339,153 @@ describe.skipIf(!url)('resumable relay streams', () => {
       await service.reconcile();
       expect(syncs.map(({ nodeId, state }) => [nodeId, state])).toEqual([[targetId, 'enabling']]);
       expect((await routeState()).resumeState).toBe('on');
+    });
+  });
+
+  describe('authenticated stream records', () => {
+    let sourceId: string;
+    let targetId: string;
+    let routeId: string;
+    let syncs: Array<{ nodeId: string; resumeState: string; sourceAuth: string }>;
+    let failing: Set<string>;
+    let service: RelayStreamResumeService;
+
+    const capabilities = (auth: boolean) => ({
+      capabilities: ['relay_pool_v1', RELAY_STREAM_RESUME_CAPABILITY, ...(auth ? [RELAY_STREAM_AUTH_CAPABILITY] : [])],
+    });
+    const routeState = async () => {
+      const [row] = await db.select().from(relayRoutes).where(eq(relayRoutes.id, routeId));
+      return row!;
+    };
+    const setAuthCapable = async (nodeId: string, auth: boolean) => {
+      await db
+        .update(nodes)
+        .set({ capabilities: capabilities(auth) as never })
+        .where(eq(nodes.id, nodeId));
+    };
+
+    beforeEach(async () => {
+      await db.delete(relayRoutes);
+      await db.delete(relayEndpoints);
+      await db.delete(nodes);
+      const [source, target] = await db
+        .insert(nodes)
+        .values(
+          ['s', 't'].map((hostname) => ({
+            type: 'docker' as const,
+            hostname,
+            slug: `${hostname}-${randomUUID().slice(0, 8)}`,
+            capabilities: capabilities(true) as never,
+          }))
+        )
+        .returning();
+      sourceId = source!.id;
+      targetId = target!.id;
+      const [endpoint] = await db
+        .insert(relayEndpoints)
+        .values({
+          ownerKind: 'managed_database',
+          ownerId: randomUUID(),
+          subjectKind: 'daemon',
+          subjectId: targetId,
+          certificateSha256: 'sha256:t',
+        })
+        .returning();
+      const [route] = await db
+        .insert(relayRoutes)
+        .values({
+          ownerKind: 'managed_database_binding',
+          ownerId: randomUUID(),
+          sourceKind: 'daemon',
+          sourceId,
+          sourceCertificateSha256: 'sha256:s',
+          targetEndpointId: endpoint!.id,
+        })
+        .returning();
+      routeId = route!.id;
+      syncs = [];
+      failing = new Set();
+      service = new RelayStreamResumeService(db, crypto, {
+        syncNodeGrants: async (nodeId) => {
+          const row = await routeState();
+          syncs.push({ nodeId, resumeState: row.resumeState, sourceAuth: row.sourceAuth });
+          if (failing.has(nodeId)) throw new Error('not acknowledged');
+        },
+      });
+      await service.ensureInitialized();
+    });
+
+    it('has the source offer them before the target requires them, once the route resumes', async () => {
+      await service.reconcile();
+      expect(await routeState()).toMatchObject({ resumeState: 'on', sourceAuth: 'off' });
+      syncs = [];
+      await service.reconcile();
+      expect(syncs).toEqual([
+        { nodeId: sourceId, resumeState: 'on', sourceAuth: 'source' },
+        { nodeId: targetId, resumeState: 'on', sourceAuth: 'on' },
+      ]);
+      syncs = [];
+      await service.reconcile();
+      expect(syncs).toEqual([]);
+    });
+
+    it('keeps the target accepting plain records until the source took the offer', async () => {
+      await service.reconcile();
+      failing.add(sourceId);
+      syncs = [];
+      await service.reconcile();
+      expect(syncs.map(({ nodeId }) => nodeId)).toEqual([sourceId]);
+      expect((await routeState()).sourceAuth).toBe('source');
+    });
+
+    it('stops requiring them on the target before the source stops offering them', async () => {
+      await service.reconcile();
+      await service.reconcile();
+      expect((await routeState()).sourceAuth).toBe('on');
+      await setAuthCapable(sourceId, false);
+      syncs = [];
+      await service.reconcile();
+      expect(syncs).toEqual([
+        { nodeId: targetId, resumeState: 'on', sourceAuth: 'source' },
+        { nodeId: sourceId, resumeState: 'on', sourceAuth: 'off' },
+      ]);
+    });
+
+    it('turns them off before the route stops resuming', async () => {
+      await service.reconcile();
+      await service.reconcile();
+      await db
+        .update(nodes)
+        .set({ capabilities: { capabilities: ['relay_pool_v1'] } as never })
+        .where(eq(nodes.id, targetId));
+      syncs = [];
+      await service.reconcile();
+      expect(syncs.slice(0, 2)).toEqual([
+        { nodeId: targetId, resumeState: 'on', sourceAuth: 'source' },
+        { nodeId: sourceId, resumeState: 'on', sourceAuth: 'off' },
+      ]);
+      expect(await routeState()).toMatchObject({ resumeState: 'off', sourceAuth: 'off' });
+    });
+
+    it('keeps the route resumable while its target has not stopped requiring them', async () => {
+      await service.reconcile();
+      await service.reconcile();
+      await db
+        .update(nodes)
+        .set({ capabilities: { capabilities: ['relay_pool_v1'] } as never })
+        .where(eq(nodes.id, targetId));
+      failing.add(targetId);
+      syncs = [];
+      await service.reconcile();
+      expect(syncs.map(({ nodeId }) => nodeId)).toEqual([targetId]);
+      expect(await routeState()).toMatchObject({ resumeState: 'on', sourceAuth: 'source' });
+    });
+
+    it('never turns them on where an end does not support them', async () => {
+      await setAuthCapable(targetId, false);
+      await service.reconcile();
+      await service.reconcile();
+      expect(await routeState()).toMatchObject({ resumeState: 'on', sourceAuth: 'off' });
     });
   });
 

@@ -11,7 +11,7 @@ import {
   relayRoutes,
 } from '@/db/schema/index.js';
 import type { NodeRelayStreamReport } from '@/db/schema/nodes.js';
-import type { RelayRouteResumeState } from '@/db/schema/relay.js';
+import type { RelayRouteResumeState, RelayRouteSourceAuthState } from '@/db/schema/relay.js';
 import { LEGACY_RELAY_SOURCE_KIND } from '@/lib/legacy-compat.js';
 import { createChildLogger } from '@/lib/logger.js';
 import type { CryptoService } from './crypto.service.js';
@@ -26,6 +26,11 @@ import type { CryptoService } from './crypto.service.js';
  * - Turning a route on, rotating its key and turning it off are ordered, so a source never holds a key its target
  *   does not accept: targets first when enabling or rotating, sources first when disabling. See
  *   RelayStreamResumeService.reconcile.
+ * - Authenticated records (relay_stream_auth_v1) on a resumable route whose both ends support them: its sources first
+ *   offer them (source_auth 'source'), then, once every source took that bundle, its targets refuse a tunnel that does
+ *   not authenticate (source_auth 'on'). Turned off targets first. The enforced mode (generalSettings.relay
+ *   .streamAuthEnforced) also makes every endpoint of a supporting daemon refuse the tunnels of routes that are not
+ *   authenticated.
  */
 
 const logger = createChildLogger('RelayStreamResume');
@@ -34,6 +39,10 @@ export const RELAY_STREAM_RESUME_CAPABILITY = 'relay_stream_resume_v1';
 export const RELAY_STREAM_RESUME_VERSION = 1;
 /** Opfield's own TypeScript source (database tools, storage browser) speaks RSv1 (task T6). */
 export const OPFIELD_STREAM_RESUME_CAPABLE = true;
+/** Daemons that authenticate stream records (relayresume.AuthCapability). */
+export const RELAY_STREAM_AUTH_CAPABILITY = 'relay_stream_auth_v1';
+/** Opfield's own source streams authenticate their records (grpc/relay-resume.ts). */
+export const OPFIELD_STREAM_AUTH_CAPABLE = true;
 const KDF_DOMAIN = 'gw-relay-resume/v1';
 const KEY_LEN = 32;
 /** Route keys are replaced this often; the target keeps the previous key until the next rotation. */
@@ -75,6 +84,7 @@ export interface RelayStreamResumeAssignment {
   keyId: string;
   key: Buffer;
   halfCloseTimeoutMs?: number;
+  authenticate?: boolean;
 }
 
 export interface RelayRouteResumeAssignment {
@@ -84,12 +94,19 @@ export interface RelayRouteResumeAssignment {
   key: Buffer;
   prevKeyId?: string;
   prevKey?: Buffer;
+  requireAuth?: boolean;
 }
 
 type RouteResumeColumns = Pick<
   typeof relayRoutes.$inferSelect,
   'id' | 'ownerKind' | 'resumeState' | 'keyVersion' | 'prevKeyVersion'
->;
+> &
+  Partial<Pick<typeof relayRoutes.$inferSelect, 'sourceAuth'>>;
+
+/** Sources offer authenticated records once the route turns them on, and while targets require them. */
+export function sourceOffersAuth(state: RelayRouteSourceAuthState | null | undefined): boolean {
+  return state === 'source' || state === 'on';
+}
 
 /** The target lists the route (accepts HELLO/RESUME) in every state but off. */
 export function targetAcceptsResume(state: RelayRouteResumeState | null | undefined): boolean {
@@ -122,6 +139,7 @@ export function sourceStreamResume(
     keyId: resumeKeyId(version),
     key: deriveRouteResumeKey(secret, route.id, version),
     ...(halfCloseTimeoutMs ? { halfCloseTimeoutMs } : {}),
+    ...(sourceOffersAuth(route.sourceAuth) ? { authenticate: true } : {}),
   };
 }
 
@@ -139,6 +157,7 @@ export function targetRouteResume(
     ...(prev != null && prev !== route.keyVersion
       ? { prevKeyId: resumeKeyId(prev), prevKey: deriveRouteResumeKey(secret, route.id, prev) }
       : {}),
+    ...(route.sourceAuth === 'on' ? { requireAuth: true } : {}),
   };
 }
 
@@ -439,6 +458,33 @@ export interface ResumeRouteState {
   keyRotatedAt: Date | null;
   /** Source and target both support resumable streams. */
   desired: boolean;
+  /** Authenticated records (absent: off). */
+  sourceAuth?: RelayRouteSourceAuthState;
+  /** Source and target both support authenticated records (and resumable streams). */
+  authCapable?: boolean;
+}
+
+export interface AuthTransitionPlan {
+  /** Sources first, then targets: off → source → on. */
+  up: string[];
+  /** Targets first, then sources: on → source → off. */
+  down: string[];
+}
+
+/**
+ * Authenticated records go with a route that is resumable (on or rotating) and whose both ends support them; any
+ * other route has them turned off, before its resumable streams are.
+ */
+export function planAuthTransitions(routes: readonly ResumeRouteState[]): AuthTransitionPlan {
+  const plan: AuthTransitionPlan = { up: [], down: [] };
+  for (const route of routes) {
+    const state = route.sourceAuth ?? 'off';
+    const wanted =
+      route.desired && route.authCapable === true && (route.resumeState === 'on' || route.resumeState === 'rotating');
+    if (wanted && state !== 'on') plan.up.push(route.id);
+    else if (!wanted && state !== 'off') plan.down.push(route.id);
+  }
+  return plan;
 }
 
 export interface ResumeTransitionPlan {
@@ -582,7 +628,16 @@ export class RelayStreamResumeService {
       enable.map((id) => ends.get(id)!),
       'target'
     );
-    if (confirmed.length) await this.setState(confirmed, ['enabling'], 'on');
+    if (!confirmed.length) return;
+    await this.setState(confirmed, ['enabling'], 'on');
+    // The bundle the caller delivers next also offers authenticated records where both ends support them: the
+    // targets accept them already; the minute reconcile makes the targets require them once the sources took it.
+    const authCapable = new Set(states.filter((state) => state.authCapable).map(({ id }) => id));
+    await this.setSourceAuth(
+      confirmed.filter((id) => authCapable.has(id)),
+      ['off'],
+      'source'
+    );
   }
 
   private async loadRouteStates(where?: SQL) {
@@ -593,6 +648,7 @@ export class RelayStreamResumeService {
         sourceId: relayRoutes.sourceId,
         resumeState: relayRoutes.resumeState,
         keyRotatedAt: relayRoutes.keyRotatedAt,
+        sourceAuth: relayRoutes.sourceAuth,
         endpointStatus: relayEndpoints.status,
         endpointSubjectKind: relayEndpoints.subjectKind,
         targetNodeId: relayEndpoints.subjectId,
@@ -610,22 +666,23 @@ export class RelayStreamResumeService {
         ])
       ),
     ];
-    const capable = new Set(
-      nodeIds.length
-        ? (
-            await this.db
-              .select({ id: nodes.id, capabilities: nodes.capabilities })
-              .from(nodes)
-              .where(inArray(nodes.id, nodeIds))
+    const nodeCapabilities = nodeIds.length
+      ? await this.db
+          .select({ id: nodes.id, capabilities: nodes.capabilities })
+          .from(nodes)
+          .where(inArray(nodes.id, nodeIds))
+      : [];
+    const advertising = (capability: string) =>
+      new Set(
+        nodeCapabilities
+          .filter(
+            ({ capabilities }) =>
+              Array.isArray(capabilities?.capabilities) && capabilities.capabilities.includes(capability)
           )
-            .filter(
-              ({ capabilities }) =>
-                Array.isArray(capabilities?.capabilities) &&
-                capabilities.capabilities.includes(RELAY_STREAM_RESUME_CAPABILITY)
-            )
-            .map(({ id }) => id)
-        : []
-    );
+          .map(({ id }) => id)
+      );
+    const capable = advertising(RELAY_STREAM_RESUME_CAPABILITY);
+    const authenticating = advertising(RELAY_STREAM_AUTH_CAPABILITY);
     const states: ResumeRouteState[] = routes.map((route) => {
       const targetNodeId = route.endpointSubjectKind === 'daemon' ? route.targetNodeId : null;
       ends.set(route.id, { id: route.id, sourceKind: route.sourceKind, sourceId: route.sourceId, targetNodeId });
@@ -633,12 +690,19 @@ export class RelayStreamResumeService {
         route.sourceKind === LEGACY_RELAY_SOURCE_KIND
           ? OPFIELD_STREAM_RESUME_CAPABLE
           : route.sourceKind === 'daemon' && capable.has(route.sourceId);
+      const sourceAuthenticates =
+        route.sourceKind === LEGACY_RELAY_SOURCE_KIND
+          ? OPFIELD_STREAM_AUTH_CAPABLE
+          : route.sourceKind === 'daemon' && authenticating.has(route.sourceId);
+      const desired =
+        route.endpointStatus === 'active' && targetNodeId !== null && capable.has(targetNodeId) && sourceCapable;
       return {
         id: route.id,
         resumeState: route.resumeState,
         keyRotatedAt: route.keyRotatedAt,
-        desired:
-          route.endpointStatus === 'active' && targetNodeId !== null && capable.has(targetNodeId) && sourceCapable,
+        desired,
+        sourceAuth: route.sourceAuth,
+        authCapable: desired && authenticating.has(targetNodeId) && sourceAuthenticates,
       };
     });
     return { states, ends };
@@ -648,8 +712,44 @@ export class RelayStreamResumeService {
     if (!(await this.secret())) return;
     const { states, ends } = await this.loadRouteStates();
     if (!states.length) return;
-    const plan = planResumeTransitions(states, now);
-    if (!Object.values(plan).some((ids) => ids.length)) return;
+    const pick = (ids: string[]) => ids.map((id) => ends.get(id)!);
+    const auth = planAuthTransitions(states);
+    // Targets stop requiring authenticated records before anything else changes on a route: a source that stops
+    // offering them (or stops resuming) is never refused meanwhile. A route whose targets did not take that waits.
+    const authHeld = new Set<string>();
+    if (auth.down.length) {
+      logger.info('Turning off authenticated relay stream records', { routes: auth.down.length });
+      await this.setSourceAuth(auth.down, ['on'], 'source');
+      const confirmed = await this.syncSides(pick(auth.down), 'target');
+      if (confirmed.length) {
+        await this.setSourceAuth(confirmed, ['source'], 'off');
+        await this.syncSides(pick(confirmed), 'source');
+      }
+      const done = new Set(confirmed);
+      for (const id of auth.down) if (!done.has(id)) authHeld.add(id);
+    }
+    const plan = planResumeTransitions(
+      states.filter(({ id }) => !authHeld.has(id)),
+      now
+    );
+    if (Object.values(plan).some((ids) => ids.length)) await this.applyResumePlan(plan, pick, now);
+    // Sources offer authenticated records first; targets require them once every source took that bundle.
+    if (auth.up.length) {
+      logger.info('Turning on authenticated relay stream records', { routes: auth.up.length });
+      await this.setSourceAuth(auth.up, ['off'], 'source');
+      const confirmed = await this.syncSides(pick(auth.up), 'source');
+      if (confirmed.length) {
+        await this.setSourceAuth(confirmed, ['source'], 'on');
+        await this.syncSides(pick(confirmed), 'target');
+      }
+    }
+  }
+
+  private async applyResumePlan(
+    plan: ResumeTransitionPlan,
+    pick: (ids: string[]) => RouteEnds[],
+    now: number
+  ): Promise<void> {
     logger.info('Changing which relay routes carry resumable streams', {
       enable: plan.enable.length,
       rotate: plan.rotate.length,
@@ -657,7 +757,6 @@ export class RelayStreamResumeService {
       disable: plan.disable.length,
       reenable: plan.reenable.length,
     });
-    const pick = (ids: string[]) => ids.map((id) => ends.get(id)!);
 
     // Sources first when routes stop being resumable.
     if (plan.disable.length) {
@@ -708,6 +807,18 @@ export class RelayStreamResumeService {
         updatedAt: new Date(),
       })
       .where(and(inArray(relayRoutes.id, ids), inArray(relayRoutes.resumeState, from)));
+  }
+
+  private async setSourceAuth(
+    ids: string[],
+    from: RelayRouteSourceAuthState[],
+    to: RelayRouteSourceAuthState
+  ): Promise<void> {
+    if (!ids.length) return;
+    await this.db
+      .update(relayRoutes)
+      .set({ sourceAuth: to, updatedAt: new Date() })
+      .where(and(inArray(relayRoutes.id, ids), inArray(relayRoutes.sourceAuth, from)));
   }
 
   /** on → rotating with a new key version; a route already rotating keeps its new key. */

@@ -259,6 +259,7 @@ export const UpdateAuthProvisioningSettingsSchema = z.object({
             .min(RELAY_HARD_PRESSURE_MIN_PERCENT)
             .max(RELAY_HARD_PRESSURE_MAX_PERCENT)
             .optional(),
+          streamAuthEnforced: z.boolean().optional(),
         })
         .optional(),
       shutdown: ShutdownSettingsSchema.optional(),

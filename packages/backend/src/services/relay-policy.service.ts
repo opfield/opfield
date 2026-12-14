@@ -2700,7 +2700,9 @@ export class RelayPolicyService {
       );
     const assignment = await issue();
     const resume = assignment.streamResume;
-    if (resume && !tunnels.isResumeLegacy(routeId, resume.keyId)) {
+    // A route flagged authenticated never opens raw: its targets refuse raw streams (and the latch is never set).
+    const authenticate = resume?.authenticate === true;
+    if (resume && (authenticate || !tunnels.isResumeLegacy(routeId, resume.keyId))) {
       let first: typeof assignment | null = assignment;
       const dial = async (avoidRelayId: string | null) => {
         const current = first ?? (await issue());
@@ -2717,12 +2719,13 @@ export class RelayPolicyService {
             keyId: resume.keyId,
             key: Buffer.from(resume.key),
             halfCloseTimeoutMs: resume.halfCloseTimeoutMs ?? 0,
+            ...(authenticate ? { authenticate } : {}),
           },
           dial
         );
         return;
       } catch (error) {
-        if (!(error instanceof ResumeSessionError && error.code === 'legacy_peer')) throw error;
+        if (authenticate || !(error instanceof ResumeSessionError && error.code === 'legacy_peer')) throw error;
         logger.warn('Opfield relay route target is not resume-aware; using raw streams', { routeId });
       }
     }
