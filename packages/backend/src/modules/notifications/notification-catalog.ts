@@ -898,10 +898,18 @@ export const ALERT_CATEGORIES: CategoryDefinition[] = [
     events: [
       { id: 'mfa.required', label: 'Group MFA Required', defaultSeverity: 'warning' },
       { id: 'mfa.locked', label: 'Second Factor Locked After Wrong Codes', defaultSeverity: 'critical' },
+      { id: 'access_sign_in.locked', label: 'Route Sign-In Refused After Wrong Passwords', defaultSeverity: 'warning' },
     ],
     variables: [
-      { name: '{{resource.name}}', description: 'Permission group name, or the user email for a locked second factor' },
-      { name: '{{resource.id}}', description: 'Permission group ID, or the user ID for a locked second factor' },
+      {
+        name: '{{resource.name}}',
+        description:
+          'Permission group name, the user email for a locked second factor, or the access list name for a refused route sign-in',
+      },
+      {
+        name: '{{resource.id}}',
+        description: 'Permission group ID, the user ID for a locked second factor, or the access list ID',
+      },
       { name: '{{resource.key}}', description: 'Internal alert resource key' },
       { name: '{{event.name}}', description: 'Event pattern/name' },
     ],

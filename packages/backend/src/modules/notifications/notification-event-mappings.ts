@@ -525,6 +525,17 @@ export const EVENT_BUS_MAPPINGS: Record<string, EventMapping[]> = {
       extractData: (p) => ({ failures: p.failures ?? null }),
     },
   ],
+  // Published by the route sign-in throttle when wrong passwords of a list user, or of a whole list, reach the ceiling
+  // over which attempts are refused (once per window).
+  'access.sign_in.locked': [
+    {
+      category: 'security',
+      eventId: 'access_sign_in.locked',
+      match: (p) => typeof p?.listId === 'string',
+      extractResource: (p) => ({ type: 'access_list', id: p.listId, name: p.listName ?? p.listId }),
+      extractData: (p) => ({ scope: p.scope ?? null, username: p.username ?? null, failures: p.failures ?? null }),
+    },
+  ],
   'node.changed': [
     {
       category: 'node',

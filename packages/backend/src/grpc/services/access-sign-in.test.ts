@@ -14,7 +14,14 @@ import {
   DEFAULT_ENVIRONMENT_SETTINGS,
   EnvironmentSettingsService,
 } from '@/modules/settings/environment-settings.service.js';
-import { createAccessSignInHandlers, KeyedSlots } from './access-sign-in.js';
+import { EventBusService } from '@/services/event-bus.service.js';
+import {
+  ACCESS_SIGN_IN_LOCKED_CHANNEL,
+  createAccessSignInHandlers,
+  KeyedSlots,
+  type SignInRefusal,
+  slowDownMs,
+} from './access-sign-in.js';
 
 // The node a call comes from: the test sets it on the fake call instead of a client certificate.
 vi.mock('./maintenance-access.js', () => ({
@@ -39,6 +46,13 @@ function invoke<T>(handler: (c: never, cb: grpc.sendUnaryData<unknown>) => Promi
 
 class MemoryRedis {
   private readonly sets = new Map<string, Array<{ score: number; member: string }>>();
+  private readonly strings = new Map<string, string>();
+
+  async set(key: string, value: string, ..._options: unknown[]) {
+    if (this.strings.has(key)) return null;
+    this.strings.set(key, value);
+    return 'OK';
+  }
 
   async zrem(key: string, member: string) {
     const entries = this.sets.get(key) ?? [];
@@ -86,9 +100,22 @@ class MemoryRedis {
 describe('AccessSignIn gRPC', () => {
   const seen: AccessSignInTarget[] = [];
   let limits: Partial<typeof DEFAULT_ENVIRONMENT_SETTINGS.rateLimits> = {};
+  // The waits and announcements of the password throttle, recorded instead of made.
+  const waits: number[] = [];
+  const refusals: SignInRefusal[] = [];
+  const throttle = {
+    sleep: async (ms: number) => {
+      waits.push(ms);
+    },
+    notify: async (_target: AccessSignInTarget, refusal: SignInRefusal) => {
+      refusals.push(refusal);
+    },
+  };
 
   beforeEach(() => {
     seen.length = 0;
+    waits.length = 0;
+    refusals.length = 0;
     limits = { authLoginMaxRequests: 3 };
     container.registerInstance(AccessSignInFlowService, {
       methods: async (target: AccessSignInTarget) => {
@@ -122,7 +149,7 @@ describe('AccessSignIn gRPC', () => {
   afterEach(() => container.clearInstances());
 
   it('answers only an enrolled nginx node, for the node it is', async () => {
-    const handlers = createAccessSignInHandlers({} as never);
+    const handlers = createAccessSignInHandlers({} as never, throttle);
     const anonymous = await invoke(handlers.Context, { target: TARGET }, '');
     expect(anonymous.error?.code).toBe(grpc.status.PERMISSION_DENIED);
 
@@ -138,7 +165,7 @@ describe('AccessSignIn gRPC', () => {
   });
 
   it('signs in with a password and refuses a client over its failure budget, counting failures only', async () => {
-    const handlers = createAccessSignInHandlers({} as never);
+    const handlers = createAccessSignInHandlers({} as never, throttle);
     const attempt = (password: string, clientIp = '203.0.113.9', username = 'lena') =>
       invoke(handlers.Password, { target: { ...TARGET, clientIp }, kind: 'password', username, password });
 
@@ -159,31 +186,48 @@ describe('AccessSignIn gRPC', () => {
     expect(badKind.reply).toMatchObject({ allowed: false, errorCode: 'ACCESS_SIGN_IN_FAILED' });
   });
 
-  it('never locks a user or a shared password out from another address, it only slows attempts down', async () => {
-    const handlers = createAccessSignInHandlers({} as never);
-    const password = (value: string, clientIp: string) =>
+  it('slows attempts on a user over the budget down from every address, and refuses them over its ceiling', async () => {
+    const handlers = createAccessSignInHandlers({} as never, throttle);
+    const password = (value: string, clientIp: string, username = 'lena') =>
       invoke(handlers.Password, {
         target: { ...TARGET, clientIp },
         kind: 'password',
-        username: 'lena',
+        username,
         password: value,
       });
-    const shared = (value: string, clientIp: string) =>
-      invoke(handlers.Password, { target: { ...TARGET, clientIp }, kind: 'shared', username: '', password: value });
 
     for (const ip of ['198.51.100.1', '198.51.100.2', '198.51.100.3']) await password('wrong', ip);
-    for (let i = 0; i < 3; i++) await shared('wrong', '198.51.100.4');
-    expect((await shared('shared', '198.51.100.4')).reply).toMatchObject({ errorCode: 'ACCESS_RATE_LIMITED' });
-
-    // The account is over its ceiling: another address still signs in, after a short wait.
-    const started = Date.now();
+    // Over the budget of three: another address still signs in, after a wait.
     expect((await password('right', '192.0.2.50')).reply).toMatchObject({ allowed: true });
-    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
-    expect((await shared('shared', '192.0.2.51')).reply).toMatchObject({ allowed: true, token: 'v1.shared' });
+    expect(waits).toEqual([1_000]);
+
+    // The waits grow with the failures, then the user is refused from any address: three times the budget.
+    for (const ip of ['198.51.100.4', '198.51.100.5', '198.51.100.6', '198.51.100.7', '198.51.100.8', '198.51.100.9']) {
+      await password('wrong', ip);
+    }
+    expect(waits.slice(1)).toEqual([1_000, 1_000, 2_000, 3_000, 3_000, 4_000]);
+    seen.length = 0;
+    expect((await password('right', '192.0.2.51')).reply).toMatchObject({ errorCode: 'ACCESS_RATE_LIMITED' });
+    expect(seen).toHaveLength(0);
+    expect(refusals).toEqual([{ scope: 'account', username: 'lena', failures: 9 }]);
+    // Another user of the list is not affected.
+    expect((await password('right', '192.0.2.52', 'omar')).reply).toMatchObject({ errorCode: 'ACCESS_SIGN_IN_FAILED' });
+  });
+
+  it('slows a shared password down from half the list ceiling', async () => {
+    limits = { authLoginMaxRequests: 2 };
+    const handlers = createAccessSignInHandlers({} as never, throttle);
+    const shared = (value: string, clientIp: string) =>
+      invoke(handlers.Password, { target: { ...TARGET, clientIp }, kind: 'shared', username: '', password: value });
+    // The list ceiling is twenty failures; waits start at ten.
+    for (let index = 1; index <= 10; index++) await shared('wrong', `198.51.100.${index}`);
+    expect(waits).toEqual([]);
+    expect((await shared('shared', '192.0.2.10')).reply).toMatchObject({ allowed: true, token: 'v1.shared' });
+    expect(waits).toEqual([1_000]);
   });
 
   it('lets no more parallel attempts of one client reach the password check than its failure budget', async () => {
-    const handlers = createAccessSignInHandlers({} as never);
+    const handlers = createAccessSignInHandlers({} as never, throttle);
     const replies = await Promise.all(
       Array.from({ length: 20 }, () =>
         invoke(handlers.Password, { target: TARGET, kind: 'shared', username: '', password: 'wrong' })
@@ -196,7 +240,7 @@ describe('AccessSignIn gRPC', () => {
 
   it('refuses every attempt on a list over its failure budget from all addresses', async () => {
     limits = { authLoginMaxRequests: 1 };
-    const handlers = createAccessSignInHandlers({} as never);
+    const handlers = createAccessSignInHandlers({} as never, throttle);
     const shared = (value: string, clientIp: string) =>
       invoke(handlers.Password, { target: { ...TARGET, clientIp }, kind: 'shared', username: '', password: value });
     // Ten times the login budget of failures on the list, each from another address.
@@ -208,6 +252,37 @@ describe('AccessSignIn gRPC', () => {
     seen.length = 0;
     expect((await shared('shared', '192.0.2.77')).reply).toMatchObject({ errorCode: 'ACCESS_RATE_LIMITED' });
     expect(seen).toHaveLength(0);
+    expect(refusals).toEqual([{ scope: 'list', username: null, failures: 10 }]);
+  });
+
+  it('announces a refused user once per window, with the list name', async () => {
+    const published: Array<{ channel: string; payload: unknown }> = [];
+    container.registerInstance(EventBusService, {
+      publish: (channel: string, payload: unknown) => published.push({ channel, payload }),
+    } as unknown as EventBusService);
+    const flow = container.resolve(AccessSignInFlowService) as unknown as Record<string, unknown>;
+    container.registerInstance(AccessSignInFlowService, {
+      ...flow,
+      resolveTarget: async () => ({ list: { id: LIST_ID, name: 'Staff' }, host: 'app.example.com', secure: true }),
+    } as unknown as AccessSignInFlowService);
+    const handlers = createAccessSignInHandlers({} as never, { sleep: throttle.sleep });
+    const password = (value: string, clientIp: string) =>
+      invoke(handlers.Password, {
+        target: { ...TARGET, clientIp },
+        kind: 'password',
+        username: 'lena',
+        password: value,
+      });
+    for (let index = 1; index <= 9; index++) await password('wrong', `198.51.100.${index}`);
+    for (const ip of ['192.0.2.1', '192.0.2.2', '192.0.2.3']) {
+      expect((await password('right', ip)).reply).toMatchObject({ errorCode: 'ACCESS_RATE_LIMITED' });
+    }
+    expect(published).toEqual([
+      {
+        channel: ACCESS_SIGN_IN_LOCKED_CHANNEL,
+        payload: { listId: LIST_ID, listName: 'Staff', scope: 'account', username: 'lena', failures: 9 },
+      },
+    ]);
   });
 
   it('answers a full password check pool as too many attempts, without counting a failure', async () => {
@@ -216,7 +291,7 @@ describe('AccessSignIn gRPC', () => {
         throw passwordChecksBusy();
       },
     } as unknown as AccessSignInFlowService);
-    const handlers = createAccessSignInHandlers({} as never);
+    const handlers = createAccessSignInHandlers({} as never, throttle);
     for (let index = 0; index < 5; index++) {
       const busy = await invoke(handlers.Password, { target: TARGET, kind: 'shared', username: '', password: 'x' });
       expect(busy.reply).toMatchObject({ allowed: false, errorCode: 'ACCESS_RATE_LIMITED' });
@@ -229,7 +304,7 @@ describe('AccessSignIn gRPC', () => {
   });
 
   it('counts an IPv6 client by its /64', async () => {
-    const handlers = createAccessSignInHandlers({} as never);
+    const handlers = createAccessSignInHandlers({} as never, throttle);
     const shared = (value: string, clientIp: string) =>
       invoke(handlers.Password, { target: { ...TARGET, clientIp }, kind: 'shared', username: '', password: value });
     for (const ip of ['2001:db8:1:2::1', '2001:db8:1:2::2', '2001:db8:1:2:aaaa::3']) await shared('wrong', ip);
@@ -241,7 +316,7 @@ describe('AccessSignIn gRPC', () => {
 
   it('limits every RPC a visitor triggers per client address', async () => {
     limits = { authMaxRequests: 2 };
-    const handlers = createAccessSignInHandlers({} as never);
+    const handlers = createAccessSignInHandlers({} as never, throttle);
     const start = (clientIp: string) =>
       invoke(handlers.StartProvider, {
         target: { ...TARGET, clientIp },
@@ -266,7 +341,7 @@ describe('AccessSignIn gRPC', () => {
   });
 
   it('starts a provider sign-in with the route callback', async () => {
-    const handlers = createAccessSignInHandlers({} as never);
+    const handlers = createAccessSignInHandlers({} as never, throttle);
     const started = await invoke(handlers.StartProvider, {
       target: TARGET,
       methodKey: 'idp:x',
@@ -310,5 +385,16 @@ describe('KeyedSlots', () => {
     await expect(slots.run('a', async () => 'late')).rejects.toMatchObject({ code: 'RATE_LIMIT_EXCEEDED' });
     await blocked;
     expect(await slots.run('a', async () => 'free')).toBe('free');
+  });
+});
+
+describe('slowDownMs', () => {
+  it('waits from the first ceiling, growing to four seconds below the refusal', () => {
+    expect(slowDownMs(19, 20, 60)).toBe(0);
+    expect(slowDownMs(20, 20, 60)).toBe(1_000);
+    expect(slowDownMs(30, 20, 60)).toBe(2_000);
+    expect(slowDownMs(59, 20, 60)).toBe(4_000);
+    expect(slowDownMs(500, 20, 60)).toBe(4_000);
+    expect(slowDownMs(1, 1, 1)).toBe(1_000);
   });
 });

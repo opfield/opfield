@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import * as grpc from '@grpc/grpc-js';
-import { container } from '@/container.js';
+import { container, TOKENS } from '@/container.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { AppError } from '@/middleware/error-handler.js';
 import {
@@ -16,7 +16,10 @@ import {
   AccessSignInFlowService,
   type AccessSignInTarget,
 } from '@/modules/access-signin/access-signin-flow.service.js';
+import { AuditService } from '@/modules/audit/audit.service.js';
 import { getEnvironmentSettingsSnapshot } from '@/modules/settings/environment-settings.service.js';
+import type { RedisClient } from '@/services/cache.service.js';
+import { EventBusService } from '@/services/event-bus.service.js';
 import type {
   AccessSignInContextReply,
   AccessSignInContextRequest,
@@ -76,12 +79,20 @@ function failure(error: unknown): { errorCode: string; message: string } | null 
 const RATE_LIMIT_PREFIX = 'ratelimit:access-sign-in';
 /** Failed passwords of a whole list, in the login budget's multiples, after which every attempt on it is refused. */
 const LIST_FAILURE_FACTOR = 10;
-/** How long an attempt waits once its username is over the failure ceiling: slower, never refused. */
+/** Failed passwords of a list user, in the login budget's multiples, after which attempts on that user are refused. */
+const ACCOUNT_FAILURE_FACTOR = 3;
+/**
+ * The first wait of an attempt on a user over the login budget, or on a list over half its ceiling. The wait grows with
+ * the failures up to MAX_SLOW_DOWN_MS, where the attempts are refused.
+ */
 const SLOW_DOWN_MS = 1_000;
+const MAX_SLOW_DOWN_MS = 4_000;
 /** Password checks (bcrypt, in the backend's password hash pool) of one list at a time; the others wait their turn. */
 const LIST_PASSWORD_CHECKS = 2;
 /** How long an attempt waits for its turn before it is answered with "too many attempts". */
 const LIST_PASSWORD_WAIT_MS = 5_000;
+/** Event bus channel of a list user or list whose sign-in attempts are now refused (security alerts). */
+export const ACCESS_SIGN_IN_LOCKED_CHANNEL = 'access.sign_in.locked';
 
 const tooManyAttempts = () => new AppError(429, 'RATE_LIMIT_EXCEEDED', 'Too many requests, please try again later');
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -143,21 +154,47 @@ export class KeyedSlots {
 }
 
 /**
+ * The wait of an attempt with `failures` in the window, between the ceiling where waits start and the one where
+ * attempts are refused: SLOW_DOWN_MS at the first, growing in steps to MAX_SLOW_DOWN_MS just below the second.
+ */
+export function slowDownMs(failures: number, slowFrom: number, refuseAt: number): number {
+  if (failures < slowFrom) return 0;
+  const steps = MAX_SLOW_DOWN_MS / SLOW_DOWN_MS;
+  const step = Math.floor(((failures - slowFrom) * steps) / Math.max(refuseAt - slowFrom, 1));
+  return Math.min(SLOW_DOWN_MS * (1 + step), MAX_SLOW_DOWN_MS);
+}
+
+export interface PasswordThrottleOptions {
+  /** Waits an attempt over a ceiling makes (tests record them instead). */
+  sleep?: (ms: number) => Promise<void>;
+  /** Tells the administrators a list user or list is refused now; once per window (notifyRefusal by default). */
+  notify?: (target: AccessSignInTarget, refusal: SignInRefusal) => Promise<void>;
+}
+
+export interface SignInRefusal {
+  scope: 'account' | 'list';
+  username: string | null;
+  failures: number;
+}
+
+/**
  * Throttles password and shared-password attempts. Only failed attempts count, so signing in never uses a budget up:
  * - per (list, client address): the attempt takes its place in the login budget before the password is checked
  *   (parallel attempts cannot pass together), and gives it back unless the password was wrong; over the budget, that
  *   client is refused for the rest of the window;
- * - per list (LIST_FAILURE_FACTOR × the budget, from all addresses): over it, every attempt on the list is refused for
- *   the rest of the window, which bounds guessing a shared password from many addresses;
- * - per (list, username): over the budget, every attempt waits SLOW_DOWN_MS but is still checked, so nobody can lock
- *   one user out from other addresses;
+ * - per (list, username), from all addresses: over the budget every attempt waits, longer as the failures grow, and
+ *   over ACCOUNT_FAILURE_FACTOR × the budget the attempts on that user are refused for the rest of the window;
+ * - per list (LIST_FAILURE_FACTOR × the budget, from all addresses; a shared password's own ceiling): attempts wait
+ *   from half of it, and over it every attempt on the list is refused for the rest of the window;
+ * - a refusal of a user or a list is announced once per window (ACCESS_SIGN_IN_LOCKED_CHANNEL, audit log);
  * - the bcrypt work of a list runs LIST_PASSWORD_CHECKS at a time (KeyedSlots), in the backend's password hash pool.
  */
 async function throttledPasswordCheck<T>(
   slots: KeyedSlots,
   target: AccessSignInTarget,
   username: string | null,
-  check: () => Promise<T>
+  check: () => Promise<T>,
+  options: Required<PasswordThrottleOptions>
 ): Promise<T> {
   const budget = getEnvironmentSettingsSnapshot().rateLimits.authLoginMaxRequests;
   const prefix = `${RATE_LIMIT_PREFIX}:failed`;
@@ -168,8 +205,21 @@ async function throttledPasswordCheck<T>(
   let failed = false;
   try {
     const [listFailures = 0, accountFailures = 0] = await peekRateLimit(prefix, shared);
-    if (listFailures >= budget * LIST_FAILURE_FACTOR) throw tooManyAttempts();
-    if (accountFailures >= budget) await sleep(SLOW_DOWN_MS);
+    const listCeiling = budget * LIST_FAILURE_FACTOR;
+    const accountCeiling = budget * ACCOUNT_FAILURE_FACTOR;
+    if (listFailures >= listCeiling) {
+      await options.notify(target, { scope: 'list', username: null, failures: listFailures });
+      throw tooManyAttempts();
+    }
+    if (username && accountFailures >= accountCeiling) {
+      await options.notify(target, { scope: 'account', username, failures: accountFailures });
+      throw tooManyAttempts();
+    }
+    const wait = Math.max(
+      slowDownMs(listFailures, Math.ceil(listCeiling / 2), listCeiling),
+      username ? slowDownMs(accountFailures, budget, accountCeiling) : 0
+    );
+    if (wait > 0) await options.sleep(wait);
     return await slots.run(target.listId, check);
   } catch (error) {
     if (error instanceof AppError && error.code === 'ACCESS_SIGN_IN_FAILED' && error.statusCode === 401) {
@@ -183,13 +233,68 @@ async function throttledPasswordCheck<T>(
 }
 
 /**
+ * Announces a refused list user or list once per window: an audit entry and ACCESS_SIGN_IN_LOCKED_CHANNEL, which the
+ * security alerts deliver to the administrators. Never throws; the refusal stands either way.
+ */
+async function notifyRefusal(target: AccessSignInTarget, refusal: SignInRefusal): Promise<void> {
+  try {
+    const { windowMs } = getEnvironmentSettingsSnapshot().rateLimits;
+    const subject = refusal.username ? accountSubject(target.listId, refusal.username) : `list:${target.listId}`;
+    const redis = container.resolve<RedisClient>(TOKENS.RedisClient);
+    const first = await redis.set(`${RATE_LIMIT_PREFIX}:announced:${subject}`, '1', 'PX', windowMs, 'NX');
+    if (first !== 'OK') return;
+    let listName: string | null = null;
+    try {
+      listName = (await container.resolve(AccessSignInFlowService).resolveTarget(target)).list.name ?? null;
+    } catch {
+      // A list or host this node no longer serves: the alert names the list by its id.
+    }
+    logger.warn('Route sign-in attempts refused after repeated wrong passwords', {
+      listId: target.listId,
+      scope: refusal.scope,
+      failures: refusal.failures,
+    });
+    if (container.isRegistered(AuditService)) {
+      await container
+        .resolve(AuditService)
+        .log({
+          userId: null,
+          action: 'access_list.sign_in_refused',
+          resourceType: 'access_list',
+          resourceId: target.listId,
+          details: { scope: refusal.scope, username: refusal.username, failures: refusal.failures },
+          ipAddress: target.clientIp || undefined,
+        })
+        .catch(() => undefined);
+    }
+    if (container.isRegistered(EventBusService)) {
+      container.resolve(EventBusService).publish(ACCESS_SIGN_IN_LOCKED_CHANNEL, {
+        listId: target.listId,
+        listName,
+        scope: refusal.scope,
+        username: refusal.username,
+        failures: refusal.failures,
+      });
+    }
+  } catch (error) {
+    logger.debug('Announcing a refused route sign-in failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
  * opfield.v1.AccessSignIn: the sign-in page an nginx daemon serves on a protected route (/_opfield/access/ of that
  * route) checks credentials and runs provider sign-ins here. Only an enrolled nginx node may ask, and only for a list
  * and host it serves (AccessSignInFlowService.resolveTarget); the visitor never reaches Opfield.
  */
-export function createAccessSignInHandlers(deps: GrpcServerDeps) {
+export function createAccessSignInHandlers(deps: GrpcServerDeps, throttle: PasswordThrottleOptions = {}) {
   const flow = () => container.resolve(AccessSignInFlowService);
   const external = () => container.resolve(AccessSignInExternalService);
+  const throttleOptions: Required<PasswordThrottleOptions> = {
+    sleep: throttle.sleep ?? sleep,
+    notify: throttle.notify ?? notifyRefusal,
+  };
 
   const passwordChecks = new KeyedSlots(LIST_PASSWORD_CHECKS, LIST_PASSWORD_WAIT_MS);
 
@@ -255,7 +360,8 @@ export function createAccessSignInHandlers(deps: GrpcServerDeps) {
           () =>
             kind === 'password'
               ? flow().signInWithPassword(target, username, password)
-              : flow().signInWithSharedPassword(target, password)
+              : flow().signInWithSharedPassword(target, password),
+          throttleOptions
         );
         return { allowed: true, token: signed.token, errorCode: '', message: '' };
       },
