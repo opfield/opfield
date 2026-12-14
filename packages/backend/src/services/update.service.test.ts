@@ -2005,6 +2005,87 @@ describe('UpdateService interrupted updates', () => {
     expect(runtime.drainInstance).toHaveBeenLastCalledWith('remote-1', 'admin-1', false);
   });
 
+  /** What the updated relay's row reads while the run verifies it. */
+  function verifiedRow(row: { state: string; manualDrainStartedAt: Date | null; buildVersion?: string }) {
+    const select = vi.fn(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [{ buildVersion: 'v2.4.3', lastSeenAt: new Date(), ...row }],
+        }),
+      }),
+    }));
+    const verifyAgainst = (instanceId: string, targetVersion: string, signal?: AbortSignal) =>
+      (
+        UpdateService.prototype as unknown as {
+          waitForRelayInstanceVersion(this: unknown, id: string, version: string, signal?: AbortSignal): Promise<void>;
+        }
+      ).waitForRelayInstanceVersion.call({ db: { select } }, instanceId, targetVersion, signal);
+    return { select, verifyAgainst };
+  }
+
+  // An operator's drain survives the worker restart (the relay reports draining again), so the step must not wait
+  // for it to serve, and the update does not take the drain away.
+  it('updates a relay an operator drained and leaves it drained', async () => {
+    const { service, runtime, verify } = rolloutHarness({ manualDrainStartedAt: new Date() });
+    const { verifyAgainst } = verifiedRow({ state: 'draining', manualDrainStartedAt: new Date() });
+    verify.mockImplementation(verifyAgainst);
+    const internals = service as unknown as Record<string, (...args: any[]) => any>;
+    vi.spyOn(internals, 'isRemoteRelayAt').mockResolvedValue(false);
+    vi.spyOn(internals, 'promoteRelayConnectorImages').mockResolvedValue(undefined);
+
+    await service.performRelayUpdate('v2.4.3', {} as never, 'admin-1');
+
+    expect(runtime.dispatchSupervisorUpdate).toHaveBeenCalledTimes(1);
+    expect(runtime.dispatchWorkerUpdate).toHaveBeenCalledTimes(1);
+    expect(internals.updatePoolStep).toHaveBeenCalledWith('step-1', 'ready', true);
+    expect(internals.updatePoolStep).not.toHaveBeenCalledWith('step-1', 'failed', expect.anything());
+    expect(internals.promoteRelayConnectorImages).toHaveBeenCalledOnce();
+    // The update's own drain is given back as an update's (manual: false), which keeps an operator drain.
+    expect(runtime.drainInstance).toHaveBeenLastCalledWith('remote-1', 'admin-1', false);
+  });
+
+  it('takes a relay an operator drained as updated once it reports the target while draining', async () => {
+    const { verifyAgainst } = verifiedRow({ state: 'draining', manualDrainStartedAt: new Date() });
+    await expect(verifyAgainst('remote-1', 'v2.4.3')).resolves.toBeUndefined();
+  });
+
+  it('takes a relay as updated once it serves the target', async () => {
+    const { verifyAgainst } = verifiedRow({ state: 'ready', manualDrainStartedAt: null });
+    await expect(verifyAgainst('remote-1', 'v2.4.3')).resolves.toBeUndefined();
+  });
+
+  it('still waits for a relay no operator drained to serve again after its update', async () => {
+    vi.useFakeTimers();
+    try {
+      const { verifyAgainst, select } = verifiedRow({ state: 'draining', manualDrainStartedAt: null });
+      const waited = verifyAgainst('remote-1', 'v2.4.3');
+      const outcome = expect(waited).rejects.toThrow('Relay instance remote-1 did not become ready after update');
+      await vi.advanceTimersByTimeAsync(3 * 60 * 1000 + 2_000);
+      await outcome;
+      expect(select.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still fails the step of a relay an operator drained that does not come back on the target', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const row of [
+        { state: 'offline', manualDrainStartedAt: new Date() },
+        { state: 'draining', manualDrainStartedAt: new Date(), buildVersion: 'v2.4.2' },
+      ]) {
+        const { verifyAgainst } = verifiedRow(row);
+        const waited = verifyAgainst('remote-1', 'v2.4.3');
+        const outcome = expect(waited).rejects.toThrow('did not become ready after update');
+        await vi.advanceTimersByTimeAsync(3 * 60 * 1000 + 2_000);
+        await outcome;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('still resumes the drained relay when recording the failure fails', async () => {
     const { service, runtime, verify } = rolloutHarness();
     verify.mockRejectedValue(new Error('verify timed out'));

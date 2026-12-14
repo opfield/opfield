@@ -2465,6 +2465,11 @@ exit 1`,
     return false;
   }
 
+  /**
+   * Waits until the updated worker reports the target version and serves again. A relay an operator drained is
+   * recorded draining whatever its worker reports (the drain survives its restart), so it is back once it reports
+   * the target while draining: the update leaves the operator's drain as it was.
+   */
   private async waitForRelayInstanceVersion(
     instanceId: string,
     targetVersion: string,
@@ -2478,11 +2483,14 @@ exit 1`,
           state: relayInstances.state,
           buildVersion: relayInstances.buildVersion,
           lastSeenAt: relayInstances.lastSeenAt,
+          manualDrainStartedAt: relayInstances.manualDrainStartedAt,
         })
         .from(relayInstances)
         .where(eq(relayInstances.id, instanceId))
         .limit(1);
-      if (instance?.state === 'ready' && instance.buildVersion === targetVersion && instance.lastSeenAt) return;
+      const serving =
+        instance?.state === 'ready' || (instance?.state === 'draining' && instance.manualDrainStartedAt !== null);
+      if (serving && instance?.buildVersion === targetVersion && instance.lastSeenAt) return;
       await new Promise((resolve) => setTimeout(resolve, 2_000));
     }
     throw new Error(`Relay instance ${instanceId} did not become ready after update`);
