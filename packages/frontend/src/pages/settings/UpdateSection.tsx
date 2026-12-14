@@ -60,7 +60,11 @@ export function UpdateSection({ canUpdate }: UpdateSectionProps) {
     } else if (s?.updateAvailable) {
       toast.info(`Opfield update available: ${s.latestVersion}`);
     } else if (s?.relay?.updateAvailable) {
-      toast.info(`Relay update available: ${s.relay.latestVersion}`);
+      toast.info(
+        isRelayPoolCatchUp(s.relay)
+          ? `Relays behind the pool can be updated to ${s.relay.latestVersion}`
+          : `Relay update available: ${s.relay.latestVersion}`
+      );
     } else {
       toast.success("Already up to date");
     }
@@ -87,7 +91,9 @@ export function UpdateSection({ canUpdate }: UpdateSectionProps) {
     if (!updateStatus?.relay?.updateAvailable || !updateStatus.relay.latestVersion) return;
     const ok = await confirm({
       title: "Update Relay Pool",
-      description: `Update the Relay Pool from ${updateStatus.relay.currentVersion} to ${updateStatus.relay.latestVersion}? Multi-host pools drain and verify one instance at a time. A single-host pool has a short maintenance interruption.`,
+      description: isRelayPoolCatchUp(updateStatus.relay)
+        ? `Update the relays that run an older release to ${updateStatus.relay.latestVersion}, the release of the Relay Pool? They drain and verify one at a time; relays already on it are left as they are.`
+        : `Update the Relay Pool from ${updateStatus.relay.currentVersion} to ${updateStatus.relay.latestVersion}? Multi-host pools drain and verify one instance at a time. A single-host pool has a short maintenance interruption.`,
       confirmLabel: "Update",
     });
     if (!ok) return;
@@ -134,6 +140,7 @@ export function UpdateSection({ canUpdate }: UpdateSectionProps) {
   const relayUpdateAvailable = Boolean(
     updateStatus?.relay?.updateAvailable && updateStatus.relay.latestVersion && !relayRolloutRunning
   );
+  const relayCatchUp = relayUpdateAvailable && Boolean(updateStatus && isRelayPoolCatchUp(updateStatus.relay));
   const showRelayPanel = relayUpdateAvailable || relayOperationAbandonable;
   const anyUpdateAvailable = opfieldUpdateAvailable || relayUpdateAvailable;
   const activeReleaseNotes =
@@ -211,8 +218,10 @@ export function UpdateSection({ canUpdate }: UpdateSectionProps) {
             </span>
           }
           description={
-            relayUpdateAvailable
-              ? "A signed Relay release is ready for a one-instance-at-a-time rollout"
+            relayCatchUp
+              ? "Some relays run an older release than the Relay Pool"
+              : relayUpdateAvailable
+                ? "A signed Relay release is ready for a one-instance-at-a-time rollout"
               : relayRolloutRunning
                 ? "Relays update one at a time while Opfield stays usable"
                 : "A Relay Pool rollout has not finished"
@@ -258,7 +267,11 @@ export function UpdateSection({ canUpdate }: UpdateSectionProps) {
             {relayUpdateAvailable && (
               <DetailRow
                 label="Relay Pool"
-                value={`${updateStatus?.relay.currentVersion} → ${updateStatus?.relay.latestVersion}`}
+                value={
+                  relayCatchUp
+                    ? `Relays behind are updated to ${updateStatus?.relay.latestVersion}`
+                    : `${updateStatus?.relay.currentVersion} → ${updateStatus?.relay.latestVersion}`
+                }
               />
             )}
             {relayOperation && (
@@ -332,6 +345,15 @@ export function UpdateSection({ canUpdate }: UpdateSectionProps) {
       </Dialog>
     </>
   );
+}
+
+/**
+ * The Relay Pool update brings relays behind the pool to the release it already runs (a relay node installed with an
+ * older release, or one skipped while offline), not to a new release.
+ */
+export function isRelayPoolCatchUp(relay: { currentVersion: string; latestVersion: string | null }): boolean {
+  const version = (value: string) => value.replace(/^v/, "");
+  return relay.latestVersion !== null && version(relay.latestVersion) === version(relay.currentVersion);
 }
 
 function ReleaseNotesBody({
