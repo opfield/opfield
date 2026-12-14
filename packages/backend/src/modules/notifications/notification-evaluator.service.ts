@@ -383,7 +383,9 @@ export class NotificationEvaluatorService {
     this.maintenanceInterval = null;
     this.maintenanceDebounce = null;
     await Promise.allSettled([...this.activeHandlers, ...(this.maintenanceRun ? [this.maintenanceRun] : [])]);
-    // Queued deliveries are durable; waiting only lets in-flight sends record their outcome.
+    // Queued deliveries are durable; waiting only lets in-flight sends record their outcome. Alert groups still
+    // waiting go out now.
+    this.dispatcherService.flushAlertGroups?.();
     await Promise.allSettled([...this.activeDeliveries]);
   }
 

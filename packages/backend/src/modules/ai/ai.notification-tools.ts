@@ -257,6 +257,9 @@ export async function executeNotificationTool(
           signingSecret: a.signingSecret,
           signingHeader: a.signingHeader,
           headers: a.headers,
+          groupAlerts: a.groupAlerts,
+          groupWaitSeconds: a.groupWaitSeconds,
+          groupMaxAlerts: a.groupMaxAlerts,
           folderId: a.folderId,
         })
       );
@@ -279,6 +282,9 @@ export async function executeNotificationTool(
             signingSecret: a.signingSecret,
             signingHeader: a.signingHeader,
             headers: a.headers,
+            groupAlerts: a.groupAlerts,
+            groupWaitSeconds: a.groupWaitSeconds,
+            groupMaxAlerts: a.groupMaxAlerts,
           })
         ),
         user.id

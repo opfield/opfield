@@ -15,6 +15,7 @@ import {
   type OutboundWebhookFetchOptions,
   type OutboundWebhookFetchResponse,
 } from '@/modules/settings/outbound-webhook-request.js';
+import { alertGroupMessages, alertGroupWaitMs } from './notification-alert-groups.js';
 import { foldedUnder } from './notification-folding.js';
 import { buildTemplateContext, type NotificationEvent, renderTemplate } from './notification-templates.js';
 import { type NotificationWebhookService, redactWebhookUrl } from './notification-webhook.service.js';
@@ -39,6 +40,10 @@ const MAX_INLINE_RATE_LIMIT_WAITS = 3;
 const DEFAULT_RATE_LIMIT_WAIT_MS = 30_000;
 /** Deliveries one drain sends before it yields; the retry job continues. */
 const MAX_DELIVERIES_PER_DRAIN = 100;
+/** A group waiting this long or longer waits in steps, so the drain keeps its webhook lease. */
+const ALERT_GROUP_WAIT_STEP_MS = 20_000;
+/** Alerts of a group read from the head of a queue at a time. */
+const ALERT_GROUP_SCAN = 500;
 /** Deliveries still to send: queued by the outbox, or waiting for their webhook. */
 export const OPEN_DELIVERY_STATUSES = ['pending', 'retrying'] as const;
 
@@ -145,6 +150,10 @@ export type DispatchWebhook = {
 export { fetchWithPinnedAddress } from '@/modules/settings/outbound-webhook-request.js';
 
 export class NotificationDispatcherService {
+  /** Set at shutdown: alert groups still waiting go out now, and new ones do not wait. */
+  private alertGroupsFlushed = false;
+  private readonly alertGroupFlush = new AbortController();
+
   constructor(
     private db: DrizzleClient,
     private webhookService: NotificationWebhookService,
@@ -414,7 +423,7 @@ export class NotificationDispatcherService {
         await this.expireStaleDeliveries(webhookId);
         // The queue waited because the webhook could not be reached (not for a rate limit): its backlog is late.
         let backlogAfterOutage: boolean | null = null;
-        for (let sent = 0; sent < MAX_DELIVERIES_PER_DRAIN; sent++) {
+        for (let sent = 0; sent < MAX_DELIVERIES_PER_DRAIN; ) {
           // Renewing the lease also reads the webhook as it is configured now.
           const webhook = await this.renewWebhookLease(webhookId, token);
           if (!webhook) return;
@@ -431,7 +440,11 @@ export class NotificationDispatcherService {
             .orderBy(asc(notificationDeliveryLog.seq))
             .limit(1);
           if (!delivery) break;
-          if ((await this.deliverHead(webhook, delivery, backlogAfterOutage)) === 'stop') return;
+          const outcome = webhook.groupAlerts
+            ? await this.deliverAlertGroup(webhook, delivery, backlogAfterOutage)
+            : await this.deliverHead(webhook, delivery, backlogAfterOutage);
+          if (outcome === 'stop') return;
+          if (outcome !== 'waited') sent++;
         }
       } finally {
         await this.db
@@ -442,6 +455,129 @@ export class NotificationDispatcherService {
       // A delivery committed while this sender was finishing found the lease taken; take it along now.
       if (!(await this.hasQueuedDeliveries(webhookId))) return;
     }
+  }
+
+  /** Shutdown: alert groups still waiting go out now instead of at the end of their wait. */
+  flushAlertGroups(): void {
+    this.alertGroupsFlushed = true;
+    this.alertGroupFlush.abort();
+  }
+
+  /**
+   * Send the head of a grouping webhook's queue. An alert notification waits for the others of its rule in the same
+   * state (see notification-alert-groups.ts), then they go out together, the head's message first; each delivery row
+   * keeps its own body and gets the outcome of the message it went out in. 'waited': nothing was sent yet.
+   */
+  private async deliverAlertGroup(
+    webhook: WebhookRow,
+    head: DeliveryRow,
+    backlogAfterOutage: boolean
+  ): Promise<'continue' | 'stop' | 'waited'> {
+    if (!head.alertStateId || head.requestMethod === 'GET' || !head.eventType.startsWith('alert.')) {
+      return this.deliverHead(webhook, head, backlogAfterOutage);
+    }
+    const queue = await this.db
+      .select({
+        delivery: notificationDeliveryLog,
+        ruleId: notificationAlertStates.ruleId,
+        ageMs: sql<number>`extract(epoch from (now() - ${notificationDeliveryLog.createdAt})) * 1000`.mapWith(Number),
+      })
+      .from(notificationDeliveryLog)
+      .leftJoin(notificationAlertStates, eq(notificationAlertStates.id, notificationDeliveryLog.alertStateId))
+      .where(
+        and(
+          eq(notificationDeliveryLog.webhookId, webhook.id),
+          inArray(notificationDeliveryLog.status, [...OPEN_DELIVERY_STATUSES])
+        )
+      )
+      .orderBy(asc(notificationDeliveryLog.seq))
+      .limit(ALERT_GROUP_SCAN);
+    const ruleId = queue.find((row) => row.delivery.id === head.id)?.ruleId;
+    // The group: the alerts of the head's rule in its state, in queue order. An alert with an earlier notification
+    // still queued outside the group stays behind it, so its own notifications keep their order.
+    const group: typeof queue = [];
+    const heldBack = new Set<string>();
+    for (const row of queue) {
+      const { delivery } = row;
+      const joins =
+        delivery.id === head.id ||
+        (!!ruleId &&
+          row.ruleId === ruleId &&
+          delivery.eventType === head.eventType &&
+          delivery.requestUrl === head.requestUrl &&
+          delivery.requestMethod === head.requestMethod &&
+          !!delivery.alertStateId &&
+          !heldBack.has(delivery.alertStateId));
+      if (delivery.alertStateId) heldBack.add(delivery.alertStateId);
+      if (!joins) continue;
+      if (delivery.id !== head.id) {
+        const superseded = await this.supersededReason(webhook.id, delivery, backlogAfterOutage);
+        if (superseded) {
+          await this.closeDelivery(superseded.ids, 'superseded', superseded.reason);
+          continue;
+        }
+      }
+      group.push(row);
+    }
+    if (group.length === 0) return 'continue';
+
+    // A group sent before (its target could not be reached, or asked to wait) does not wait again.
+    if (!this.alertGroupsFlushed && group.every((row) => row.delivery.attempt === 0)) {
+      const waitMs = alertGroupWaitMs(
+        webhook.groupWaitSeconds,
+        Math.max(...group.map((row) => row.ageMs)),
+        Math.min(...group.map((row) => row.ageMs))
+      );
+      if (waitMs > 0) {
+        await sleep(Math.min(waitMs, ALERT_GROUP_WAIT_STEP_MS), undefined, {
+          signal: this.alertGroupFlush.signal,
+        }).catch(() => undefined);
+        return 'waited';
+      }
+    }
+
+    const messages = alertGroupMessages(
+      webhook.url,
+      group.map((row) => row.delivery.requestBody ?? ''),
+      webhook.groupMaxAlerts
+    );
+    if (!messages) return this.deliverHead(webhook, head, backlogAfterOutage);
+    for (const message of messages) {
+      const [first, ...rest] = message.indices.map((i) => group[i]!.delivery);
+      const outcome = await this.deliverHead(webhook, { ...first!, requestBody: message.body }, backlogAfterOutage);
+      if (rest.length > 0) {
+        const [sent] = await this.db
+          .select()
+          .from(notificationDeliveryLog)
+          .where(eq(notificationDeliveryLog.id, first!.id))
+          .limit(1);
+        if (sent && sent.status !== 'superseded') {
+          await this.db
+            .update(notificationDeliveryLog)
+            .set({
+              attempt: sent.attempt,
+              responseStatus: sent.responseStatus,
+              responseBody: sent.responseBody,
+              responseTimeMs: sent.responseTimeMs,
+              status: sent.status,
+              error: sent.error,
+              nextRetryAt: sent.nextRetryAt,
+              completedAt: sent.completedAt,
+            })
+            .where(
+              and(
+                inArray(
+                  notificationDeliveryLog.id,
+                  rest.map((delivery) => delivery.id)
+                ),
+                inArray(notificationDeliveryLog.status, [...OPEN_DELIVERY_STATUSES])
+              )
+            );
+        }
+      }
+      if (outcome === 'stop') return 'stop';
+    }
+    return 'continue';
   }
 
   private async claimWebhook(webhookId: string, token: string): Promise<boolean> {
