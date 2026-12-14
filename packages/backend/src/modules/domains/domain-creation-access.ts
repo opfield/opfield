@@ -58,26 +58,45 @@ interface NamedNginxNode {
   id: string;
   hostname: string;
   displayName: string | null;
+  /** The node's connection state (`online`, `offline`, `pending`, `error`), when known. */
+  status?: string | null;
 }
 
 const LISTED_NODES_IN_MESSAGE = 10;
 
-/** The DOMAIN_NGINX_NODE_REQUIRED refusal: several ingress nodes qualify, so the caller must name one. */
+/**
+ * The DOMAIN_NGINX_NODE_REQUIRED refusal: several ingress nodes qualify, so the caller must name one. Each node
+ * carries its state, online nodes first: a node that is offline now still takes the domain, but serves it only
+ * once it is back.
+ */
 export function domainNginxNodeRequiredError(eligibleNodes: readonly NamedNginxNode[]): AppError {
-  const nodes = eligibleNodes.map((node) => ({ id: node.id, displayName: node.displayName, hostname: node.hostname }));
+  const nodes = eligibleNodes
+    .map((node) => ({
+      id: node.id,
+      displayName: node.displayName,
+      hostname: node.hostname,
+      ...(node.status ? { status: node.status } : {}),
+    }))
+    .sort((a, b) => Number(b.status === 'online') - Number(a.status === 'online'));
   const listed = nodes
     .slice(0, LISTED_NODES_IN_MESSAGE)
-    .map((node) =>
-      node.displayName && node.displayName !== node.hostname
-        ? `${node.displayName} (${node.hostname}): ${node.id}`
-        : `${node.hostname}: ${node.id}`
-    )
+    .map((node) => {
+      const name =
+        node.displayName && node.displayName !== node.hostname
+          ? `${node.displayName} (${node.hostname})`
+          : node.hostname;
+      const state = node.status && node.status !== 'online' ? ` [${node.status}]` : '';
+      return `${name}: ${node.id}${state}`;
+    })
     .join('; ');
   const more = nodes.length > LISTED_NODES_IN_MESSAGE ? `; and ${nodes.length - LISTED_NODES_IN_MESSAGE} more` : '';
+  const known = nodes.filter((node) => node.status).length;
+  const online = nodes.filter((node) => node.status === 'online').length;
+  const onlineNote = known ? `, ${online} of them online` : '';
   return new AppError(
     409,
     'DOMAIN_NGINX_NODE_REQUIRED',
-    `nginxNodeId is required: ${nodes.length} Nginx ingress nodes with a public address can serve this domain. Pass nginxNodeId with one of: ${listed}${more}`,
+    `nginxNodeId is required: ${nodes.length} Nginx ingress nodes with a public address can take this domain${onlineNote}. Pass nginxNodeId with one of: ${listed}${more}`,
     { eligibleNodes: nodes }
   );
 }

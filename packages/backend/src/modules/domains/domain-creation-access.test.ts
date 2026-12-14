@@ -3,6 +3,7 @@ import {
   assertDomainIngressMoveAccess,
   canPickDomainNginxNode,
   domainNginxNodeOptionsForScopes,
+  domainNginxNodeRequiredError,
   resolveDomainCreationNginxNodeId,
 } from './domain-creation-access.js';
 
@@ -119,5 +120,30 @@ describe('resolveDomainCreationNginxNodeId', () => {
         ],
       },
     });
+  });
+});
+
+describe('domainNginxNodeRequiredError', () => {
+  it('names the state of each node and lists online nodes first', () => {
+    const error = domainNginxNodeRequiredError([
+      { id: 'node-a', hostname: 'edge-a', displayName: null, status: 'offline' },
+      { id: 'node-b', hostname: 'edge-b', displayName: 'Edge B', status: 'online' },
+      { id: 'node-c', hostname: 'edge-c', displayName: null, status: 'pending' },
+    ]);
+    expect(error).toMatchObject({
+      statusCode: 409,
+      code: 'DOMAIN_NGINX_NODE_REQUIRED',
+      details: {
+        eligibleNodes: [
+          { id: 'node-b', status: 'online' },
+          { id: 'node-a', status: 'offline' },
+          { id: 'node-c', status: 'pending' },
+        ],
+      },
+    });
+    expect(error.message).toContain(
+      '3 Nginx ingress nodes with a public address can take this domain, 1 of them online'
+    );
+    expect(error.message).toContain('Edge B (edge-b): node-b; edge-a: node-a [offline]; edge-c: node-c [pending]');
   });
 });

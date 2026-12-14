@@ -74,6 +74,7 @@ function setup() {
         hostname: 'edge',
         displayName: null,
         appearanceColor: null,
+        status: 'online',
         effectiveAddress: '203.0.113.10',
         effectiveAddresses: ['203.0.113.10'],
       },
