@@ -131,7 +131,7 @@ export class EnvironmentSettingsService {
     if (existing) return false;
     // Refuse values this release would not accept, as before; only the given ones are stored.
     // Rate limits outside this release's bounds are used as raised or lowered to them, as on every read.
-    const next = EnvironmentSettingsSchema.parse({
+    EnvironmentSettingsSchema.parse({
       rateLimits: boundedRateLimits(
         { ...DEFAULT_ENVIRONMENT_SETTINGS.rateLimits, ...overrides.rateLimits },
         'imported'
