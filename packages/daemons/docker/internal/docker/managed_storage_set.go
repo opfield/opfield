@@ -74,6 +74,10 @@ type managedStorageSetCommand struct {
 	// ImageMove: recreate this member's containers on the daemon's pinned
 	// image (a copy only; managed_storage_set_image_move.go).
 	ImageMove bool `json:"imageMove,omitempty"`
+	// MeshSecurity: the set's secret for write tokens and mutual TLS between
+	// the members (managed_storage_set_mesh_security.go); Opfield sends it once
+	// every member's daemon can apply it.
+	MeshSecurity *managedStorageMeshSecurity `json:"meshSecurity,omitempty"`
 }
 
 type managedStorageSetMember struct {
@@ -112,6 +116,9 @@ func validateSeaweedFSSetCommand(input managedStorageCommand, creating bool) err
 	}
 	if !self {
 		return errors.New("the member must be listed among the set's members")
+	}
+	if err := validateSeaweedFSMeshSecurity(set.MeshSecurity); err != nil {
+		return err
 	}
 	if input.FTP != nil || input.SFTP != nil || input.PeerBindAddress != "" || len(input.Members) > 0 {
 		return errors.New("a SeaweedFS set member takes no FTP, SFTP, peer address or MinIO members")
@@ -264,6 +271,19 @@ func (m *managedStorageManager) stageSeaweedFSSet(record managedStorageRecord, i
 	}
 	if keptErr == nil && seaweedfsFilerKeyPattern.Match(keptSecurity) {
 		if err := m.writeRuntimeFile(securityPath, keptSecurity); err != nil {
+			return "", err
+		}
+	}
+	if input.Set != nil && input.Set.MeshSecurity != nil {
+		current, err := os.ReadFile(securityPath)
+		if err != nil {
+			return "", err
+		}
+		security, _, err := m.stageSeaweedFSMeshSecurity(configDir, current, record.Set.MemberID, *input.Set.MeshSecurity)
+		if err != nil {
+			return "", err
+		}
+		if err := m.writeRuntimeFile(securityPath, security); err != nil {
 			return "", err
 		}
 	}
@@ -808,7 +828,9 @@ func (m *managedStorageManager) seaweedfsSetEngineDir(id string, index uint32) s
 
 // updateSetMember applies an update to a member: resources, a larger disk
 // (the volume server is recreated for its sizing flags), TLS material or root
-// credentials (the filer restarts), and the set's members (mesh and hosts).
+// credentials (the filer restarts), the set's mesh security (the volume
+// server and filer restart and the primary's master starts again through a
+// promotion once it is turned on), and the set's members (mesh and hosts).
 // The member runtime is held while containers are replaced.
 func (m *managedStorageManager) updateSetMember(ctx context.Context, record *managedStorageRecord, input managedStorageCommand) error {
 	set := managedStorageSetCommand{SetID: record.Set.SetID, MemberID: record.Set.MemberID, MemberIndex: record.Set.MemberIndex}
@@ -865,7 +887,14 @@ func (m *managedStorageManager) updateSetMember(ctx context.Context, record *man
 			return fmt.Errorf("update the SeaweedFS %s resources: %w", role, err)
 		}
 	}
-	restartFiler := false
+	restartFiler, restartMesh := false, false
+	if input.Set != nil && input.Set.MeshSecurity != nil {
+		changed, err := m.restageSeaweedFSMeshSecurity(*record, *input.Set.MeshSecurity)
+		if err != nil {
+			return err
+		}
+		restartMesh = changed
+	}
 	if input.TLS != nil {
 		if !record.TLSEnabled {
 			return errors.New("enabling TLS on existing SeaweedFS storage requires recreation")
@@ -898,7 +927,11 @@ func (m *managedStorageManager) updateSetMember(ctx context.Context, record *man
 			return err
 		}
 	}
-	if restartFiler {
+	if restartMesh {
+		if err := m.restartSetMemberForMeshSecurity(ctx, *record); err != nil {
+			return err
+		}
+	} else if restartFiler {
 		filer := seaweedfsSetContainerName(record.namePrefix(), record.ID, set.MemberIndex, swha.RoleFiler)
 		if err := m.client.StopContainer(ctx, filer, 20); err != nil && !isNotFoundErr(err) {
 			return err

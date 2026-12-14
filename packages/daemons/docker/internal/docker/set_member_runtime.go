@@ -242,7 +242,8 @@ func (p *DockerPlugin) setMemberCapabilities() []string {
 		return nil
 	}
 	capabilities := []string{managedAvailabilityMemberCapability, managedAvailabilityMemberLifecycleCapability,
-		managedAvailabilityBackupSourceCapability, managedAvailabilitySeaweedFSImageMoveCapability}
+		managedAvailabilityBackupSourceCapability, managedAvailabilitySeaweedFSImageMoveCapability,
+		managedAvailabilitySeaweedFSMeshSecurityCapability}
 	for _, engine := range setMemberEngineNames() {
 		// Opfield's preflight requires the set's engine on every member node.
 		capabilities = append(capabilities, "managed_availability_"+engine+"_v1")
