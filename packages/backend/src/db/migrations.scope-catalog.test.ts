@@ -5,6 +5,8 @@ import { LEGACY_INSTALL_DIR_NAME } from '@/lib/legacy-compat.js';
 import {
   MIGRATION_0200_RETIRED_SCOPES,
   MIGRATION_0294_MERGED_SCOPES,
+  OAUTH_CONSENT_GATED_MERGES,
+  withDelegatedRetiredScopeReplacements,
   withRetiredScopeReplacements,
 } from '@/lib/scopes-aliases.js';
 
@@ -160,9 +162,10 @@ describe('0294 scope catalog merge migration', () => {
   it('keeps the merged names on grants and rewrites only pending required-scope lists', () => {
     const migration = readMigration(MERGE_TAG);
     for (const [table, column, keepRetired] of SCOPE_COLUMNS) {
+      const delegated = table.startsWith('oauth_');
       expect(migration, `${table}.${column}`).toContain(`UPDATE "${table}"`);
       expect(migration, `${table}.${column}`).toContain(
-        `"${column}" IS DISTINCT FROM opfield_scope_catalog_merge_0294("${column}", ${keepRetired})`
+        `"${column}" IS DISTINCT FROM opfield_scope_catalog_merge_0294("${column}", ${keepRetired}, ${delegated})`
       );
     }
     expect(migration).toContain('WHERE matched.old_scope IS NULL OR keep_retired');
@@ -170,10 +173,22 @@ describe('0294 scope catalog merge migration', () => {
     expect(migration).toContain('retired.new_scope || substr(matched.scope, length(matched.old_scope) + 1)');
     expect(migration).toContain('ORDER BY length(candidate.old_scope) DESC');
     expect(migration).toContain(`WHERE "status" IN ('created', 'pending_approval', 'approved', 'running')`);
-    expect(migration).toContain('DROP FUNCTION opfield_scope_catalog_merge_0294(jsonb, boolean);');
+    expect(migration).toContain('DROP FUNCTION opfield_scope_catalog_merge_0294(jsonb, boolean, boolean);');
     expect(migration).not.toMatch(/LIKE|DELETE FROM|DROP TABLE|ALTER TABLE/i);
     // No companion grants: the only additions are the replacements themselves.
     expect(migration).not.toContain('additions');
+  });
+
+  it('gives OAuth credentials no target that needs consent the merged name did not', () => {
+    const migration = readMigration(MERGE_TAG);
+    const gated = migration.slice(
+      migration.indexOf('consent_gated(old_scope) AS ('),
+      migration.indexOf('entries AS (')
+    );
+    expect([...gated.matchAll(/\('([^']+)'\)/g)].map(([, name]) => name)).toEqual([...OAUTH_CONSENT_GATED_MERGES]);
+    expect(migration).toContain(
+      'AND NOT (delegated AND matched.old_scope IN (SELECT consent_gated.old_scope FROM consent_gated))'
+    );
   });
 
   it('matches the TypeScript conversion used at startup', () => {
@@ -183,5 +198,7 @@ describe('0294 scope catalog merge migration', () => {
       'nodes:manage:n1',
       'integrations:git:use:c1/project/7',
     ]);
+    // OAuth credentials (delegated: true in the migration) keep the gated name without its target.
+    expect(withDelegatedRetiredScopeReplacements(stored)).toEqual([...stored, 'integrations:git:use:c1/project/7']);
   });
 });

@@ -15,17 +15,19 @@ export interface PersistedScopeChanges {
   groupIds: string[];
 }
 
-// Every stored grant: user and group permissions, API tokens and every OAuth/MCP credential stage.
-const scopeTables = (): Array<{ table: any; columns: Record<string, any>; touch?: boolean }> => [
+// Every stored grant: user and group permissions, API tokens and every OAuth/MCP credential stage (delegated: what a
+// client was given with the user's consent).
+const scopeTables = (): Array<{ table: any; columns: Record<string, any>; touch?: boolean; delegated?: boolean }> => [
   { table: permissionGroups, columns: { scopes: permissionGroups.scopes }, touch: true },
   { table: users, columns: { additionalScopes: users.additionalScopes }, touch: true },
   { table: apiTokens, columns: { scopes: apiTokens.scopes } },
   {
     table: oauthAuthorizationCodes,
     columns: { scopes: oauthAuthorizationCodes.scopes, requestedScopes: oauthAuthorizationCodes.requestedScopes },
+    delegated: true,
   },
-  { table: oauthRefreshTokens, columns: { scopes: oauthRefreshTokens.scopes } },
-  { table: oauthAccessTokens, columns: { scopes: oauthAccessTokens.scopes } },
+  { table: oauthRefreshTokens, columns: { scopes: oauthRefreshTokens.scopes }, delegated: true },
+  { table: oauthAccessTokens, columns: { scopes: oauthAccessTokens.scopes }, delegated: true },
 ];
 
 /** The distinct stored scopes whose qualifier contains a UUID, the only ones that can name a resource row. */
@@ -62,12 +64,14 @@ export async function rewritePersistedScopes(
 
 /**
  * Rewrite every stored scope list holding one of `bases`, bare or with any qualifier (`<base>:<suffix>`). Rows are
- * locked while they are rewritten, like `rewritePersistedScopes`.
+ * locked while they are rewritten, like `rewritePersistedScopes`. OAuth/MCP credentials use `delegatedRewrite` when
+ * one is given.
  */
 export async function rewritePersistedScopesNaming(
   tx: DrizzleExecutor,
   bases: readonly string[],
-  rewrite: (scopes: readonly string[]) => string[]
+  rewrite: (scopes: readonly string[]) => string[],
+  delegatedRewrite: (scopes: readonly string[]) => string[] = rewrite
 ): Promise<PersistedScopeChanges> {
   if (bases.length === 0) return { userIds: [], groupIds: [] };
   const baseArray = textArray(bases);
@@ -76,7 +80,8 @@ export async function rewritePersistedScopesNaming(
     (column) =>
       sql`exists (select 1 from jsonb_array_elements_text(${column}) as stored(scope), unnest(${baseArray}) as named(base)
         where stored.scope = named.base or starts_with(stored.scope, named.base || ':'))`,
-    rewrite
+    rewrite,
+    delegatedRewrite
   );
 }
 
@@ -90,10 +95,12 @@ function textArray(values: readonly string[]): SQL {
 async function rewriteMatchingScopes(
   tx: DrizzleExecutor,
   matches: (column: any) => SQL,
-  rewrite: (scopes: readonly string[]) => string[]
+  grantRewrite: (scopes: readonly string[]) => string[],
+  delegatedRewrite: (scopes: readonly string[]) => string[] = grantRewrite
 ): Promise<PersistedScopeChanges> {
   const changes: PersistedScopeChanges = { userIds: [], groupIds: [] };
-  for (const { table, columns, touch } of scopeTables()) {
+  for (const { table, columns, touch, delegated } of scopeTables()) {
+    const rewrite = delegated ? delegatedRewrite : grantRewrite;
     const keys = Object.keys(columns);
     const rows: Array<Record<string, any>> = await (tx as any)
       .select({ id: table.id, ...columns })

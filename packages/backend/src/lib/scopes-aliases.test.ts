@@ -8,12 +8,16 @@ import {
   isMigration0200RetiredScope,
   isValidBaseScope,
   isValidInboundScope,
+  MANUAL_APPROVAL_SCOPE_SET,
   MIGRATION_0200_KEPT_ADDITIONS,
   MIGRATION_0200_RETIRED_SCOPES,
   MIGRATION_0294_MERGED_SCOPES,
+  OAUTH_CONSENT_GATED_MERGES,
   RETIRED_SCOPE_REPLACEMENTS,
   replaceRetiredScopes,
   retiredScopeBase,
+  withDelegatedMigration0200Conversion,
+  withDelegatedRetiredScopeReplacements,
   withMigration0200Conversion,
   withoutRetiredScopes,
   withRetiredScopeReplacements,
@@ -145,6 +149,40 @@ describe('retired scope aliases', () => {
       'docker:volumes:create:node-1',
     ];
     expect(withRetiredScopeReplacements(stored)).toEqual(stored);
+  });
+
+  it('gives OAuth credentials no merged target that needs consent the old name did not', () => {
+    const merged = OAUTH_CONSENT_GATED_MERGES.map((name) => [name, MIGRATION_0294_MERGED_SCOPES[name]] as const);
+    expect(merged.map(([, targets]) => targets.length)).toEqual(OAUTH_CONSENT_GATED_MERGES.map(() => 1));
+    for (const [name, [target]] of merged) {
+      expect(MANUAL_APPROVAL_SCOPE_SET.has(target!), target).toBe(true);
+      expect(MANUAL_APPROVAL_SCOPE_SET.has(name), name).toBe(false);
+    }
+    const stored = [
+      'nodes:rename',
+      `nodes:lock:${NODE_ID}`,
+      `admin:users:folders:manage:${FOLDER}`,
+      'logs:tokens:delete',
+      'domains:folders:manage',
+      'integrations:gitlab:repo:read',
+    ];
+    // Users, groups and API tokens gain every target.
+    expect(withRetiredScopeReplacements(stored)).toEqual([
+      ...stored,
+      'nodes:manage',
+      `nodes:manage:${NODE_ID}`,
+      `admin:users:${FOLDER}`,
+      'logs:tokens:manage',
+      'domains:edit',
+      'integrations:git:repo:read',
+    ]);
+    // OAuth credentials keep the gated names, which grant nothing, and gain only the other targets.
+    const delegated = withDelegatedRetiredScopeReplacements(stored);
+    expect(delegated).toEqual([...stored, 'domains:edit', 'integrations:git:repo:read']);
+    expect(hasScope(canonicalizeScopes(delegated), 'nodes:manage')).toBe(false);
+    expect(hasScope(canonicalizeScopes(delegated), 'logs:tokens:manage')).toBe(false);
+    // After a rollback before v2.11 as well.
+    expect(withDelegatedMigration0200Conversion(stored)).toEqual(delegated);
   });
 
   it('gives the non-Git 0200 additions again after a rollback before v2.11, never the Git ones', () => {

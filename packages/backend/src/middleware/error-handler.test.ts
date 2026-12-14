@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { AppEnv } from '@/types.js';
-import { AppError, errorHandler } from './error-handler.js';
+import { AppError, errorHandler, OAUTH_REAUTHORIZE_HINT } from './error-handler.js';
 
 function appThrowing(error: unknown) {
   const app = new Hono<AppEnv>();
@@ -123,5 +124,32 @@ describe('errorHandler permission denials', () => {
   it('keeps the message of a caller without a limited grant', async () => {
     const res = await appDenying(['databases:view']).request('/databases', { method: 'POST' });
     expect(await res.json()).toEqual({ code: 'FORBIDDEN', message: DENIED });
+  });
+});
+
+describe('errorHandler missing scope for an OAuth client', () => {
+  function appMissingScope(authType: 'oauth-token' | 'api-token') {
+    const app = new Hono<AppEnv>();
+    app.onError(errorHandler);
+    app.patch('/nodes/n1', (c) => {
+      c.set('effectiveScopes', ['nodes:details']);
+      c.set('authType', authType);
+      throw new HTTPException(403, { message: 'Missing required scope: nodes:manage' });
+    });
+    return app;
+  }
+
+  it('says that authorizing the client again can grant what the account holds', async () => {
+    const res = await appMissingScope('oauth-token').request('/nodes/n1', { method: 'PATCH' });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      code: 'PERMISSION_DENIED',
+      message: `Missing required scope: nodes:manage. ${OAUTH_REAUTHORIZE_HINT}`,
+    });
+  });
+
+  it('keeps the message for an API token', async () => {
+    const res = await appMissingScope('api-token').request('/nodes/n1', { method: 'PATCH' });
+    expect(await res.json()).toEqual({ code: 'PERMISSION_DENIED', message: 'Missing required scope: nodes:manage' });
   });
 });
