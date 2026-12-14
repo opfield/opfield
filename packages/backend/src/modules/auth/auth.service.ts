@@ -46,7 +46,6 @@ import { GeneralSettingsService } from '@/modules/settings/general-settings.serv
 import type { CacheService } from '@/services/cache.service.js';
 import type { SessionService } from '@/services/session.service.js';
 import type { User } from '@/types.js';
-import { isActiveSystemAdmin } from './admin-recovery-link.js';
 import type { AuthSettingsService } from './auth.settings.service.js';
 import { type AvatarStorageService, isStoredAvatarUrl } from './avatar-storage.service.js';
 import { revokeUserCredentials } from './credential-revocation.js';
@@ -516,14 +515,6 @@ export class AuthService {
 
     if (precreatedUser?.oidcSubject?.startsWith(PRECREATED_SUBJECT_PREFIX)) {
       await this.requireVerifiedEmailForNonBootstrap(data);
-      // A system administrator is claimed only with an email the provider verified, whatever the setting says.
-      if (!data.emailVerified && (await isActiveSystemAdmin(this.db, precreatedUser.id))) {
-        throw new AppError(
-          403,
-          'OIDC_EMAIL_NOT_VERIFIED',
-          'This administrator account can only be claimed with an email address your identity provider has verified.'
-        );
-      }
       const previousSubject = precreatedUser.oidcSubject;
       const [claimedUser] = await this.db
         .update(users)

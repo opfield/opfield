@@ -165,6 +165,7 @@ See [.env.example](../.env.example) for the common development values. Runtime-o
 Redis is required infrastructure. Opfield uses it for sessions, cache, and rate limiting; if Redis is unavailable, `/health` returns `503` and Redis-backed rate-limited API/auth/public surfaces fail closed with `RATE_LIMIT_UNAVAILABLE`.
 
 OIDC scopes should normally include `openid email profile`. The `email` scope requests `email` and `email_verified`, but providers differ in whether `email_verified` is present in the ID token and whether it is true by default. Leave **Require verified OIDC email** disabled unless your IdP emits reliable verified-email claims.
+While it is off, the first person to sign in with a pre-created user's email takes over that account, so turn it on when the provider lets people register themselves or set their own email, such as a multi-tenant Entra ID application.
 
 ### GitHub connector OAuth
 

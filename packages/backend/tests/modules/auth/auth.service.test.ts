@@ -1027,35 +1027,7 @@ describe('AuthService OIDC identity binding', () => {
     });
   });
 
-  it('refuses to claim a pre-created system administrator without a verified email, whatever the setting', async () => {
-    const harness = createAuthServiceHarness({
-      authSettings: {
-        oidcAutoCreateUsers: true,
-        oidcDefaultGroupId: 'viewer-group',
-        oidcRequireVerifiedEmail: false,
-      },
-      existingByEmail: dbUser({
-        id: 'user-1',
-        oidcSubject: 'manual:admin@example.com',
-        email: 'admin@example.com',
-        groupId: 'admin-group',
-      }),
-      systemAdmin: true,
-    });
-
-    await expect(
-      harness.loginWithClaims({
-        oidcSubject: 'real-sub',
-        email: 'admin@example.com',
-        emailVerified: false,
-        name: 'Admin',
-        avatarUrl: null,
-      })
-    ).rejects.toMatchObject({ statusCode: 403, code: 'OIDC_EMAIL_NOT_VERIFIED' });
-    expect(harness.updateSet).not.toHaveBeenCalled();
-  });
-
-  it('still claims a pre-created account that is not an administrator without a verified email when the setting is off', async () => {
+  it('claims a pre-created administrator without a verified email when verified-email mode is disabled', async () => {
     const claimedUser = dbUser({ id: 'user-1', oidcSubject: 'real-sub', email: 'user@example.com', name: 'User' });
     const harness = createAuthServiceHarness({
       authSettings: {
@@ -1067,10 +1039,9 @@ describe('AuthService OIDC identity binding', () => {
         id: 'user-1',
         oidcSubject: 'manual:user@example.com',
         email: 'user@example.com',
-        groupId: 'viewer-group',
+        groupId: 'admin-group',
       }),
       updateReturning: claimedUser,
-      systemAdmin: false,
     });
 
     const result = await harness.loginWithClaims({
@@ -1340,8 +1311,6 @@ function createAuthServiceHarness(options: {
   updateReturning?: DbUser;
   insertReturning?: DbUser;
   sessionService?: { createSession: ReturnType<typeof vi.fn> };
-  /** Whether the pre-created account is an active system administrator. */
-  systemAdmin?: boolean;
 }) {
   const updateSet = vi.fn((_: unknown) => ({
     where: vi.fn(() => ({
@@ -1369,11 +1338,6 @@ function createAuthServiceHarness(options: {
     select: vi.fn(() => ({
       from: vi.fn(() => ({
         where: vi.fn().mockResolvedValue([{ count: options.userCount ?? 1 }]),
-        innerJoin: vi.fn(() => ({
-          where: vi.fn(() => ({
-            limit: vi.fn().mockResolvedValue(options.systemAdmin ? [{ id: 'user-1' }] : []),
-          })),
-        })),
       })),
     })),
     update: vi.fn(() => ({

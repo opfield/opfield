@@ -6,7 +6,7 @@ Use \`get_opfield_settings\` before changing control-plane settings and \`update
 ## Sign-in And OAuth
 - oidcAutoCreateUsers controls whether a valid OIDC login may create an Opfield user automatically.
 - oidcDefaultGroupId is the permission group assigned to automatically created users.
-- oidcRequireVerifiedEmail requires the provider to assert a verified email.
+- oidcRequireVerifiedEmail requires the provider to assert a verified email. While it is off, the first person to sign in with a pre-created user's email takes over that account, so turn it on when the provider lets people register themselves or set their own email, such as a multi-tenant Entra ID application.
 - oauthExtendedCallbackCompatibility allows unverified public OAuth clients to use external HTTPS callbacks. Loopback callbacks are the safer default. External callbacks are marked as higher risk in consent.
 - generalSettings.sendInvitationOnUserCreate (off by default, needs verified SMTP) emails every account created in Users, the API or MCP an invitation with a sign-in link; a failed send does not block the account, and the invitation can be sent again from the user's settings.
 - generalSettings.autoAssignCreatedResourcePermissions (on by default) adds view of a created resource, plus the per-resource permissions the creator already holds for it, to the creator's additional permissions. Turning it off affects new resources only.
