@@ -29,6 +29,7 @@ import { ProtectedNodeBadge } from "@/components/nodes/ProtectedNodeBadge";
 import { TokenArgumentInstallCommand } from "@/components/nodes/TokenArgumentInstallCommand";
 import { UnreleasedInstallerNote } from "@/components/nodes/UnreleasedInstallerNote";
 import { RelayPortDialog } from "@/components/relays/RelayPortDialog";
+import { RelayTrustClassSelect } from "@/components/relays/RelayTrustClassSelect";
 import { WitnessHostingToggle } from "@/components/relays/WitnessHostingToggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -222,6 +223,9 @@ export function RelaySettingsSection({ canEdit }: { canEdit: boolean }) {
   const [hardPressurePercent, setHardPressurePercent] = useState(
     initialRelay?.hardPressurePercent ?? 95
   );
+  const [streamAuthEnforced, setStreamAuthEnforced] = useState(
+    initialRelay?.streamAuthEnforced ?? false
+  );
   const [saving, setSaving] = useState(false);
   // The pool action in flight (for example "rebalance" or "drain:<id>"); every
   // pool action stays disabled while one runs, the started one shows progress.
@@ -274,6 +278,7 @@ export function RelaySettingsSection({ canEdit }: { canEdit: boolean }) {
     );
     setDatabaseReservePercent(nextSettings.generalSettings.relay?.databaseReservePercent ?? 20);
     setHardPressurePercent(nextSettings.generalSettings.relay?.hardPressurePercent ?? 95);
+    setStreamAuthEnforced(nextSettings.generalSettings.relay?.streamAuthEnforced ?? false);
   }, [recordStatus]);
 
   useEffect(() => {
@@ -329,6 +334,7 @@ export function RelaySettingsSection({ canEdit }: { canEdit: boolean }) {
             proxyTargetPressurePercent,
             databaseReservePercent,
             hardPressurePercent,
+            streamAuthEnforced,
           },
         },
       });
@@ -536,6 +542,7 @@ export function RelaySettingsSection({ canEdit }: { canEdit: boolean }) {
     proxyTargetPressurePercent !== (persistedRelay?.proxyTargetPressurePercent ?? 70) ||
     databaseReservePercent !== (persistedRelay?.databaseReservePercent ?? 20) ||
     hardPressurePercent !== (persistedRelay?.hardPressurePercent ?? 95) ||
+    streamAuthEnforced !== (persistedRelay?.streamAuthEnforced ?? false) ||
     grantTtlHours !== settings.generalSettings.relayGrantTtlHours ||
     policyLeaseHours !== settings.generalSettings.relayPolicyLeaseHours ||
     autoRecovery !== settings.generalSettings.relayAutoRecovery;
@@ -681,6 +688,22 @@ export function RelaySettingsSection({ canEdit }: { canEdit: boolean }) {
       header: "Witnesses",
       render: (row) => (
         <WitnessHostingToggle
+          instance={row}
+          canEdit={canEdit}
+          onChanged={() => {
+            void api
+              .getRelayStatus()
+              .then(recordStatus)
+              .catch(() => undefined);
+          }}
+        />
+      ),
+    },
+    {
+      id: "trustClass",
+      header: "Run by",
+      render: (row) => (
+        <RelayTrustClassSelect
           instance={row}
           canEdit={canEdit}
           onChanged={() => {
@@ -1229,6 +1252,17 @@ export function RelaySettingsSection({ canEdit }: { canEdit: boolean }) {
           help="Lets Opfield restart or repair an unhealthy managed relay automatically. Recovery is bounded to three attempts to avoid an endless restart loop."
         >
           <Switch checked={autoRecovery} onChange={setAutoRecovery} disabled={!canEdit || saving} />
+        </SettingsControlRow>
+        <SettingsControlRow
+          title="Require authenticated tunnels"
+          description="Endpoints refuse tunnels whose source does not prove itself. Older nodes and routes that cannot resume are refused while this is on."
+          help="Updated nodes authenticate their tunnels whenever both sides support it. This setting makes the endpoints of updated nodes refuse the rest: update every node first."
+        >
+          <Switch
+            checked={streamAuthEnforced}
+            onChange={setStreamAuthEnforced}
+            disabled={!canEdit || saving}
+          />
         </SettingsControlRow>
       </PanelShell>
 

@@ -177,7 +177,7 @@ const OPERATION_POLICIES: Record<string, Record<string, AIToolOperationPolicy>> 
   }),
   manage_relay_pool: operationPolicies({
     read: ['get', 'local_policy_trust_status'],
-    update: ['reenroll_instance', 'set_witness_hosting'],
+    update: ['reenroll_instance', 'set_witness_hosting', 'set_trust_class'],
     execute: [
       'retry_recovery',
       'rebalance',

@@ -315,18 +315,19 @@ export class RelayTunnelHost {
    */
   async bindResumable(
     slotId: string,
-    config: { routeId: string; keyId: string; key: Buffer; halfCloseTimeoutMs?: number },
+    config: { routeId: string; keyId: string; key: Buffer; halfCloseTimeoutMs?: number; authenticate?: boolean },
     dial: RemoteDialer
   ): Promise<void> {
     const dialId = this.nextDialId++;
     this.dials.set(dialId, dial);
     const wire: WireResumeConfig = { routeId: config.routeId, keyId: config.keyId, key: config.key };
     if (config.halfCloseTimeoutMs !== undefined) wire.halfCloseTimeoutMs = config.halfCloseTimeoutMs;
+    if (config.authenticate) wire.authenticate = true;
     try {
       await this.call('slot.resumable', { slotId, config: wire, dialId });
     } catch (error) {
       this.dials.delete(dialId);
-      if (error instanceof ResumeSessionError && error.code === 'legacy_peer') {
+      if (error instanceof ResumeSessionError && error.code === 'legacy_peer' && !config.authenticate) {
         this.latch.markLegacy(config.routeId, (error as { latchKeyId?: string }).latchKeyId ?? config.keyId);
       }
       throw error;

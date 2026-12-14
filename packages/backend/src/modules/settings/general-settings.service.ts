@@ -109,6 +109,13 @@ export interface GeneralRelaySettings {
   proxyTargetPressurePercent: number;
   databaseReservePercent: number;
   hardPressurePercent: number;
+  /**
+   * Enforced stream authentication (relay_stream_auth_v1): every endpoint of a daemon that supports it refuses a
+   * tunnel whose source does not authenticate, including routes from sources that do not support it yet. Off by
+   * default: turned on once every node is updated. Without it, routes whose both ends support it authenticate
+   * anyway.
+   */
+  streamAuthEnforced: boolean;
 }
 
 export type RelayAssignmentSpread = { mode: 'fixed'; count: number } | { mode: 'all'; count?: never };
@@ -145,6 +152,7 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
     proxyTargetPressurePercent: RELAY_PROXY_TARGET_PRESSURE_DEFAULT_PERCENT,
     databaseReservePercent: RELAY_DATABASE_RESERVE_DEFAULT_PERCENT,
     hardPressurePercent: RELAY_HARD_PRESSURE_DEFAULT_PERCENT,
+    streamAuthEnforced: false,
   },
   relayGrantTtlHours: RELAY_GRANT_TTL_DEFAULT_HOURS,
   relayPolicyLeaseHours: RELAY_POLICY_LEASE_DEFAULT_HOURS,
@@ -499,6 +507,7 @@ export class GeneralSettingsService {
       relayRecord.databaseReservePercent,
       DEFAULT_GENERAL_SETTINGS.relay.databaseReservePercent
     );
+    const relayStreamAuthEnforced = relayRecord.streamAuthEnforced === true;
     const relayHardPressurePercent = numberOrDefault(
       relayRecord.hardPressurePercent,
       DEFAULT_GENERAL_SETTINGS.relay.hardPressurePercent
@@ -588,6 +597,7 @@ export class GeneralSettingsService {
         proxyTargetPressurePercent: relayProxyTargetPressurePercent,
         databaseReservePercent: relayDatabaseReservePercent,
         hardPressurePercent: relayHardPressurePercent,
+        streamAuthEnforced: relayStreamAuthEnforced,
       },
       shutdown,
       relayGrantTtlHours,

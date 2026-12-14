@@ -8,6 +8,7 @@ import type {
   AvailabilitySettingsInput,
   AvailabilityView,
   DashboardRelayInstance,
+  RelayTrustClass,
 } from "@/types";
 import type { ApiClientBaseConstructor } from "./api-mixins";
 
@@ -200,6 +201,19 @@ export function withAvailabilitySetsApi<TBase extends ApiClientBaseConstructor>(
         this.request<{ data: DashboardRelayInstance }>(
           `/system/relay/instances/${encodeURIComponent(instanceId)}`,
           { method: "PATCH", body: JSON.stringify({ witnessHostingAllowed }) }
+        )
+      );
+    }
+
+    /** Who runs a relay: workloads are placed only on own relays. */
+    async setRelayTrustClass(
+      instanceId: string,
+      trustClass: RelayTrustClass
+    ): Promise<DashboardRelayInstance> {
+      return this.unwrapData(
+        this.request<{ data: DashboardRelayInstance }>(
+          `/system/relay/instances/${encodeURIComponent(instanceId)}`,
+          { method: "PATCH", body: JSON.stringify({ trustClass }) }
         )
       );
     }

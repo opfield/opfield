@@ -88,6 +88,11 @@ type SessionState struct {
 	// FrozenAt is when the stream stopped carrying data: its pause, and the
 	// budget to find a new path, start there.
 	FrozenAt time.Time
+	// Authenticated: both ends authenticate the stream's records
+	// (DataAuthentication). A release before it skips the field and carries
+	// the stream on with plain records, which its peer refuses: the stream
+	// ends instead of losing its authentication.
+	Authenticated bool
 }
 
 // dataEnd is the offset after the last data byte sent.
@@ -175,6 +180,7 @@ func (c *Core) exportState() SessionState {
 	if c.cfg.Role == RoleSource {
 		st.Refused = c.refused
 	}
+	st.Authenticated = c.auth
 	end := st.dataEnd()
 	if c.sndUna < end {
 		st.Unacked = make([]byte, 0, end-c.sndUna)
@@ -231,6 +237,8 @@ func restoreCore(cfg Config, st *SessionState, now time.Time) (*Core, error) {
 		c.rq = []chunk{{data: append([]byte(nil), st.Queued...)}}
 	}
 	c.Retransmitted, c.Migrations = st.Retransmitted, st.Migrations
+	// A stream handed over was bridged already: its target had its proof.
+	c.auth, c.authProved = st.Authenticated, st.Authenticated
 	frozen := st.FrozenAt
 	if frozen.IsZero() || frozen.After(now) {
 		frozen = now
@@ -282,12 +290,13 @@ const (
 	stateFieldPeerDelivered    = 30
 	stateFieldExtendedWindow   = 31
 	stateFieldRefused          = 32
+	stateFieldAuthenticated    = 33
 )
 
 // stateFieldKinds is the wire type of every known field.
 var stateFieldKinds = func() map[protowire.Number]protowire.Type {
 	kinds := map[protowire.Number]protowire.Type{}
-	for field := protowire.Number(stateFieldRole); field <= stateFieldRefused; field++ {
+	for field := protowire.Number(stateFieldRole); field <= stateFieldAuthenticated; field++ {
 		kinds[field] = protowire.VarintType
 	}
 	for _, field := range []protowire.Number{stateFieldRouteID, stateFieldSessionID, stateFieldTargetNonce, stateFieldKeyID,
@@ -352,6 +361,7 @@ func AppendSessionState(buffer []byte, st *SessionState) []byte {
 	varint(stateFieldPeerDelivered, st.PeerDelivered)
 	varint(stateFieldExtendedWindow, st.ExtendedWindow)
 	varint(stateFieldRefused, uint64(st.Refused))
+	boolean(stateFieldAuthenticated, st.Authenticated)
 	return buffer
 }
 
@@ -468,6 +478,8 @@ func ParseSessionState(data []byte) (*SessionState, error) {
 				return nil, malformed
 			}
 			st.Refused = byte(value)
+		case stateFieldAuthenticated:
+			st.Authenticated = value != 0
 		}
 		if err != nil {
 			return nil, err

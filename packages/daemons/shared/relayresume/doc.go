@@ -18,6 +18,9 @@
 //	0x03 FIN         ack:uvarint                 (consumes one offset unit)
 //	0x04 RST         code:u8 reason_len:u8 reason[reason_len]
 //	0x05 CLOSE
+//	0x06 AUTH_DATA   ack:uvarint mac[16] payload...
+//	0x07 AUTH_FIN    ack:uvarint mac[16]          (consumes one offset unit)
+//	0x08 AUTH_ACK    ack:uvarint wnd:uvarint mac[16]
 //	0x10 HELLO       "GWRS" ver:u8=1 key_id_len:u8 key_id session_id[16] wnd:uvarint mac[16]
 //	0x11 HELLO_ACK   session_id[16] target_nonce[16] wnd:uvarint mac[16]
 //	0x12 RESUME      "GWRS" ver:u8=1 session_id[16] epoch:uvarint rcv_nxt:uvarint key_id_len:u8 key_id mac[16]
@@ -51,6 +54,20 @@
 // carried it; sessions before it move a stream off the relay on any
 // MIGRATE_REQ.
 //
+// Stream authentication: a source that Opfield marks the route
+// authenticated for sets the third lowest bit in its HELLO's window (wnd |
+// 4, DataAuthentication) and sends nothing before HELLO_ACK. A target that
+// takes it sets the bit in its HELLO_ACK, answers with a nonce drawn for
+// this stream alone, and dials its backend only once a record of the source
+// verified (the source sends an AUTH_ACK at once). Then every DATA, FIN and
+// ACK of the stream, on every path, travels as AUTH_DATA, AUTH_FIN and
+// AUTH_ACK, and a plain one resets the stream; a record whose MAC does not
+// verify gives its path up (the stream resumes on another). Targets of a
+// route marked authenticated refuse every tunnel that does not open with
+// such a HELLO or a RESUME: nothing is served raw on it. Sessions before
+// the extension never set the bit, and a peer that does not set it keeps
+// the stream as before.
+//
 // # MACs
 //
 // mac = HMAC-SHA256(key, transcript)[:16]. Transcript fields are
@@ -65,6 +82,18 @@
 //	            str(key_id) session_id target_nonce u64(epoch) u64(rcv_nxt)
 //	RESUME_ACK: str("gw-relay-resume/v1") str("resume_ack") str(route_id) str(path_relay_instance_id)
 //	            str(key_id) session_id target_nonce u64(epoch) u64(rcv_nxt) u64(send_from) resume_mac
+//
+// AUTH_ records of a path use its data key:
+//
+//	data_key = HMAC-SHA256(key, str("gw-relay-resume/v1") str("data_key") str(route_id)
+//	           str(path_relay_instance_id) str(key_id) session_id target_nonce u64(epoch))
+//	AUTH_DATA: HMAC-SHA256(data_key, "D" dir u64(offset) u64(ack) payload)[:16]
+//	AUTH_FIN:  HMAC-SHA256(data_key, "F" dir u64(offset) u64(ack))[:16]
+//	AUTH_ACK:  HMAC-SHA256(data_key, "A" dir u64(ack) u64(wnd))[:16]
+//
+// key and key_id are the HELLO's on the first path (epoch 0) and the
+// RESUME's on a resumed one (its epoch); dir is 0 for what the source sends,
+// 1 for the target's; offset is the record's implicit stream offset.
 //
 // HELLO_ACK and RESUME_ACK use the key the HELLO or RESUME named.
 // path_relay_instance_id is the relay instance id of the candidate the path

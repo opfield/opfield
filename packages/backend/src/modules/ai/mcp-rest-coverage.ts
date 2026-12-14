@@ -1025,7 +1025,10 @@ export const HOST_MCP_REST_COVERAGE: McpRestCoverageMap = {
   'GET /api/system/relay': mcp('manage_relay_pool:get'),
   'POST /api/system/relay-update': mcp('manage_system_updates:perform_relay_update'),
   'POST /api/system/relay-update/abandon': mcp('manage_system_updates:abandon_relay_update'),
-  'PATCH /api/system/relay/instances/{instanceId}': mcp('manage_relay_pool:set_witness_hosting'),
+  'PATCH /api/system/relay/instances/{instanceId}': mcp(
+    'manage_relay_pool:set_witness_hosting',
+    'manage_relay_pool:set_trust_class'
+  ),
   'POST /api/system/relay/instances/{instanceId}/drain': mcp('manage_relay_pool:drain_instance'),
   'POST /api/system/relay/instances/{instanceId}/force-disconnect': mcp('manage_relay_pool:force_disconnect_instance'),
   'POST /api/system/relay/instances/{instanceId}/reenroll': mcp('manage_relay_pool:reenroll_instance'),

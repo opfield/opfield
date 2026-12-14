@@ -2,8 +2,11 @@
   "version": 1,
   "spec": "packages/daemons/shared/relayresume/doc.go (wire format, offsets, MAC transcripts, key derivation)",
   "constants": {
+    "auth_capability": "relay_stream_auth_v1",
+    "auth_proof_timeout_ms": 10000,
     "capability": "relay_stream_resume_v1",
     "close_linger_timeout_ms": 10000,
+    "data_authentication": 4,
     "delayed_ack_ms": 20,
     "drain_deadline_margin_ms": 15000,
     "fallback_window": 262144,
@@ -31,6 +34,9 @@
     "proxy_half_close_timeout_ms": 30000,
     "record_types": {
       "ack": 2,
+      "auth_ack": 8,
+      "auth_data": 6,
+      "auth_fin": 7,
       "close": 5,
       "data": 1,
       "fin": 3,
@@ -405,7 +411,7 @@
     },
     {
       "name": "unknown_type",
-      "hex": "06",
+      "hex": "09",
       "reason": "unknown record type"
     },
     {
@@ -445,8 +451,23 @@
     },
     {
       "name": "fin_trailing_garbage",
-      "hex": "030506",
+      "hex": "030509",
       "reason": "unknown record type after FIN"
+    },
+    {
+      "name": "auth_data_empty_payload",
+      "hex": "060000000000000000000000000000000000",
+      "reason": "empty AUTH_DATA payload"
+    },
+    {
+      "name": "auth_fin_truncated_mac",
+      "hex": "0700000000000000000000000000000000",
+      "reason": "truncated MAC"
+    },
+    {
+      "name": "auth_ack_missing_mac",
+      "hex": "08000100",
+      "reason": "missing MAC"
     },
     {
       "name": "rst_short_reason",
@@ -495,5 +516,55 @@
     "integers": "64-bit values are decimal strings",
     "invalid": "every invalid vector must be rejected by the frame parser",
     "offsets": "DATA offsets are implicit per path; FIN consumes one offset unit; ack = receiver rcv_nxt (bytes handed to the local socket)"
-  }
+  },
+  "auth": [
+    {
+      "name": "hello_path",
+      "key_hex": "b41afbc8cd9bd27e27a28ba587b41c55d72e74947a249bc3466a3d50ca6a5fdc",
+      "route_id": "route-1",
+      "relay_id": "relay-a",
+      "key_id": "v1",
+      "session_id_hex": "101112131415161718191a1b1c1d1e1f",
+      "target_nonce_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "epoch": "0",
+      "data_key_transcript_hex": "001267772d72656c61792d726573756d652f76310008646174615f6b65790007726f7574652d31000772656c61792d6100027631101112131415161718191a1b1c1d1e1fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000000000000",
+      "data_key_hex": "f386b88b5a1cbf1ecf23e9dae98a276c13d34932ef6960ef1afc80d2cd613894",
+      "records": [
+        {
+          "name": "auth_data_source",
+          "dir": 0,
+          "offset": "0",
+          "hex": "0600bf3bbf811b6f7c7614588c4764585b7c474554202f20485454502f312e310d0a",
+          "record": {
+            "type": "auth_data",
+            "ack": "0",
+            "payload_hex": "474554202f20485454502f312e310d0a",
+            "mac_hex": "bf3bbf811b6f7c7614588c4764585b7c"
+          }
+        },
+        {
+          "name": "auth_ack_target",
+          "dir": 1,
+          "hex": "0810838010b8a70cc9b814c021d3bdcdf17369139b",
+          "record": {
+            "type": "auth_ack",
+            "ack": "16",
+            "wnd": "262147",
+            "mac_hex": "b8a70cc9b814c021d3bdcdf17369139b"
+          }
+        },
+        {
+          "name": "auth_fin_source",
+          "dir": 0,
+          "offset": "16",
+          "hex": "07ac02a4ddce702ad6a48677af5603d62194d1",
+          "record": {
+            "type": "auth_fin",
+            "ack": "300",
+            "mac_hex": "a4ddce702ad6a48677af5603d62194d1"
+          }
+        }
+      ]
+    }
+  ]
 }

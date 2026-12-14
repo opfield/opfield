@@ -38,6 +38,7 @@ import {
   relaySessionLimitTarget,
 } from './relay-session-limits.js';
 import {
+  RELAY_STREAM_AUTH_CAPABILITY,
   type RelayRouteResumeAssignment,
   type RelayStreamResumeAssignment,
   relayCandidateDrainDeadline,
@@ -104,6 +105,8 @@ export interface RelayGrantAssignment {
     maxSessions: number;
     tlsCaPem?: string;
     tlsServerName?: string;
+    tlsIdentityCaPem?: string;
+    tlsIdentity?: string;
     routeGeneration: number;
     /** The connector image, for a node that has egress but no proxy Secure Link binding to take it from. */
     connectorImage?: string;
@@ -259,7 +262,7 @@ export class RelayGrantIssuerService {
     const activeEndpointIds = new Set(targetEndpoints.filter(({ status }) => status === 'active').map(({ id }) => id));
     const grants: RelayGrantAssignment[] = [];
     const activeOwnEndpoints = endpoints.filter(({ status }) => status === 'active');
-    const [poolProjection, revocations, resumeSecret, inboundRoutes] = await Promise.all([
+    const [poolProjection, revocations, resumeSecret, inboundRoutes, sourceAuthRequired] = await Promise.all([
       this.getPoolProjection(),
       loadRevocationFenceState(this.db),
       this.resumeSecret(),
@@ -272,6 +275,7 @@ export class RelayGrantIssuerService {
               resumeState: relayRoutes.resumeState,
               keyVersion: relayRoutes.keyVersion,
               prevKeyVersion: relayRoutes.prevKeyVersion,
+              sourceAuth: relayRoutes.sourceAuth,
             })
             .from(relayRoutes)
             .where(
@@ -281,6 +285,7 @@ export class RelayGrantIssuerService {
               )
             )
         : Promise.resolve([]),
+      activeOwnEndpoints.length ? this.endpointsRequireSourceAuth(nodeId) : Promise.resolve(false),
     ]);
     for (const endpoint of activeOwnEndpoints) {
       const grant = await this.signGrant(
@@ -320,6 +325,7 @@ export class RelayGrantIssuerService {
         schemaVersion: candidates.length ? 2 : 1,
         candidates,
         ...(resumeRoutes.length ? { resumeRoutes } : {}),
+        ...(sourceAuthRequired ? { sourceAuthRequired: true } : {}),
       });
     }
     for (const route of routes.filter(({ targetEndpointId }) => activeEndpointIds.has(targetEndpointId))) {
@@ -682,10 +688,26 @@ export class RelayGrantIssuerService {
     };
   }
 
+  /**
+   * The enforced mode of authenticated streams (generalSettings.relay.streamAuthEnforced): the endpoints of a daemon
+   * that supports them refuse every tunnel of a route that is not authenticated. Off by default.
+   */
+  private async endpointsRequireSourceAuth(nodeId: string): Promise<boolean> {
+    const [node] = await this.db
+      .select({ capabilities: nodes.capabilities })
+      .from(nodes)
+      .where(eq(nodes.id, nodeId))
+      .limit(1);
+    const advertised = node?.capabilities?.capabilities;
+    if (!Array.isArray(advertised) || !advertised.includes(RELAY_STREAM_AUTH_CAPABILITY)) return false;
+    return (await this.settings.getConfig()).relay?.streamAuthEnforced === true;
+  }
+
   /** A connect assignment's RSv1 key, while its route opens resumable streams. */
   private streamResumeOf(
     secret: Buffer | null,
-    route: Pick<typeof relayRoutes.$inferSelect, 'id' | 'ownerKind' | 'resumeState' | 'keyVersion' | 'prevKeyVersion'>
+    route: Pick<typeof relayRoutes.$inferSelect, 'id' | 'ownerKind' | 'resumeState' | 'keyVersion' | 'prevKeyVersion'> &
+      Partial<Pick<typeof relayRoutes.$inferSelect, 'sourceAuth'>>
   ): { streamResume?: RelayStreamResumeAssignment } {
     const streamResume = sourceStreamResume(secret, route);
     return streamResume ? { streamResume } : {};

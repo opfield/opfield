@@ -35,6 +35,9 @@ type TargetTable struct {
 	lastSweep time.Time
 
 	refused atomic.Uint64
+	// unauthenticated counts tunnels of routes that require authentication
+	// refused for not opening with a verified HELLO (AcceptRequest.RequireAuth).
+	unauthenticated atomic.Uint64
 	// handedOver: this process handed its streams to the next one (live
 	// handover); a RESUME that reaches it is dropped without an answer, so
 	// the source tries again and finds the next process.
@@ -68,6 +71,12 @@ type AcceptRequest struct {
 	Keys Keys
 	// Authorize rechecks the route on every resume.
 	Authorize func() error
+	// RequireAuth: Opfield marked the route authenticated (both ends
+	// advertise AuthCapability and its sources hold the key). A tunnel that
+	// does not open with a HELLO that verifies and offers
+	// DataAuthentication, or with a RESUME, is refused instead of being
+	// served raw: only a source that holds the route key opens one.
+	RequireAuth bool
 }
 
 // AcceptKind is how an incoming tunnel is served.
@@ -114,6 +123,9 @@ type firstRead struct {
 // FirstRecordTimeout) and decides how it is served (the first-record rule).
 func (t *TargetTable) Accept(op OpenedPath, req AcceptRequest) *Accepted {
 	if req.Keys == nil {
+		if req.RequireAuth {
+			return t.refuseUnauthenticated(op)
+		}
 		return &Accepted{Kind: AcceptLegacy, Stream: op.Stream}
 	}
 	read := make(chan firstRead, 1)
@@ -127,20 +139,29 @@ func (t *TargetTable) Accept(op OpenedPath, req AcceptRequest) *Accepted {
 	case first = <-read:
 		timer.Stop()
 	case <-timer.C:
+		if req.RequireAuth {
+			return t.refuseUnauthenticated(op)
+		}
 		// A raw source of a server-speaks-first protocol (version skew).
 		return &Accepted{Kind: AcceptLegacy, Stream: &replayStream{Stream: op.Stream, pending: read}}
 	}
 	if first.err != nil {
 		return &Accepted{Kind: AcceptRefused, Err: first.err, PathDone: closedChan()}
 	}
-	legacy := &Accepted{Kind: AcceptLegacy, Stream: &replayStream{Stream: op.Stream, first: first.frame, have: true}}
+	legacy := func() *Accepted {
+		if req.RequireAuth {
+			// Nothing of a route that requires authentication is served raw.
+			return t.refuseUnauthenticated(op)
+		}
+		return &Accepted{Kind: AcceptLegacy, Stream: &replayStream{Stream: op.Stream, first: first.frame, have: true}}
+	}
 	data := first.frame.GetData().GetData()
 	if len(data) == 0 {
-		return legacy
+		return legacy()
 	}
 	record, rest, err := ParseRecord(data)
 	if err != nil {
-		return legacy
+		return legacy()
 	}
 	switch record.Type {
 	case TypeHello:
@@ -149,12 +170,15 @@ func (t *TargetTable) Accept(op OpenedPath, req AcceptRequest) *Accepted {
 			// Not ours (a raw client whose bytes look like HELLO cannot
 			// produce the MAC), or a source with a key this side does not
 			// hold: raw, and a resumable source resets the stream itself.
-			return legacy
+			return legacy()
+		}
+		if req.RequireAuth && record.Wnd&DataAuthentication == 0 {
+			return legacy()
 		}
 		return &Accepted{Kind: AcceptHello, table: t, req: req, op: op, hello: record, rest: rest}
 	case TypeResume:
 		if len(rest) != 0 {
-			return legacy
+			return legacy()
 		}
 		if t.handedOver.Load() {
 			// Neither unknown nor refused: the stream lives on in the next
@@ -163,7 +187,29 @@ func (t *TargetTable) Accept(op OpenedPath, req AcceptRequest) *Accepted {
 		}
 		return t.resume(op, req, &record)
 	}
-	return legacy
+	return legacy()
+}
+
+// refuseUnauthenticated ends a tunnel of a route that requires
+// authentication which did not open with a verified HELLO or a RESUME:
+// nothing is dialed and nothing is answered.
+func (t *TargetTable) refuseUnauthenticated(op OpenedPath) *Accepted {
+	t.unauthenticated.Add(1)
+	if op.Cancel != nil {
+		op.Cancel()
+	}
+	return &Accepted{Kind: AcceptRefused, Err: ErrAuthentication, PathDone: closedChan()}
+}
+
+// RefusedUnauthenticated counts the tunnels refused for not opening with a
+// verified HELLO on a route that requires authentication.
+func (t *TargetTable) RefusedUnauthenticated() uint64 { return t.unauthenticated.Load() }
+
+// RefuseUnauthenticated refuses a tunnel the caller found to be on no route
+// that may be served (an endpoint that requires every tunnel to be
+// authenticated): it is counted like the tunnels Accept refuses.
+func (t *TargetTable) RefuseUnauthenticated(op OpenedPath) *Accepted {
+	return t.refuseUnauthenticated(op)
 }
 
 // dropResume ends a RESUME's tunnel without an answer: a failed attempt, so
@@ -222,6 +268,13 @@ func (t *TargetTable) resume(op OpenedPath, req AcceptRequest, record *Record) *
 // endpoint owner), returned by Session.Tag.
 func (a *Accepted) Establish() (*Session, error) { return a.EstablishTagged(nil) }
 
+// Authenticating: the HELLO offered DataAuthentication, so the stream's
+// records are authenticated and its source proves the route key with its
+// first authenticated record (Session.WaitAuthenticated) after HELLO_ACK.
+func (a *Accepted) Authenticating() bool {
+	return a.Kind == AcceptHello && a.hello.Wnd&DataAuthentication != 0
+}
+
 // EstablishTagged is Establish with a caller tag.
 func (a *Accepted) EstablishTagged(tag any) (*Session, error) {
 	if a.Kind != AcceptHello || a.Session != nil {
@@ -239,7 +292,16 @@ func (a *Accepted) EstablishTagged(tag any) (*Session, error) {
 		return nil, errors.New("relayresume: replayed session")
 	}
 	path := NewPath(nil, a.req.RelayID, a.op.MaxFrame)
-	core := NewTarget(Config{RouteID: a.req.RouteID, Keys: a.req.Keys, TargetNonce: t.nonce, Authorize: a.req.Authorize, Budget: t.budget},
+	nonce := t.nonce
+	if a.hello.Wnd&DataAuthentication != 0 {
+		// A fresh nonce per authenticated stream keys its records: those of a
+		// replayed HELLO's stream never verify.
+		if _, err := crand.Read(nonce[:]); err != nil {
+			t.mu.Unlock()
+			return nil, err
+		}
+	}
+	core := NewTarget(Config{RouteID: a.req.RouteID, Keys: a.req.Keys, TargetNonce: nonce, Authorize: a.req.Authorize, Budget: t.budget},
 		path, &a.hello, a.hello.KeyID, a.req.Keys(a.hello.KeyID), a.rest, time.Now())
 	s := newSession(core, a.req.RouteID, a.op.MaxFrame)
 	s.tag = tag

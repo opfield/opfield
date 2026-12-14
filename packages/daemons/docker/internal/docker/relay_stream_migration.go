@@ -155,6 +155,7 @@ func (p *DockerPlugin) relaySourceConfig(tag relaySourceTag, assignment *pb.Rela
 			return streamResumeKey(current)
 		},
 		HalfCloseTimeout: time.Duration(assignment.GetStreamResume().GetHalfCloseTimeoutMs()) * time.Millisecond,
+		Authenticate:     assignment.GetStreamResume().GetAuthenticate(),
 		Dial:             p.relaySourceDialer(tag),
 		Wake:             p.relayPathWake.Wait,
 		Tag:              tag,
@@ -281,7 +282,8 @@ func (p *DockerPlugin) targetResumeRequest(assignment *pb.RelayGrantAssignment, 
 		return relayresume.AcceptRequest{}, false
 	}
 	owner := relayTargetTag{ownerKind: assignment.GetOwnerKind(), ownerID: assignment.GetOwnerId(), routeID: route.GetRouteId()}
-	if p.targetRouteResume(owner) == nil {
+	resume := p.targetRouteResume(owner)
+	if resume == nil {
 		return relayresume.AcceptRequest{}, false
 	}
 	return relayresume.AcceptRequest{
@@ -289,6 +291,10 @@ func (p *DockerPlugin) targetResumeRequest(assignment *pb.RelayGrantAssignment, 
 		SourceKind: route.GetSourceKind(),
 		SourceID:   route.GetSourceId(),
 		RelayID:    assignmentRelayInstanceID(assignment, targetID),
+		// Opfield marks a route authenticated once its sources and this
+		// endpoint advertise relayresume.AuthCapability; an endpoint that
+		// requires it of every tunnel serves no route raw.
+		RequireAuth: resume.GetRequireAuth() || assignment.GetSourceAuthRequired(),
 		Keys: func(keyID string) []byte {
 			resume := p.targetRouteResume(owner)
 			switch {
@@ -322,7 +328,8 @@ func (p *DockerPlugin) targetRouteResume(owner relayTargetTag) *pb.RelayRouteRes
 		for _, resume := range assignment.GetResumeRoutes() {
 			if resume.GetRouteId() == owner.routeID && resume.GetVersion() == relayresume.Version {
 				found = &pb.RelayRouteResume{RouteId: resume.GetRouteId(), Version: resume.GetVersion(), KeyId: resume.GetKeyId(),
-					Key: append([]byte(nil), resume.GetKey()...), PrevKeyId: resume.GetPrevKeyId(), PrevKey: append([]byte(nil), resume.GetPrevKey()...)}
+					Key: append([]byte(nil), resume.GetKey()...), PrevKeyId: resume.GetPrevKeyId(), PrevKey: append([]byte(nil), resume.GetPrevKey()...),
+					RequireAuth: resume.GetRequireAuth()}
 			}
 		}
 	})
@@ -334,6 +341,10 @@ func (p *DockerPlugin) targetRouteResume(owner relayTargetTag) *pb.RelayRouteRes
 // its own goroutine. The session outlives this tunnel (and the registration
 // it came through); the tunnel lives until the session gives it up.
 func (r *relayTunnelRouter) serveResumableTunnel(ctx context.Context, assignment *pb.RelayGrantAssignment, accepted *relayresume.Accepted, stream relayv1.TunnelBroker_AcceptTunnelClient, setup func()) {
+	if accepted.Authenticating() {
+		r.serveAuthenticatedTunnel(ctx, assignment, accepted, setup)
+		return
+	}
 	dialed, err := r.dialEndpoint(ctx, assignment)
 	if err != nil {
 		if !errors.Is(err, errEndpointNotServed) {
@@ -351,6 +362,39 @@ func (r *relayTunnelRouter) serveResumableTunnel(ctx context.Context, assignment
 	}
 	r.plugin.relayTunnelOutcomes.Succeeded(r.plugin.logger, relayTunnelOutcome(assignment))
 	go r.plugin.bridgeTargetSession(assignment, session, dialed, setup)
+	<-accepted.PathDone
+}
+
+// serveAuthenticatedTunnel serves a new stream with authenticated records:
+// HELLO_ACK first, then the backend is dialed only once the source proved the
+// route key with its first authenticated record. A source that does not
+// prove it within relayresume.AuthProofTimeout reaches nothing.
+func (r *relayTunnelRouter) serveAuthenticatedTunnel(ctx context.Context, assignment *pb.RelayGrantAssignment, accepted *relayresume.Accepted, setup func()) {
+	tag := relayTargetTag{ownerKind: assignment.GetOwnerKind(), ownerID: assignment.GetOwnerId()}
+	session, err := accepted.EstablishTagged(tag)
+	if err != nil {
+		r.tunnelFailed(assignment, "resume", err)
+		return
+	}
+	go func() {
+		if err := session.WaitAuthenticated(relayresume.AuthProofTimeout); err != nil {
+			setup()
+			session.Abort(relayresume.RstLocal, "source did not authenticate")
+			r.tunnelFailed(assignment, "authenticate", err)
+			return
+		}
+		dialed, err := r.dialEndpoint(ctx, assignment)
+		if err != nil {
+			setup()
+			session.Abort(relayresume.RstLocal, "Endpoint is unavailable")
+			if !errors.Is(err, errEndpointNotServed) {
+				r.tunnelFailed(assignment, "dial", err)
+			}
+			return
+		}
+		r.plugin.relayTunnelOutcomes.Succeeded(r.plugin.logger, relayTunnelOutcome(assignment))
+		r.plugin.bridgeTargetSession(assignment, session, dialed, setup)
+	}()
 	<-accepted.PathDone
 }
 
@@ -421,6 +465,7 @@ func (p *DockerPlugin) relayStreamsOnBundle() {
 		keyID, _, _ := streamResumeKey(assignment)
 		routes[assignment.GetRouteId()] = true
 		sides.sources.NoteRouteKey(assignment.GetRouteId(), keyID)
+		sides.sources.NoteRouteAuthenticated(assignment.GetRouteId(), assignment.GetStreamResume().GetAuthenticate())
 	}
 	sides.sources.ForgetRoutes(func(routeID string) bool { return routes[routeID] })
 	for _, session := range sides.sources.Sessions() {

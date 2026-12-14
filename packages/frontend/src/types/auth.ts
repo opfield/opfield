@@ -192,6 +192,8 @@ export interface AuthProvisioningSettings {
       proxyTargetPressurePercent: number;
       databaseReservePercent: number;
       hardPressurePercent: number;
+      /** Endpoints of supporting nodes refuse tunnels whose source does not authenticate (newer backends). */
+      streamAuthEnforced?: boolean;
     };
     relayGrantTtlHours: number;
     relayPolicyLeaseHours: number;

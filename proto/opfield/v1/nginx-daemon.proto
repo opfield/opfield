@@ -1335,6 +1335,10 @@ message RelayGrantAssignment {
   // Endpoint assignments only: the routes to this endpoint whose streams may
   // be resumable, with their current and previous resume keys.
   repeated RelayRouteResume resume_routes = 13;
+  // Endpoint assignments only: refuse a tunnel unless its route is listed in
+  // resume_routes with require_auth (capability relay_stream_auth_v1). Absent:
+  // unlisted routes keep raw tunnels, as before.
+  bool source_auth_required = 14;
   // Database and storage availability sets (fields 213-219). Endpoint
   // assignments: the member and port the endpoint serves. Peer route
   // assignments: the member the route reaches.
@@ -1395,6 +1399,9 @@ message RelayStreamResume {
   // Proxy routes: a stream whose target -> source direction finished is reset
   // after this long without traffic (the relay's half-close reaping). 0: none.
   uint32 half_close_timeout_ms = 4;
+  // Capability relay_stream_auth_v1: the source offers authenticated records
+  // and never falls back to a raw stream on this route.
+  bool authenticate = 5;
 }
 
 // The target side of one resumable route (RSv1). The previous key stays valid
@@ -1406,6 +1413,9 @@ message RelayRouteResume {
   bytes key = 4;
   string prev_key_id = 5;
   bytes prev_key = 6;
+  // Capability relay_stream_auth_v1: refuse a tunnel of this route unless its
+  // source proves the route key and authenticates its records.
+  bool require_auth = 7;
 }
 
 // Desired connector egress listener for a consumer-side link. Carried with the
@@ -1432,6 +1442,12 @@ message SecureLinkEgress {
   // clients keep, taken over from a removed sidecar). Empty: the pool's
   // reserved address, else the address the connector already holds.
   string connector_address = 11;
+  // Database links (managed_database_link_tls_v1 on the database's nodes): the
+  // connector originates TLS and accepts the server's leaf when it chains to
+  // this CA and carries tls_identity as its common name. A connector or daemon
+  // of an earlier release ignores them and carries the stream as it is.
+  string tls_identity_ca_pem = 12;
+  string tls_identity = 13;
 }
 
 // Desired daemon-side listener for a managed-database binding. It is carried

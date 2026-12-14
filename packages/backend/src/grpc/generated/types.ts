@@ -1422,6 +1422,11 @@ export interface RelayGrantAssignment {
   streamResume?: RelayStreamResume;
   /** Endpoint assignments only: routes to this endpoint whose streams may be resumable, with their keys. */
   resumeRoutes?: RelayRouteResume[];
+  /**
+   * Endpoint assignments only (relay_stream_auth_v1, the enforced mode): refuse a tunnel unless its route is listed
+   * in resumeRoutes with requireAuth. Absent: unlisted routes keep raw tunnels.
+   */
+  sourceAuthRequired?: boolean;
   /** Availability sets: the member (and port) an endpoint serves, or the member a peer route reaches. */
   leaseTarget?: RelayLeaseTarget;
   /** Availability sets: one route per member of the resource's set; the daemon opens the holder's route first. */
@@ -1467,6 +1472,8 @@ export interface RelayStreamResume {
   key: Buffer;
   /** Proxy routes: reset a stream this long after its target -> source direction finished without traffic. 0: none. */
   halfCloseTimeoutMs?: number;
+  /** relay_stream_auth_v1: the source offers authenticated records and never falls back to a raw stream. */
+  authenticate?: boolean;
 }
 
 /** The target side of one resumable route (RSv1). The previous key stays valid while a rotation reaches the sources. */
@@ -1478,6 +1485,8 @@ export interface RelayRouteResume {
   key: Buffer;
   prevKeyId?: string;
   prevKey?: Buffer;
+  /** relay_stream_auth_v1: refuse a tunnel unless its source proves the route key and authenticates its records. */
+  requireAuth?: boolean;
 }
 
 /**
@@ -1504,6 +1513,9 @@ export interface SecureLinkEgress {
   /** storage only: the connector originates TLS */
   tlsCaPem?: string;
   tlsServerName?: string;
+  /** Database links: the connector originates TLS to the leaf with this CA and common name (tls_identity). */
+  tlsIdentityCaPem?: string;
+  tlsIdentity?: string;
   /** uint64: relay_routes.generation (proto-loader accepts a number or a decimal string) */
   routeGeneration: number | string;
   /** The secure-link connector image, for a node without a proxy secure-link target binding to take it from. */

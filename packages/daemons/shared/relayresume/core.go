@@ -1,6 +1,7 @@
 package relayresume
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"sync"
@@ -66,6 +67,10 @@ var (
 	ErrRevoked        = errors.New("relayresume: route is no longer authorized")
 	ErrHalfCloseIdle  = errors.New("relayresume: half-closed stream idle")
 	ErrWriteClosed    = errors.New("relayresume: write after close")
+	// ErrAuthentication: a record of an authenticated stream did not verify
+	// (its path is given up), or a tunnel of a route that requires
+	// authentication did not open with a verified HELLO.
+	ErrAuthentication = errors.New("relayresume: record does not authenticate")
 )
 
 // ResetError ends a stream abnormally.
@@ -113,6 +118,9 @@ type Path struct {
 	resumeFrom  uint64 // the rcv_nxt this side sent in RESUME
 	closeSent   bool   // source: CLOSE sent on this path
 	deadline    time.Time
+	// auth MACs the records of an authenticated stream on this path (nil
+	// until the path's handshake set its data key).
+	auth *RecordAuth
 }
 
 // NewPath describes a tunnel through relayID whose Ready frame allowed
@@ -141,9 +149,9 @@ type Output struct {
 	Pooled bool
 }
 
-// pooledFrameCap fits a 32 KiB read plus its DATA header: the common frame
-// is built without a large allocation.
-const pooledFrameCap = 32*1024 + MaxRecordHeader
+// pooledFrameCap fits a 32 KiB read plus its DATA header (with the MAC of an
+// AUTH_DATA one): the common frame is built without a large allocation.
+const pooledFrameCap = 32*1024 + MaxRecordHeader + MACLen
 
 var framePool = sync.Pool{New: func() any {
 	buffer := make([]byte, 0, pooledFrameCap)
@@ -189,6 +197,9 @@ type Config struct {
 	// Source: reset a stream whose peer finished sending and that saw no
 	// traffic for this long (proxy routes). 0: never.
 	HalfCloseTimeout time.Duration
+	// Source: offer DataAuthentication in HELLO. Until HELLO_ACK answers,
+	// the stream sends nothing (the target's fresh nonce keys its records).
+	Authenticate bool
 	// Budget for window growth; nil: unbounded.
 	Budget *WindowBudget
 	// Window is the initial send window; 0: InitialWindow.
@@ -286,6 +297,12 @@ type Core struct {
 	// (noteData).
 	transferFrom uint64
 
+	// auth: both ends set DataAuthentication; every DATA, FIN and ACK record
+	// is sent and taken in its AUTH_ form only. authProved (target): a
+	// record of the source verified under this stream's data key.
+	auth       bool
+	authProved bool
+
 	migrateReq byte
 	out        []Output
 	lostRelay  string // relay of the last current path that failed
@@ -322,6 +339,9 @@ func NewSource(cfg Config, path *Path, now time.Time) *Core {
 	path.established = true
 	path.awaiting = TypeHelloAck
 	hello := Record{Type: TypeHello, KeyID: c.keyID, SessionID: c.sessionID, Wnd: c.announcedWindow()}
+	if cfg.Authenticate {
+		hello.Wnd |= DataAuthentication
+	}
 	hello.MAC = ComputeMAC(c.key, path.mac.HelloTranscript(hello.Wnd))
 	path.mac.HelloMAC = hello.MAC
 	c.emitRecord(path, &hello)
@@ -344,6 +364,11 @@ func NewTarget(cfg Config, path *Path, hello *Record, keyID string, key []byte, 
 	path.established = true
 	path.mac.HelloMAC = hello.MAC
 	ack := Record{Type: TypeHelloAck, SessionID: c.sessionID, Nonce: c.nonce, Wnd: c.announcedWindow()}
+	if hello.Wnd&DataAuthentication != 0 {
+		c.auth = true
+		ack.Wnd |= DataAuthentication
+		path.auth = NewRecordAuth(path.mac.DataKey(0))
+	}
 	ack.MAC = ComputeMAC(key, path.mac.HelloAckTranscript(c.nonce, ack.Wnd))
 	c.emitRecord(path, &ack)
 	if len(rest) > 0 {
@@ -423,6 +448,15 @@ func (c *Core) EffectiveWindow() uint64 {
 	}
 	return min(c.wnd, MaxWindow)
 }
+
+// Authenticated reports a stream whose records both ends authenticate
+// (DataAuthentication).
+func (c *Core) Authenticated() bool { return c.auth }
+
+// AuthProved reports a target stream whose source sent a record that
+// verified under the stream's data key: it holds the route key now, and the
+// HELLO was not replayed.
+func (c *Core) AuthProved() bool { return c.authProved }
 
 // PeerExtended reports a peer that announced the window extension.
 func (c *Core) PeerExtended() bool { return c.peerExtended }
@@ -644,7 +678,13 @@ func (c *Core) sendAck(announceWindow bool) {
 	if c.delivered == c.ackSent && !announceWindow {
 		return
 	}
-	c.out = append(c.out, Output{Path: c.cur, Frame: AppendAck(nil, c.delivered, c.announcedWindow())})
+	wnd := c.announcedWindow()
+	if auth := c.cur.auth; auth != nil {
+		record := Record{Type: TypeAuthAck, Ack: c.delivered, Wnd: wnd, MAC: auth.Ack(sendDirection(c.cfg.Role), c.delivered, wnd)}
+		c.out = append(c.out, Output{Path: c.cur, Frame: mustRecord(&record)})
+	} else {
+		c.out = append(c.out, Output{Path: c.cur, Frame: AppendAck(nil, c.delivered, wnd)})
+	}
 	c.AcksSent++
 	c.ackSent = c.delivered
 	c.ackDue = time.Time{}
@@ -659,10 +699,25 @@ func (c *Core) pump(now time.Time) {
 	if !c.canSendOn(p) {
 		return
 	}
+	if c.state == StateHandshake && c.cfg.Authenticate {
+		// Nothing leaves before HELLO_ACK: the target's nonce keys the
+		// records of an authenticated stream.
+		return
+	}
+	dir := sendDirection(c.cfg.Role)
+	maxPayload := p.maxPayload
+	if p.auth != nil {
+		maxPayload -= MACLen
+	}
 	limit := c.WindowBase() + c.EffectiveWindow()
 	for p.sendCursor < c.sndNxt {
 		if c.finQueued && p.sendCursor == c.finOff {
-			c.out = append(c.out, Output{Path: p, Frame: AppendFin(nil, c.delivered)})
+			if p.auth != nil {
+				record := Record{Type: TypeAuthFin, Ack: c.delivered, MAC: p.auth.Fin(dir, p.sendCursor, c.delivered)}
+				c.out = append(c.out, Output{Path: p, Frame: mustRecord(&record)})
+			} else {
+				c.out = append(c.out, Output{Path: p, Frame: AppendFin(nil, c.delivered)})
+			}
 			c.ackSent, c.ackDue = c.delivered, time.Time{}
 			p.sendCursor++
 			continue
@@ -672,8 +727,8 @@ func (c *Core) pump(now time.Time) {
 		}
 		seg := c.segmentAt(p.sendCursor)
 		data := seg.data[p.sendCursor-seg.off:]
-		if len(data) > p.maxPayload {
-			data = data[:p.maxPayload]
+		if len(data) > maxPayload {
+			data = data[:maxPayload]
 		}
 		if p.sendCursor >= c.rttFloor && !now.IsZero() {
 			// A clean offset replaces one still timed from before the pause:
@@ -684,6 +739,9 @@ func (c *Core) pump(now time.Time) {
 			}
 		}
 		size := 1 + uvarintLen(c.delivered) + len(data)
+		if p.auth != nil {
+			size += MACLen
+		}
 		var frame []byte
 		pooled := size <= pooledFrameCap
 		if pooled {
@@ -691,7 +749,13 @@ func (c *Core) pump(now time.Time) {
 		} else {
 			frame = make([]byte, 0, size)
 		}
-		frame = AppendDataHeader(frame, c.delivered)
+		if p.auth != nil {
+			mac := p.auth.Data(dir, p.sendCursor, c.delivered, data)
+			frame = binary.AppendUvarint(append(frame, TypeAuthData), c.delivered)
+			frame = append(frame, mac[:]...)
+		} else {
+			frame = AppendDataHeader(frame, c.delivered)
+		}
 		frame = append(frame, data...)
 		c.out = append(c.out, Output{Path: p, Frame: frame, Pooled: pooled})
 		c.ackSent, c.ackDue = c.delivered, time.Time{}
@@ -766,12 +830,23 @@ func (c *Core) PathFrame(p *Path, frame []byte, now time.Time) {
 				c.reset(RstProtocol, "HELLO_ACK does not verify", ErrProtocol)
 				return
 			}
+			if record.Wnd&DataAuthentication != 0 && !c.cfg.Authenticate {
+				c.reset(RstProtocol, "HELLO_ACK authenticates a stream that did not offer it", ErrProtocol)
+				return
+			}
 			c.nonce = record.Nonce
 			p.mac.TargetNonce = record.Nonce
 			c.notePeerWindow(record.Wnd)
 			p.awaiting = 0
 			c.handshakeDeadine = time.Time{}
 			c.state = StateOpen
+			if record.Wnd&DataAuthentication != 0 {
+				c.auth = true
+				p.auth = NewRecordAuth(p.mac.DataKey(0))
+				// The target dials its backend once a record of this side
+				// verifies: say where it stands at once.
+				c.sendAck(true)
+			}
 		case TypeResumeAck:
 			if err != nil {
 				c.attemptFailed(p, now)
@@ -800,16 +875,32 @@ func (c *Core) records(p *Path, frame []byte, now time.Time) {
 		}
 		frame = rest
 		switch record.Type {
-		case TypeData:
+		case TypeData, TypeAck, TypeFin:
+			if c.auth {
+				c.reset(RstProtocol, "unauthenticated record in an authenticated stream", ErrProtocol)
+				return
+			}
+		case TypeAuthData, TypeAuthAck, TypeAuthFin:
+			if !c.verifyRecord(p, &record) {
+				// Not the peer's (a relay changed or made it up): this path
+				// is given up before anything of it counts, and the stream
+				// moves to another one as after a path failure.
+				c.PathFailed(p, false, ErrAuthentication, now)
+				return
+			}
+			c.authProved = true
+		}
+		switch record.Type {
+		case TypeData, TypeAuthData:
 			if !c.ack(record.Ack, now) || !c.data(p, record.Payload, now) {
 				return
 			}
-		case TypeAck:
+		case TypeAck, TypeAuthAck:
 			c.notePeerWindow(record.Wnd)
 			if !c.ack(record.Ack, now) {
 				return
 			}
-		case TypeFin:
+		case TypeFin, TypeAuthFin:
 			if !c.ack(record.Ack, now) || !c.fin(p) {
 				return
 			}
@@ -839,6 +930,24 @@ func (c *Core) records(p *Path, frame []byte, now time.Time) {
 	}
 	c.pump(now)
 	c.checkFinish(now)
+}
+
+// verifyRecord checks an AUTH_ record received on p at its offset.
+func (c *Core) verifyRecord(p *Path, record *Record) bool {
+	if !c.auth || p.auth == nil {
+		return false
+	}
+	dir := recvDirection(c.cfg.Role)
+	var want [MACLen]byte
+	switch record.Type {
+	case TypeAuthData:
+		want = p.auth.Data(dir, p.recvCursor, record.Ack, record.Payload)
+	case TypeAuthFin:
+		want = p.auth.Fin(dir, p.recvCursor, record.Ack)
+	default:
+		want = p.auth.Ack(dir, record.Ack, record.Wnd)
+	}
+	return macEqual(want, record.MAC)
 }
 
 // ack processes a cumulative ack (the peer's delivered offset).
@@ -1281,6 +1390,9 @@ func (c *Core) resumeAnswer(p *Path, record *Record, now time.Time) bool {
 	c.cur = p
 	p.awaiting = 0
 	p.established = true
+	if c.auth {
+		p.auth = NewRecordAuth(p.mac.DataKey(p.epoch))
+	}
 	p.sendCursor = record.RcvNxt
 	p.recvCursor = record.SendFrom
 	c.Retransmitted += c.sndNxt - record.RcvNxt
@@ -1383,6 +1495,9 @@ func (c *Core) AcceptResume(p *Path, record *Record, now time.Time) ResumeVerdic
 	c.keyID, c.key = record.KeyID, key
 	ctx.ResumeMAC = record.MAC
 	p.mac = ctx
+	if c.auth {
+		p.auth = NewRecordAuth(ctx.DataKey(record.Epoch))
+	}
 	c.epoch = record.Epoch
 	c.Migrations++
 	// RESUME_ACK is the first record on the path: the source trusts nothing
@@ -1507,5 +1622,5 @@ func (c *Core) halfCloseArmed() bool {
 var initialWindow uint64 = InitialWindow
 
 func clampPeerWindow(wnd uint64) uint64 {
-	return min(max(wnd&^(WindowExtension|LaneMigration), 1024), MaxExtendedWindow)
+	return min(max(wnd&^windowFlags, 1024), MaxExtendedWindow)
 }

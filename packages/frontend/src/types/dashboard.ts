@@ -227,7 +227,11 @@ export interface DashboardRelayInstance {
   witnessHostingAllowed?: boolean;
   /** Witness processes the relay hosts (newer backends). */
   witnesses?: RelayWitnessProcess[];
+  /** Who runs the relay: workloads are placed only on own relays (newer backends). */
+  trustClass?: RelayTrustClass;
 }
+
+export type RelayTrustClass = "own" | "third_party";
 
 /**
  * `stale`: the relay missed the acknowledgement deadline, so daemons refuse the revoked routes

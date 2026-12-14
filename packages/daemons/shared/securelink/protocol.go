@@ -73,6 +73,13 @@ type EgressConfig struct {
 	// relayed stream (managed storage with TLS).
 	TLSCAPEM      string `json:"tlsCaPem,omitempty"`
 	TLSServerName string `json:"tlsServerName,omitempty"`
+	// TLSIdentityCAPEM and TLSIdentity make the connector originate TLS over
+	// the relayed stream to a server whose leaf chains to the CA and carries
+	// TLSIdentity as its common name (a managed database's leaf names its node
+	// addresses, not a host name). A connector of an earlier release ignores
+	// them and carries the stream as it is.
+	TLSIdentityCAPEM string `json:"tlsIdentityCaPem,omitempty"`
+	TLSIdentity      string `json:"tlsIdentity,omitempty"`
 }
 
 type SyncRequest struct {

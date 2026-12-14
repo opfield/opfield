@@ -13,9 +13,9 @@ var ErrMalformed = errors.New("relayresume: malformed record")
 // and Reason alias the parsed frame.
 type Record struct {
 	Type      byte
-	Ack       uint64 // DATA, ACK, FIN
-	Wnd       uint64 // ACK, HELLO, HELLO_ACK
-	Payload   []byte // DATA
+	Ack       uint64 // DATA, ACK, FIN (and their AUTH_ forms)
+	Wnd       uint64 // ACK, AUTH_ACK, HELLO, HELLO_ACK
+	Payload   []byte // DATA, AUTH_DATA
 	Code      byte   // RST, RESUME_REJ, MIGRATE_REQ (reason)
 	Reason    []byte // RST
 	Version   byte   // HELLO, RESUME
@@ -25,7 +25,7 @@ type Record struct {
 	Epoch     uint64         // RESUME, RESUME_ACK
 	RcvNxt    uint64         // RESUME, RESUME_ACK
 	SendFrom  uint64         // RESUME_ACK
-	MAC       [MACLen]byte   // HELLO, HELLO_ACK, RESUME, RESUME_ACK
+	MAC       [MACLen]byte   // HELLO, HELLO_ACK, RESUME, RESUME_ACK, AUTH_DATA, AUTH_FIN, AUTH_ACK
 }
 
 // IsHandshake reports a handshake record (HELLO .. RESUME_REJ).
@@ -72,6 +72,35 @@ func ParseRecord(frame []byte) (Record, []byte, error) {
 		record.Reason = rest[2 : 2+int(rest[1])]
 		rest = rest[2+int(rest[1]):]
 	case TypeClose:
+	case TypeAuthData:
+		if record.Ack, rest, err = readUvarint(rest); err != nil {
+			return record, nil, err
+		}
+		if rest, err = readFixed(record.MAC[:], rest); err != nil {
+			return record, nil, err
+		}
+		if len(rest) == 0 {
+			return record, nil, ErrMalformed
+		}
+		record.Payload = rest
+		return record, nil, nil
+	case TypeAuthFin:
+		if record.Ack, rest, err = readUvarint(rest); err != nil {
+			return record, nil, err
+		}
+		if rest, err = readFixed(record.MAC[:], rest); err != nil {
+			return record, nil, err
+		}
+	case TypeAuthAck:
+		if record.Ack, rest, err = readUvarint(rest); err != nil {
+			return record, nil, err
+		}
+		if record.Wnd, rest, err = readUvarint(rest); err != nil {
+			return record, nil, err
+		}
+		if rest, err = readFixed(record.MAC[:], rest); err != nil {
+			return record, nil, err
+		}
 	case TypeHello:
 		if rest, err = readMagic(&record, rest); err != nil {
 			return record, nil, err
@@ -197,6 +226,20 @@ func AppendRecord(dst []byte, record *Record) ([]byte, error) {
 		dst = append(dst, record.Code, byte(len(record.Reason)))
 		dst = append(dst, record.Reason...)
 	case TypeClose:
+	case TypeAuthData:
+		if len(record.Payload) == 0 {
+			return nil, ErrMalformed
+		}
+		dst = binary.AppendUvarint(dst, record.Ack)
+		dst = append(dst, record.MAC[:]...)
+		dst = append(dst, record.Payload...)
+	case TypeAuthFin:
+		dst = binary.AppendUvarint(dst, record.Ack)
+		dst = append(dst, record.MAC[:]...)
+	case TypeAuthAck:
+		dst = binary.AppendUvarint(dst, record.Ack)
+		dst = binary.AppendUvarint(dst, record.Wnd)
+		dst = append(dst, record.MAC[:]...)
 	case TypeHello:
 		if !validKeyID(record.KeyID) {
 			return nil, ErrMalformed

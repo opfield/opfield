@@ -139,6 +139,7 @@ func (p *NginxPlugin) resumeConfig(ownerKind, linkID string, assignment *pb.Rela
 			return resume.GetKeyId(), resume.GetKey(), true
 		},
 		HalfCloseTimeout: time.Duration(resume.GetHalfCloseTimeoutMs()) * time.Millisecond,
+		Authenticate:     resume.GetAuthenticate(),
 		Dial: func(ctx context.Context, request relayresume.DialRequest) (relayresume.OpenedPath, error) {
 			return p.dialRelayStreamPath(ctx, ownerKind, linkID, request)
 		},
@@ -352,12 +353,13 @@ func (p *NginxPlugin) moveRelayStreams() {
 		if assignment.GetRole() != "connect" || assignment.GetRouteId() == "" {
 			continue
 		}
-		keyID := ""
+		keyID, authenticate := "", false
 		if resume := assignment.GetStreamResume(); usableStreamResume(resume) {
-			keyID = resume.GetKeyId()
+			keyID, authenticate = resume.GetKeyId(), resume.GetAuthenticate()
 		}
 		routes[assignment.GetRouteId()] = true
 		p.relayStreams.NoteRouteKey(assignment.GetRouteId(), keyID)
+		p.relayStreams.NoteRouteAuthenticated(assignment.GetRouteId(), authenticate)
 	}
 	p.relayStreams.ForgetRoutes(func(routeID string) bool { return routes[routeID] })
 	for _, session := range p.relayStreams.Sessions() {

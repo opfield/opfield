@@ -31,6 +31,7 @@ export interface WireResumeConfig {
   keyId: string;
   key: Uint8Array;
   halfCloseTimeoutMs?: number;
+  authenticate?: boolean;
 }
 
 export interface WireDialResult {

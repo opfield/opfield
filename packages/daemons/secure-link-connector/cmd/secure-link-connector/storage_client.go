@@ -84,6 +84,47 @@ func relayTLSConfig(caPEM, serverName string) (*tls.Config, error) {
 	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: serverName}, nil
 }
 
+// identityTLSConfig trusts a server whose leaf chains to caPEM and carries identity as its common name. A managed
+// database's leaf names its node addresses as SANs and the identity Opfield issued it with (managed-db-<id>) as CN,
+// so the host name check of a plain configuration cannot apply; VerifyConnection does the whole check instead.
+func identityTLSConfig(caPEM, identity string) (*tls.Config, error) {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(caPEM)) {
+		return nil, errors.New("the TLS CA is not a valid certificate")
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		// The chain and the identity are checked in VerifyConnection, which runs on every handshake.
+		InsecureSkipVerify: true, //nolint:gosec // verified in VerifyConnection
+		VerifyConnection: func(state tls.ConnectionState) error {
+			return verifyLeafIdentity(state.PeerCertificates, pool, identity)
+		},
+	}, nil
+}
+
+// verifyLeafIdentity checks the server's chain against roots and its leaf's common name.
+func verifyLeafIdentity(certificates []*x509.Certificate, roots *x509.CertPool, identity string) error {
+	if len(certificates) == 0 {
+		return errors.New("the server sent no certificate")
+	}
+	intermediates := x509.NewCertPool()
+	for _, certificate := range certificates[1:] {
+		intermediates.AddCert(certificate)
+	}
+	leaf := certificates[0]
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}); err != nil {
+		return fmt.Errorf("the server certificate is not trusted: %w", err)
+	}
+	if leaf.Subject.CommonName != identity {
+		return fmt.Errorf("the server certificate was not issued for %s", identity)
+	}
+	return nil
+}
+
 func runStorageConnector(ctx context.Context, config storageConnectorConfig) error {
 	tlsConfig, err := storageConnectorTLSConfig(config)
 	if err != nil {

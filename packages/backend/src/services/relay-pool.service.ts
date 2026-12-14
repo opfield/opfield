@@ -15,6 +15,7 @@ import {
   relayPoolUpdateSteps,
   relayRoutes,
 } from '@/db/schema/index.js';
+import type { RelayTrustClass } from '@/db/schema/relay.js';
 import { sameTimestamp } from '@/db/timestamp-equality.js';
 import { LEGACY_LOCK_RELAY_POOL_REBALANCE, LEGACY_RELAY_SOURCE_KIND } from '@/lib/legacy-compat.js';
 import { logger } from '@/lib/logger.js';
@@ -187,6 +188,9 @@ export function sourcesToProbe<T extends { sourceKind: string; sourceId: string 
  * and a single surviving relay carries it (stand run c). Every other endpoint keeps its configured
  * redundancy but includes a relay that is not co-located with Opfield whenever one is ready, so the
  * data plane survives the loss of the Opfield host.
+ *
+ * A relay an admin marked third-party (RelayTrustClass) is never chosen: every workload endpoint counts as sensitive,
+ * and only relays of Opfield's own operator carry them (D-33).
  */
 export function planRelays(
   endpointId: string,
@@ -206,8 +210,9 @@ export function planRelays(
       .filter(({ kind, state }) => kind === 'local' && state === 'ready')
       .map((instance) => ({ instance, role: 'active' }));
   }
+  const carriers = instances.filter(relayCarriesWorkloads);
   if (availabilityMember) {
-    const leaseRelays = instances.filter(
+    const leaseRelays = carriers.filter(
       (instance) =>
         instance.state === 'ready' && instance.capabilities?.features?.includes(AVAILABILITY_LEASE_CAPABILITY)
     );
@@ -217,13 +222,18 @@ export function planRelays(
   }
   const placed = includeRemoteRelay(
     endpointId,
-    chooseRelayAssignments(endpointId, instances, desiredCount, path, reference, holdBack),
-    instances,
+    chooseRelayAssignments(endpointId, carriers, desiredCount, path, reference, holdBack),
+    carriers,
     path,
     reference
   );
   if (notes) notes.opfieldHostOnly = placed.opfieldHostOnly;
   return placed.planned;
+}
+
+/** A relay workload endpoints may be placed on: one of Opfield's own operator (not marked third-party). */
+export function relayCarriesWorkloads(instance: Pick<RelayInstanceRow, 'trustClass'>): boolean {
+  return instance.trustClass !== 'third_party';
 }
 
 /** The state a reconnecting remote relay is listed in: the one it reported last, drained by an operator or not. */
@@ -691,7 +701,9 @@ export class RelayPoolService {
     const instances = placementInstances(enrolled, new Set(), new Set(), await this.dataPlaneFailures(enrolled));
     const leaseRelays = instances.filter(
       (instance) =>
-        instance.state === 'ready' && instance.capabilities?.features?.includes(AVAILABILITY_LEASE_CAPABILITY)
+        relayCarriesWorkloads(instance) &&
+        instance.state === 'ready' &&
+        instance.capabilities?.features?.includes(AVAILABILITY_LEASE_CAPABILITY)
     );
     if (!leaseRelays.length) return null;
     const path = (await this.latencyPaths([endpoint])).get(endpoint.id);
@@ -798,6 +810,43 @@ export class RelayPoolService {
       details: { witnessHostingAllowed: allowed },
     });
     this.events.publish('system.relay.health.changed', { poolId: instance.poolId, instanceId: instance.id });
+  }
+
+  /**
+   * Who runs a relay (D-33). Every relay is 'own' until an admin marks it 'third_party': workload endpoints then leave
+   * it at the next placement and are never placed there again. The local relay runs on Opfield's host: always own.
+   */
+  async setTrustClass(instanceId: string, trustClass: RelayTrustClass, userId: string | null) {
+    const [current] = await this.db
+      .select({ kind: relayInstances.kind, trustClass: relayInstances.trustClass })
+      .from(relayInstances)
+      .where(eq(relayInstances.id, instanceId))
+      .limit(1);
+    if (!current) throw new AppError(404, 'RELAY_INSTANCE_NOT_FOUND', 'Relay instance not found');
+    if (current.kind === 'local' && trustClass !== 'own') {
+      throw new AppError(409, 'LOCAL_RELAY_TRUST_CLASS', "The local relay runs on Opfield's host and is always own");
+    }
+    if (current.trustClass === trustClass) return;
+    const [instance] = await this.db
+      .update(relayInstances)
+      .set({ trustClass, updatedAt: new Date() })
+      .where(eq(relayInstances.id, instanceId))
+      .returning({ id: relayInstances.id, poolId: relayInstances.poolId });
+    if (!instance) throw new AppError(404, 'RELAY_INSTANCE_NOT_FOUND', 'Relay instance not found');
+    await this.audit.log({
+      userId,
+      action: 'relay.instance.trust_class_changed',
+      resourceType: 'relay_instance',
+      resourceId: instance.id,
+      details: { trustClass, previousTrustClass: current.trustClass },
+    });
+    this.events.publish('system.relay.health.changed', { poolId: instance.poolId, instanceId: instance.id });
+    // Endpoints leave a relay that became third-party at the next placement; start it now.
+    void this.reconcile().catch((error) => {
+      logger.debug('Relay pool reconciliation after a trust class change deferred', {
+        error: relayPoolErrorMessage(error),
+      });
+    });
   }
 
   async renewInstanceCertificate(instanceId: string, userId: string) {
@@ -1831,6 +1880,8 @@ export class RelayPoolService {
           witnessHosting: relayWitnessHosting(instance),
           /** The admin flag alone (witnessHosting also reflects what the relay reports). */
           witnessHostingAllowed: instance.witnessHostingAllowed,
+          /** Who runs the relay: own, or third_party (no workload endpoints are placed there). */
+          trustClass: instance.trustClass,
           /** Availability witnesses placed on this relay (lease voters and Keeper witness processes). */
           witnesses: witnesses.get(instance.id) ?? [],
         };
