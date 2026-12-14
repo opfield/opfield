@@ -55,6 +55,7 @@ const layers = {
 const secretService = {
   getSecretKeys: vi.fn(async () => new Set<string>()),
   getDecryptedMap: vi.fn(async () => ({})),
+  getUserDecryptedMap: vi.fn(async () => ({ OWN_SECRET: 'own-value' })),
   list: vi.fn(async (_nodeId: string, _name: string, _reveal: boolean, includeManaged = false) =>
     includeManaged ? [{ key: 'OWN_SECRET' }, { key: 'DATABASE_URL' }] : [{ key: 'OWN_SECRET' }]
   ),
@@ -104,6 +105,36 @@ function dockerWith(inspect: Record<string, unknown>) {
 
 function user(scopes: string[]): User {
   return { id: 'user-1', isBlocked: false, scopes } as User;
+}
+
+interface ArchiveExportArgs {
+  environment: Record<string, string>;
+  secrets: Record<string, string>;
+  secretKeys: string[];
+  includeSecrets: boolean;
+}
+
+/** What the export hands the archive writer for the container `web`. */
+async function exportArchive(includeSecrets: boolean): Promise<ArchiveExportArgs> {
+  const executeDockerArchive = vi.fn(async () => ({ filename: 'web.ofca', stream: new ReadableStream() }));
+  container.registerInstance(TOKENS.CommercialEdition, { executeDockerArchive } as never);
+  container.registerInstance(DockerManagementService, {
+    inspectContainer: vi.fn(async () => ({ ...containerInspect(), scopeResourceId: 'web-resource' })),
+    getContainerEnv: vi.fn(async () => ['MODE=prod']),
+  } as never);
+  container.registerInstance(DockerSecretService, secretService as never);
+  container.registerInstance(DockerMigrationDispatchAdapter, {} as never);
+  container.registerInstance(AuditService, { log: vi.fn().mockResolvedValue(undefined) } as never);
+  const resource = `${NODE_ID}/web-resource`;
+  const exported = await openDockerContainerArchiveExport({
+    nodeId: NODE_ID,
+    containerId: 'web-id',
+    query: { includeWritableLayer: true, imageMode: 'registry', includeEnvironment: true, includeSecrets } as never,
+    actorScopes: [`docker:containers:environment:${resource}`, `docker:containers:secrets:${resource}`],
+    userId: 'user-1',
+  });
+  await exported.stream.cancel();
+  return (executeDockerArchive.mock.calls[0] as unknown as [string, ArchiveExportArgs])[1];
 }
 
 beforeEach(() => {
@@ -216,31 +247,19 @@ describe('app environment secrets a workload received', () => {
   });
 
   it('leave the captured layer of an archive exported without secrets, with the link credentials', async () => {
-    const executeDockerArchive = vi.fn(async () => ({ filename: 'web.ofca', stream: new ReadableStream() }));
-    container.registerInstance(TOKENS.CommercialEdition, { executeDockerArchive } as never);
-    container.registerInstance(DockerManagementService, {
-      inspectContainer: vi.fn(async () => ({ ...containerInspect(), scopeResourceId: 'web-resource' })),
-      getContainerEnv: vi.fn(async () => ['MODE=prod']),
-    } as never);
-    container.registerInstance(DockerSecretService, secretService as never);
-    container.registerInstance(DockerMigrationDispatchAdapter, {} as never);
-    container.registerInstance(AuditService, { log: vi.fn().mockResolvedValue(undefined) } as never);
-    const resource = `${NODE_ID}/web-resource`;
-
-    await openDockerContainerArchiveExport({
-      nodeId: NODE_ID,
-      containerId: 'web-id',
-      query: {
-        includeWritableLayer: true,
-        imageMode: 'registry',
-        includeEnvironment: true,
-        includeSecrets: false,
-      } as never,
-      actorScopes: [`docker:containers:environment:${resource}`],
-      userId: 'user-1',
-    });
-
-    const args = (executeDockerArchive.mock.calls[0] as unknown as [string, { secretKeys: string[] }])[1];
+    const args = await exportArchive(false);
+    expect(args.includeSecrets).toBe(false);
     expect([...args.secretKeys].sort()).toEqual(['API_KEY', 'API_PIN', 'DATABASE_URL', 'OWN_SECRET']);
+    expect(args.secrets).toEqual({});
+  });
+
+  it('stay out of an archive exported with secrets, which carries the own secrets in its manifest only', async () => {
+    const args = await exportArchive(true);
+    // The layer is committed without any secret the container runs with.
+    expect(args.includeSecrets).toBe(false);
+    expect([...args.secretKeys].sort()).toEqual(['API_KEY', 'API_PIN', 'DATABASE_URL', 'OWN_SECRET']);
+    // The manifest gets the container's own secrets and its own environment, neither the link's nor the app's.
+    expect(args.secrets).toEqual({ OWN_SECRET: 'own-value' });
+    expect(args.environment).toEqual({ MODE: 'prod' });
   });
 });

@@ -221,22 +221,20 @@ export async function openDockerContainerArchiveExport(args: {
     const containerName = String(inspected?.Name ?? '').replace(/^\/+/, '');
     if (!containerName) throw new AppError(409, 'OFCA_SOURCE_INVALID', 'Could not resolve container name');
     const secretService = container.resolve(DockerSecretService);
-    // Database and storage link credentials belong to the link: the archive carries the user's secrets only.
-    if (query.includeSecrets) {
-      secrets = await secretService.getUserDecryptedMap(nodeId, containerName);
-    } else {
-      // A captured layer leaves out every secret the container runs with: its own, its link credentials and the app
-      // environment's it received.
-      const layer = await receivedLayerSecrets([
-        { kind: 'container', ownerKey: layerOwnerKey('container', containerName, nodeId) },
-      ]);
-      secretKeys = [
-        ...new Set([
-          ...(await secretService.list(nodeId, containerName, false, true)).map((secret) => secret.key),
-          ...layer.keys,
-        ]),
-      ];
-    }
+    // A captured layer leaves out every secret the container runs with: its own, its link credentials and the app
+    // environment's it received.
+    const layer = await receivedLayerSecrets([
+      { kind: 'container', ownerKey: layerOwnerKey('container', containerName, nodeId) },
+    ]);
+    secretKeys = [
+      ...new Set([
+        ...(await secretService.list(nodeId, containerName, false, true)).map((secret) => secret.key),
+        ...layer.keys,
+      ]),
+    ];
+    // Database and storage link credentials belong to the link and the app environment's secrets to the environment:
+    // the archive carries the user's own secrets only, in its manifest, and import applies them from there.
+    if (query.includeSecrets) secrets = await secretService.getUserDecryptedMap(nodeId, containerName);
   }
   const dispatch = container.resolve(DockerMigrationDispatchAdapter);
   const releaseSlot = acquireDockerArchiveTransferSlot(nodeId);
@@ -264,7 +262,8 @@ export async function openDockerContainerArchiveExport(args: {
         secrets,
         secretKeys,
         includeEnvironment: query.includeEnvironment,
-        includeSecrets: query.includeSecrets,
+        // The layer never keeps the secrets: the requested ones travel in the manifest.
+        includeSecrets: false,
       },
       dockerArchiveCommercialRuntime
     );
