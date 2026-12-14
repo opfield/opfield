@@ -40,12 +40,68 @@ func (c *conn) do(args ...string) (any, error) {
 	return c.read()
 }
 
+// Bounds on one reply. The replies this client reads (INFO sections, ROLE, ACL LIST) stay far below them; a peer that
+// sends more is not a key-value server this engine manages, and its reply is refused before anything is allocated
+// for it.
+const (
+	maxReplyLine     = 64 << 10 // a status, error or integer line, or a length header
+	maxReplyBulk     = 32 << 20 // one bulk string
+	maxReplyElements = 1 << 20  // the elements of one array
+	maxReplyDepth    = 8        // arrays inside arrays
+	maxReplyBytes    = 64 << 20 // everything one reply carries
+
+	replyElementCost = 16 // what an array element counts against maxReplyBytes besides its own bytes
+)
+
+var errReplyTooLarge = errors.New("reply exceeds the size this client reads")
+
 func (c *conn) read() (any, error) {
-	line, err := c.r.ReadString('\n')
+	budget := maxReplyBytes
+	return c.readValue(0, &budget)
+}
+
+// readLine reads one CRLF-terminated line of at most maxReplyLine bytes.
+func (c *conn) readLine(budget *int) (string, error) {
+	var line []byte
+	for {
+		chunk, err := c.r.ReadSlice('\n')
+		if len(line)+len(chunk) > maxReplyLine {
+			return "", errReplyTooLarge
+		}
+		line = append(line, chunk...)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return "", err
+		}
+	}
+	if *budget -= len(line); *budget < 0 {
+		return "", errReplyTooLarge
+	}
+	return strings.TrimRight(string(line), "\r\n"), nil
+}
+
+// replyLength parses the length of a bulk string or an array: -1 (a null reply) or 0 to limit.
+func replyLength(text string, limit int) (int, error) {
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	if n < -1 {
+		return 0, fmt.Errorf("invalid reply length %d", n)
+	}
+	if n > int64(limit) {
+		return 0, errReplyTooLarge
+	}
+	return int(n), nil
+}
+
+func (c *conn) readValue(depth int, budget *int) (any, error) {
+	line, err := c.readLine(budget)
 	if err != nil {
 		return nil, err
 	}
-	line = strings.TrimRight(line, "\r\n")
 	if line == "" {
 		return nil, errors.New("empty reply")
 	}
@@ -57,29 +113,42 @@ func (c *conn) read() (any, error) {
 	case ':':
 		return strconv.ParseInt(line[1:], 10, 64)
 	case '$':
-		n, err := strconv.Atoi(line[1:])
+		n, err := replyLength(line[1:], maxReplyBulk)
 		if err != nil {
 			return nil, err
 		}
 		if n < 0 {
 			return nil, nil
+		}
+		if *budget -= n + 2; *budget < 0 {
+			return nil, errReplyTooLarge
 		}
 		buf := make([]byte, n+2)
 		if _, err := io.ReadFull(c.r, buf); err != nil {
 			return nil, err
 		}
+		if buf[n] != '\r' || buf[n+1] != '\n' {
+			return nil, errors.New("bulk reply without its CRLF")
+		}
 		return string(buf[:n]), nil
 	case '*':
-		n, err := strconv.Atoi(line[1:])
+		n, err := replyLength(line[1:], maxReplyElements)
 		if err != nil {
 			return nil, err
 		}
 		if n < 0 {
 			return nil, nil
 		}
-		out := make([]any, 0, n)
+		if depth >= maxReplyDepth {
+			return nil, errReplyTooLarge
+		}
+		// Each element costs the reader its slot as well as its bytes.
+		if *budget -= n * replyElementCost; *budget < 0 {
+			return nil, errReplyTooLarge
+		}
+		out := make([]any, 0, min(n, 1024))
 		for range n {
-			item, err := c.read()
+			item, err := c.readValue(depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
