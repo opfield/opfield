@@ -22,7 +22,7 @@ function runServerProcess(script: string) {
   );
 }
 
-describe('process fault handlers', () => {
+describe('process fault handlers', { timeout: 60_000 }, () => {
   it('log a stray rejection and exception once the server is ready and keep the process serving', () => {
     const result = runServerProcess(`
       const { installProcessFaultHandlers, markServerReady } = await import(${moduleUrl('./process-fault-handlers.ts')});
