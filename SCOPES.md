@@ -436,7 +436,7 @@ Git providers (GitLab, GitHub, generic Git) share the same verbs: `integrations:
 
 ## OAuth Manual Approval Scopes
 
-OAuth consent leaves high-risk scopes unchecked by default. The user must explicitly select them in the consent UI. Resource-scoped variants are covered by their base scope, for example `pki:cert:export:<certificateId>` is treated as `pki:cert:export`.
+OAuth consent leaves high-risk scopes unchecked by default. The user must explicitly select them in the consent UI. Authorizations granted before a scope joined this list keep it; the list applies to new consents. Resource-scoped variants are covered by their base scope, for example `pki:cert:export:<certificateId>` is treated as `pki:cert:export`.
 
 | Scope | Risk |
 |-------|------|
@@ -449,18 +449,23 @@ OAuth consent leaves high-risk scopes unchecked by default. The user must explic
 | `pki:ca:revoke:root` | Can revoke or delete root CAs. |
 | `pki:ca:revoke:intermediate` | Can revoke or delete intermediate CAs. |
 | `pki:cert:export` | Can export certificates with private key material. |
+| `pki:cert:issue` | Can issue certificates under internal CAs. |
 | `ssl:cert:issue` | Can upload/provision certificates and private keys. |
 | `ssl:cert:delete` | Can remove deployed SSL certificates. |
+| `proxy:edit` | Can change where existing routes send traffic and how they answer. |
 | `proxy:raw:write` | Can write raw nginx server config for routes. |
 | `proxy:unrestricted` | Can apply unrestricted advanced nginx snippets and raw configs that bypass dangerous-directive validation. |
 | `proxy:templates:manage` | Can write nginx template content, which is raw nginx configuration. |
 | `pages:delete` | Can delete Page Projects after their dependencies and retained Deployments are removed. |
 | `pages:tokens:manage` | Can create and revoke Project deploy credentials. |
 | `pages:settings:edit` | Can configure or migrate the public wildcard Pages profile. |
+| `nodes:create` | Can add nodes and receive their enrollment install commands. |
 | `nodes:manage` | Can replace a node's global nginx config, install the Docker secure runtime, change a node's service addresses, and power, resize, or restore hosted VMs. |
 | `nodes:console` | Can open an interactive shell on nodes. |
 | `nodes:files:read` | Can read files from managed node filesystems. |
 | `nodes:files:write` | Can create, modify, move, or delete files on managed nodes. |
+| `docker:containers:create` | Can create containers and deployments on Docker nodes. |
+| `docker:containers:edit` | Can change the configuration of existing containers and deployments. |
 | `docker:containers:console` | Can open an interactive console in containers. |
 | `docker:containers:files:read` | Can browse and read container filesystem contents. |
 | `docker:containers:files:write` | Can create, modify, move, or delete container filesystem contents. |
@@ -475,19 +480,25 @@ OAuth consent leaves high-risk scopes unchecked by default. The user must explic
 | `databases:query:write` | Can modify data in database resources. |
 | `databases:query:admin` | Can run administrative database commands. |
 | `databases:credentials:reveal` | Can reveal stored database credentials and connection strings. This does not reveal a binding's injected application secret by default. |
+| `integrations:gitlab:manage` | Can create, reconfigure and remove GitLab connectors and their credentials. |
 | `integrations:gitlab:use` | Can use the system GitLab credential. |
 | `integrations:gitlab:repo:write` | Can modify repositories, CI configuration, CI/CD variables, webhooks, and registry state through connected GitLab projects. |
 | `integrations:gitlab:sandbox:clone` | Can clone connected GitLab repositories into AI sandboxes. |
+| `integrations:github:manage` | Can create, reconfigure and remove GitHub connectors and their credentials. |
 | `integrations:github:use` | Can use GitHub connector system credentials. |
 | `integrations:github:repo:write` | Can modify GitHub repository files and secrets, and read or modify Actions variables. |
+| `integrations:git:manage` | Can create, reconfigure and remove generic Git connectors and their credentials. |
 | `integrations:git:use` | Can use generic Git connector system credentials. |
 | `integrations:git:repo:write` | Can modify generic Git repository files. |
+| `integrations:ssh:manage` | Can create, reconfigure and remove external SSH connectors and their credentials. |
 | `integrations:ssh:use` | Can run commands on hosts behind external SSH connectors. |
+| `integrations:cloudflare:manage` | Can create, reconfigure and remove Cloudflare connectors and their credentials. |
 | `integrations:hosting:manage` | Can create, reconfigure, and read secrets of hosting provider connectors. |
 | `hosting:resources:create` | Can order paid VMs and install nodes on them. |
 | `hosting:resources:delete` | Can destroy VMs or cancel rentals. |
 | `hosting:snapshots:restore` | Can roll a VM back to a snapshot. |
 | `logs:tokens:create` | Can mint logging ingest tokens. |
+| `notifications:webhooks:manage` | Can send notification events to any webhook URL. |
 | `feat:ai:use` | Can use Opfield Inference and mint or revoke the user's `opfi_` inference keys. |
 | `admin:audit` | Can read audit history. |
 | `audit:siem:manage` | Can configure authenticated SIEM endpoints and replay failed audit exports. |
