@@ -11,7 +11,7 @@ Every daemon connection goes through a relay: the local relay next to Opfield ow
 
 ## Operate the pool
 \`manage_relay_pool\` (\`settings:opfield:view\` to read, \`admin:system\` to change):
-- \`get\`: pool and local relay health, instances with \`policyTrust\`, certificate, \`health.lastError\`, assignments, \`witnessHosting\`, \`protected\`.
+- \`get\`: pool and local relay health, instances with \`policyTrust\`, certificate, \`health.lastError\`, assignments, \`witnessHosting\`, \`protected\`. \`availabilityLeaseSigning\` is the relay policy key Availability lease manifests are signed with (\`signingKeyId\`, \`signingKeyStatus\`, \`signingKeyInVerification\`) and the reporting daemons and relays that do not trust it (\`untrustingMembers\`, \`untrustingMemberIds\`); \`healthy: false\` means nodes and relays cannot verify the manifests and take no part in failover. An instance's \`health.policySigningKeyIds\` are the relay policy keys that relay trusts and \`policySigningKeyId\` the one it was enrolled with; they do not say which key signs the lease manifests, so compare them with \`signingKeyId\`.
 - \`rebalance\` stages a rebalance now; Opfield also rebalances by itself once the pool has been stable for 30 seconds.
 - \`drain_instance\` (\`confirm: true\`) stops new sessions on a relay; \`resume_instance\` undoes it. \`force_disconnect_instance\` (\`confirm: true\`) drops every session on it.
 - \`renew_certificate\` renews a remote relay certificate now (automatic renewal starts 60 days before expiry).

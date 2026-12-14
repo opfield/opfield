@@ -1,4 +1,4 @@
-import { inArray, ne } from 'drizzle-orm';
+import { asc, inArray, ne } from 'drizzle-orm';
 import type { DrizzleClient } from '@/db/client.js';
 import { dockerAvailabilityLeaseState, relayPolicySigningKeys } from '@/db/schema/index.js';
 import type { SyncAvailabilityLeaseCommand } from '@/grpc/generated/types.js';
@@ -15,6 +15,7 @@ import {
   advertisesLeaseProtocol,
   DAEMON_SYNC_RETRY_MS,
   isStorageProfileNodeType,
+  LEASE_TRUSTED_POLICY_KEY_STATUSES,
 } from './lease-constants.js';
 import { type LeaseMemberRow, loadLeaseCluster, loadLeaseKeyRotations } from './lease-store.js';
 
@@ -62,7 +63,10 @@ export class AvailabilityLeaseDistribution {
           fingerprint: relayPolicySigningKeys.publicKeyFingerprint,
         })
         .from(relayPolicySigningKeys)
-        .where(inArray(relayPolicySigningKeys.status, ['pending', 'active', 'verification_only'])),
+        .where(inArray(relayPolicySigningKeys.status, [...LEASE_TRUSTED_POLICY_KEY_STATUSES]))
+        // Chain order, as the rotation links: a daemon trusts them in this order, and a re-signed block of the same
+        // version replaces the stored one only when its key comes later in the daemon's chain.
+        .orderBy(asc(relayPolicySigningKeys.createdAt), asc(relayPolicySigningKeys.keyId)),
     ]);
     return {
       revision: cluster?.revision ?? 0,
@@ -77,13 +81,11 @@ export class AvailabilityLeaseDistribution {
         publicKeyFingerprint: link.publicKeyFingerprint,
         signature: Buffer.from(link.signature, 'base64'),
       })),
-      policyKeys: keys
-        .map((key) => ({
-          keyId: key.keyId,
-          publicKey: Buffer.from(key.publicKey, 'base64'),
-          publicKeyFingerprint: key.fingerprint,
-        }))
-        .sort((left, right) => left.keyId.localeCompare(right.keyId)),
+      policyKeys: keys.map((key) => ({
+        keyId: key.keyId,
+        publicKey: Buffer.from(key.publicKey, 'base64'),
+        publicKeyFingerprint: key.fingerprint,
+      })),
     };
   }
 
@@ -96,12 +98,16 @@ export class AvailabilityLeaseDistribution {
     };
   }
 
-  daemonCommand(payload: LeaseDistributionPayload, memberId: string): SyncAvailabilityLeaseCommand {
+  daemonCommand(
+    payload: LeaseDistributionPayload,
+    memberId: string,
+    trustedKeyIds: readonly string[] = []
+  ): SyncAvailabilityLeaseCommand {
     return {
       revision: String(payload.revision),
       memberId,
       policyKeys: payload.policyKeys,
-      keyRotations: payload.rotations.map((link) => encodeLeaseKeyRotation(link)),
+      keyRotations: adoptableRotations(payload, trustedKeyIds).map((link) => encodeLeaseKeyRotation(link)),
       // Voters travel in each manifest since A18; the field stays for older daemons.
       voterConfig: Buffer.alloc(0),
       manifests: payload.manifests,
@@ -138,7 +144,7 @@ export class AvailabilityLeaseDistribution {
         continue;
       }
       this.delivered.set(node.connectionId, { revision: payload.revision, at: now });
-      const command = this.daemonCommand(payload, node.nodeId);
+      const command = this.daemonCommand(payload, node.nodeId, members.get(node.nodeId)?.trustedKeyIds ?? []);
       void this.registry
         .sendCommand(node.nodeId, { syncAvailabilityLease: command }, SYNC_TIMEOUT_MS)
         .then((result) => {
@@ -158,4 +164,22 @@ export class AvailabilityLeaseDistribution {
         });
     }
   }
+}
+
+/**
+ * The rotation links a daemon can adopt, in chain order: each introduces a key the daemon is handed directly or comes
+ * from a key it already trusts (its last report, the keys of this distribution, or a link before it). A daemon applies
+ * the links in one pass and reports any link it cannot verify as a refused distribution; a link from a key it never
+ * held tells it nothing, as the keys it needs arrive directly.
+ */
+export function adoptableRotations(
+  payload: Pick<LeaseDistributionPayload, 'rotations' | 'policyKeys'>,
+  trustedKeyIds: readonly string[]
+): LeaseKeyRotationValue[] {
+  const known = new Set([...trustedKeyIds, ...payload.policyKeys.map((key) => key.keyId)]);
+  return payload.rotations.filter((link) => {
+    if (!known.has(link.keyId) && !known.has(link.previousKeyId)) return false;
+    known.add(link.keyId);
+    return true;
+  });
 }

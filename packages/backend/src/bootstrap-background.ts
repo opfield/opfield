@@ -50,6 +50,7 @@ import { createOpfieldAlertObserver } from '@/modules/diagnostics/diagnostics-al
 import { PostgresProbe } from '@/modules/diagnostics/postgres-probe.js';
 import { DockerAvailabilityService } from '@/modules/docker/availability/docker-availability.service.js';
 import { AvailabilityLeaseService } from '@/modules/docker/availability/lease/availability-lease.service.js';
+import { LEASE_SIGNER_CHECK_MS, observeLeaseSigning } from '@/modules/docker/availability/lease/lease-signer-alerts.js';
 import { DockerManagementService } from '@/modules/docker/docker.service.js';
 import { DockerBuildService } from '@/modules/docker/docker-build.service.js';
 import { DockerBuildRunnerService } from '@/modules/docker/docker-build-runner.service.js';
@@ -550,6 +551,10 @@ export async function initializeBackgroundServices(): Promise<void> {
   );
   scheduler.registerInterval('docker-availability-lease', 5000, () =>
     container.resolve(AvailabilityLeaseService).reconcile()
+  );
+  // Lease manifests signed with a key participants cannot verify: alerts that resolve once the state is clean.
+  scheduler.registerInterval('docker-availability-lease-signing', LEASE_SIGNER_CHECK_MS, async () =>
+    observeLeaseSigning(notifEvaluatorService, await container.resolve(AvailabilityLeaseService).getSigningView())
   );
   scheduler.registerInterval('docker-build-lease-recovery', 15000, async () => {
     await dockerBuildService.recoverExpiredLeases();

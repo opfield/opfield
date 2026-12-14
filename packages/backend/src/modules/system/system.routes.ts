@@ -11,6 +11,7 @@ import { AppError } from '@/middleware/error-handler.js';
 import { AuditService } from '@/modules/audit/audit.service.js';
 import { assertNotImpersonating, authMiddleware, requireScope } from '@/modules/auth/auth.middleware.js';
 import { readStatusPageUpstream } from '@/modules/cloud-link/cloud-link-status-page-upstream.js';
+import { availabilityLeaseSigning } from '@/modules/docker/availability/docker-availability-lease-view.js';
 import {
   browserHostOpfield,
   managedConsoleHostOpfield,
@@ -90,7 +91,8 @@ systemRoutes.get('/relay', requireScope('settings:opfield:view'), async (c) => {
   const pool = container.isRegistered(RelayPoolService)
     ? await container.resolve(RelayPoolService).getSnapshot()
     : null;
-  const data = pool ? { ...local, ...pool, local } : local;
+  const snapshot = pool ? { ...local, ...pool, local } : local;
+  const data = { ...snapshot, availabilityLeaseSigning: await availabilityLeaseSigning() };
   return c.json({ data });
 });
 

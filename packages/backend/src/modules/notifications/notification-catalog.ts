@@ -744,6 +744,18 @@ export const ALERT_CATEGORIES: CategoryDefinition[] = [
         defaultSeverity: 'critical',
         supportsThreshold: true,
       },
+      {
+        id: 'lease_signer.out_of_verification',
+        label: 'Availability Lease Signing Key Out of Verification',
+        defaultSeverity: 'critical',
+        supportsThreshold: true,
+      },
+      {
+        id: 'lease_signer.untrusted',
+        label: 'Availability Lease Members Do Not Trust the Signing Key',
+        defaultSeverity: 'critical',
+        supportsThreshold: true,
+      },
       { id: 'relay.recovering', label: 'Relay Recovering', defaultSeverity: 'warning', supportsThreshold: true },
       { id: 'relay.unavailable', label: 'Relay Unavailable', defaultSeverity: 'critical', supportsThreshold: true },
       {
@@ -793,6 +805,16 @@ export const ALERT_CATEGORIES: CategoryDefinition[] = [
       { name: '{{details.failures_in_a_row}}', description: 'Failed runs in a row (job.failing)' },
       { name: '{{details.last_success_at}}', description: 'Last successful housekeeping run (housekeeping.stale)' },
       { name: '{{details.targets}}', description: 'Hosts Opfield could not reach (outbound.unavailable)' },
+      {
+        name: '{{details.signing_key_id}}',
+        description: 'Policy key the lease manifests are signed with (lease_signer.*)',
+      },
+      { name: '{{details.key_status}}', description: 'Status of that key (lease_signer.out_of_verification)' },
+      {
+        name: '{{details.untrusting_members}}',
+        description: 'Reporting daemons and relays that do not trust the key (lease_signer.untrusted)',
+      },
+      { name: '{{details.member_ids}}', description: 'Their node and relay ids, at most 50 (lease_signer.untrusted)' },
     ],
   },
   {

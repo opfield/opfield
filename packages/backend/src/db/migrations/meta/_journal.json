@@ -2052,6 +2052,13 @@
       "when": 1794850682000,
       "tag": "0292_sandbox_job_output",
       "breakpoints": true
+    },
+    {
+      "idx": 293,
+      "version": "7",
+      "when": 1794850742000,
+      "tag": "0293_availability_lease_signer_alerts",
+      "breakpoints": true
     }
   ]
 }

@@ -49,12 +49,32 @@ export async function loadLeaseMembers(db: Executor): Promise<LeaseMemberRow[]> 
 
 /** Rotation links in chain order (oldest first), bounded like the daemon-side key chain. */
 export async function loadLeaseKeyRotations(db: Executor): Promise<LeaseKeyRotationRow[]> {
-  const rows = await db.select().from(availabilityLeaseKeyRotations);
-  return rows
-    .sort(
-      (left, right) => left.createdAt.getTime() - right.createdAt.getTime() || left.keyId.localeCompare(right.keyId)
-    )
-    .slice(-MAX_KEY_ROTATION_LINKS);
+  return orderLeaseKeyRotations(await db.select().from(availabilityLeaseKeyRotations)).slice(-MAX_KEY_ROTATION_LINKS);
+}
+
+/**
+ * Rotation links in key chain order: each link after the one that introduced its previous key. Receivers apply them in
+ * one pass, so the time a link was written (a link is skipped while its previous key has no private half and written
+ * later) must not decide the order. Separate chains go by the creation time of their first link; links no chain
+ * reaches keep their creation order at the end.
+ */
+export function orderLeaseKeyRotations<T extends { keyId: string; previousKeyId: string; createdAt: Date }>(
+  rows: readonly T[]
+): T[] {
+  const byTime = [...rows].sort(
+    (left, right) => left.createdAt.getTime() - right.createdAt.getTime() || left.keyId.localeCompare(right.keyId)
+  );
+  const introduced = new Set(byTime.map((row) => row.keyId));
+  const ordered: T[] = [];
+  const placed = new Set<T>();
+  const follow = (row: T) => {
+    placed.add(row);
+    ordered.push(row);
+    for (const next of byTime) if (!placed.has(next) && next.previousKeyId === row.keyId) follow(next);
+  };
+  for (const row of byTime) if (!placed.has(row) && !introduced.has(row.previousKeyId)) follow(row);
+  for (const row of byTime) if (!placed.has(row)) ordered.push(row);
+  return ordered;
 }
 
 /** Lease state of a policy, created in legacy on first use (an Availability policy is registered first). */

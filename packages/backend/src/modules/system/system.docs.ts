@@ -178,7 +178,7 @@ export const getRelayPoolRoute = appRoute({
   tags: ['System'],
   summary: 'Get the relay pool',
   description:
-    'The local relay supervisor state and, when the relay pool runs, every relay instance with its health, drain state, streams, port change and certificate. Needs settings:opfield:view.',
+    'The local relay supervisor state and, when the relay pool runs, every relay instance with its health, drain state, streams, port change and certificate, and availabilityLeaseSigning: the relay policy key Availability lease manifests are signed with (signingKeyId, signingKeyStatus, signingKeyInVerification), leasePolicies, reportingMembers, untrustingMembers and up to 50 untrustingMemberIds of the reporting daemons and relays that do not trust it, and healthy. Needs settings:opfield:view.',
   responses: okJson(UnknownDataResponseSchema),
 });
 

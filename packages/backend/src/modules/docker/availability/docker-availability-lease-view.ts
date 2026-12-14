@@ -1,6 +1,7 @@
 import { container } from '@/container.js';
 import type { DockerAvailabilityPartitionMode } from '@/db/schema/index.js';
 import { AvailabilityLeaseService } from './lease/availability-lease.service.js';
+import type { AvailabilityLeaseSigningView } from './lease/lease-signer-status.js';
 import type { DockerAvailabilityLeaseView } from './lease/lease-types.js';
 
 type PolicyLike = { id: string; partitionMode?: DockerAvailabilityPartitionMode; witness?: string | null };
@@ -82,4 +83,12 @@ export async function applyAvailabilityPartitionMode<T extends PolicyLike>(
   if (!service) return policy;
   await service.setPartitionMode(policy.id, requested);
   return { ...policy, partitionMode: requested };
+}
+
+/**
+ * The availability lease signing view for the relay pool read (REST GET /system/relay and manage_relay_pool get):
+ * lease manifests are signed with a relay policy key. Null where Opfield runs no lease host.
+ */
+export async function availabilityLeaseSigning(): Promise<AvailabilityLeaseSigningView | null> {
+  return (await leaseService()?.getSigningView()) ?? null;
 }

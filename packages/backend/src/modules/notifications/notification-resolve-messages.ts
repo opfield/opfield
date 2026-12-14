@@ -30,6 +30,10 @@ const EVENT_RESOLVE_TEXT: Record<string, (name: string) => string> = {
   'opfield:relay.unavailable': (name) => `${name} is serving again`,
   'opfield:relay.unreachable': (name) => `Nodes reach ${name} again`,
   'opfield:outbound.unavailable': () => 'Opfield has outbound connectivity again',
+  'opfield:lease_signer.out_of_verification': () =>
+    'Availability lease manifests are signed with a key in verification again',
+  'opfield:lease_signer.untrusted': () =>
+    'Every reporting daemon and relay trusts the availability lease signing key again',
   'opfield:license.expired_grace': () => 'The license is valid again',
   'opfield:license.unavailable': () => 'The paid license is available again',
   'logging:storage.pressure': (name) => `Logging storage of ${name} is back to normal`,
