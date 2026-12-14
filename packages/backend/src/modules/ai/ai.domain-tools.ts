@@ -118,6 +118,7 @@ async function manageDomain(context: DomainToolContext, user: User, a: Record<st
       proxied: a.proxied,
       nginxNodeId: a.nginxNodeId,
       ingressGroupId: a.ingressGroupId,
+      folderId: a.folderId,
     });
     // The preview returns node hostnames and addresses: node-only creators may preview only on nodes of their
     // grant (and must name them; every member for an ingress group), exactly like REST.

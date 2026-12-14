@@ -972,7 +972,7 @@ export function withPagesDomainsApi<TBase extends ApiClientBaseConstructor>(Base
     async previewDomain(
       data: Pick<
         CreateDomainRequest,
-        "domain" | "dnsProvider" | "ttl" | "proxied" | "nginxNodeId" | "ingressGroupId"
+        "domain" | "dnsProvider" | "ttl" | "proxied" | "nginxNodeId" | "ingressGroupId" | "folderId"
       >
     ): Promise<import("@/types").DomainPreview> {
       return this.unwrapData(

@@ -697,7 +697,7 @@ export const INGRESS_AI_TOOLS: AIToolDefinition[] = [
   {
     name: 'manage_domain',
     description:
-      'Inspect and manage domains. Operations without domainId (any domains:create grant, broad, on a folder or on a node): list_nginx_nodes (ingress nodes and ingress groups the caller may create domains on; groups need ingress:groups:view), preview (DNS plan for a new domain; takes domain, dnsProvider, ttl, proxied, nginxNodeId or ingressGroupId). Operations with domainId: get, update (description; proxied toggles Cloudflare proxying; ingressGroupId moves the domain and all its routes onto an ingress group, members first and DNS last, or null with nginxNodeId, a current member, moves them back to that node, DNS first), check_dns (re-probes DNS and repairs drift towards the approved target; repair false only reads the resolver and provider records), resolve_cloudflare_migration (action retry, keep_external, or update_dns with nginxNodeId), issue_certificate (ACME certificate for the domain, placed in certificateFolderId; needs domains:view on the domain and ssl:cert:issue on that SSL certificate folder, or broadly for the root), preview_ingress_migration (what moves to targetNodeId and every issue the move would hit, before anything moves: status blocked while issues holds a blocker, each with code, message and fix; warnings say what stays behind), migrate_ingress (move the domain and its routes to targetNodeId; refused with DOMAIN_INGRESS_MIGRATION_BLOCKED and details.blockers while the preview reports a blocker; Pages routes move with it).',
+      'Inspect and manage domains. Operations without domainId (any domains:create grant, broad, on a folder or on a node): list_nginx_nodes (ingress nodes and ingress groups the caller may create domains on; groups need ingress:groups:view), preview (DNS plan for a new domain; takes domain, dnsProvider, ttl, proxied, nginxNodeId or ingressGroupId, and folderId: the domain folder it would be created in, required for a caller who may create domains only in folders; an app environment folder applies its domain allowlist). Operations with domainId: get, update (description; proxied toggles Cloudflare proxying; ingressGroupId moves the domain and all its routes onto an ingress group, members first and DNS last, or null with nginxNodeId, a current member, moves them back to that node, DNS first), check_dns (re-probes DNS and repairs drift towards the approved target; repair false only reads the resolver and provider records), resolve_cloudflare_migration (action retry, keep_external, or update_dns with nginxNodeId), issue_certificate (ACME certificate for the domain, placed in certificateFolderId; needs domains:view on the domain and ssl:cert:issue on that SSL certificate folder, or broadly for the root), preview_ingress_migration (what moves to targetNodeId and every issue the move would hit, before anything moves: status blocked while issues holds a blocker, each with code, message and fix; warnings say what stays behind), migrate_ingress (move the domain and its routes to targetNodeId; refused with DOMAIN_INGRESS_MIGRATION_BLOCKED and details.blockers while the preview reports a blocker; Pages routes move with it).',
     parameters: {
       type: 'object',
       properties: {
@@ -744,6 +744,10 @@ export const INGRESS_AI_TOOLS: AIToolDefinition[] = [
         targetNodeId: {
           type: 'string',
           description: 'Nginx ingress node UUID for preview_ingress_migration and migrate_ingress.',
+        },
+        folderId: {
+          type: ['string', 'null'],
+          description: 'preview: domain folder UUID the domain would be created in (root when omitted).',
         },
         certificateFolderId: {
           type: ['string', 'null'],

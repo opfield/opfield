@@ -550,6 +550,9 @@ export class DomainsService extends DomainsServiceIngressGroups {
   }
 
   async previewDomain(input: PreviewDomainInput) {
+    // Like createDomain: inside an app environment the name must match its domain allowlist before the provider is
+    // asked, so neither the current records of a name outside it nor its overwrite are offered.
+    await assertDomainAllowedInFolder(this.db, input.folderId, input.domain);
     if (input.dnsProvider === 'external') {
       const plan = await this.prepareExternalDomain(input);
       return {

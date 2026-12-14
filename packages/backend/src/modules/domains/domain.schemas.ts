@@ -23,6 +23,8 @@ export const PreviewDomainSchema = CreateDomainSchema.pick({
   proxied: true,
   nginxNodeId: true,
   ingressGroupId: true,
+  /** The folder the domain would be created in: an app environment folder applies its domain allowlist. */
+  folderId: true,
 });
 
 export const UpdateDomainSchema = z.object({

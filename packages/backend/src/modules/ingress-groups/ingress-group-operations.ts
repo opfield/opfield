@@ -1,5 +1,5 @@
 import { container } from '@/container.js';
-import { hasScope, hasScopeBase } from '@/lib/permissions.js';
+import { hasScope, hasScopeBase, hasScopeForCreation } from '@/lib/permissions.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { DomainsService } from '@/modules/domains/domain.service.js';
 import { canPickDomainNginxNode } from '@/modules/domains/domain-creation-access.js';
@@ -259,18 +259,25 @@ export async function assertRoutePlacementOnGroup(
 /**
  * Who may preview (or be offered) a new domain's DNS: the preview returns node hostnames and addresses, so a caller
  * limited to nodes may use only nodes of its grant; for an ingress group the caller must be able to view it and
- * every member must be one.
+ * every member must be one. It also returns the records the name has now, which inside an app environment follow
+ * its domain allowlist (previewDomain): a caller who may create domains only in folders previews for one of them.
  */
 export async function assertCanPreviewDomainDestination(
   scopes: readonly string[],
-  input: { nginxNodeId?: string; ingressGroupId?: string }
+  input: { nginxNodeId?: string; ingressGroupId?: string; folderId?: string | null }
 ): Promise<void> {
   if (input.ingressGroupId) await requirePlaceableGroup(scopes, input.ingressGroupId);
   const nodeIds = input.ingressGroupId ? await service().memberNodeIds(input.ingressGroupId) : [input.nginxNodeId];
   const refused = nodeIds.findIndex((nodeId) => !canPickDomainNginxNode([...scopes], nodeId));
-  if (refused === -1 && nodeIds.length > 0) return;
-  const nodeId = nodeIds[refused];
-  throw new AppError(403, 'FORBIDDEN', 'Missing domains:create permission for the selected Nginx node', {
-    requiredScope: nodeId ? `domains:create:node/${nodeId}` : 'domains:create',
+  if (refused !== -1 || nodeIds.length === 0) {
+    const nodeId = nodeIds[refused];
+    throw new AppError(403, 'FORBIDDEN', 'Missing domains:create permission for the selected Nginx node', {
+      requiredScope: nodeId ? `domains:create:node/${nodeId}` : 'domains:create',
+    });
+  }
+  if (nodeIds.every((nodeId) => hasScopeForCreation(scopes, 'domains:create', null, nodeId))) return;
+  if (input.folderId && hasScopeForCreation(scopes, 'domains:create', input.folderId)) return;
+  throw new AppError(403, 'FORBIDDEN', 'Preview the domain in a folder this account may create domains in', {
+    requiredScope: input.folderId ? `domains:create:folder/${input.folderId}` : 'domains:create',
   });
 }

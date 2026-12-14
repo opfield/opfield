@@ -197,6 +197,9 @@ export function AddDomainDialog({
     );
   }, [appContext, eligibleNodes, ingressGroups, nodesLoading]);
 
+  // The preview follows the domain allowlist of the app environment the domain would be created in.
+  const previewFolderId = (appContext ? placementFolderId : folderId) || undefined;
+
   useEffect(() => {
     if (!open) return;
 
@@ -222,6 +225,7 @@ export function AddDomainDialog({
           dnsProvider,
           ...(dnsProvider === "cloudflare" ? { ttl: ttlValue, proxied } : {}),
           ...(ingressGroupId ? { ingressGroupId } : { nginxNodeId }),
+          folderId: previewFolderId,
         })
         .then((result) => {
           if (cancelled) return;
@@ -250,6 +254,7 @@ export function AddDomainDialog({
     nginxNodeId,
     nodesLoading,
     open,
+    previewFolderId,
     proxied,
     ttlValue,
   ]);
