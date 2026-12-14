@@ -28,6 +28,14 @@ export function appHealthTone(status: string | null | undefined): StatusTone {
   return "secondary";
 }
 
+/** What a database is shown as: a paused managed database is `paused` (its health is not checked while paused). */
+export function databaseShownStatus(database: {
+  healthStatus?: string | null;
+  managed?: { status?: string } | null;
+}): string {
+  return database.managed?.status === "paused" ? "paused" : (database.healthStatus ?? "unknown");
+}
+
 export function databaseHealthTone(status: string | null | undefined): StatusTone {
   if (status === "online") return "success";
   if (status === "degraded") return "warning";

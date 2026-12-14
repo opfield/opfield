@@ -4,6 +4,7 @@ import { AppMark } from "@/components/apps/AppMark";
 import {
   appHealthTone,
   databaseHealthTone,
+  databaseShownStatus,
   dockerStateTone,
 } from "@/components/common/resource-status";
 import { Badge } from "@/components/ui/badge";
@@ -66,8 +67,8 @@ export function PinnedDatabaseCard({
           <p className="text-xs text-muted-foreground">{databaseTypeLabel(database.type)}</p>
         </div>
       </div>
-      <Badge variant={databaseHealthTone(database.healthStatus)} size="inline">
-        {database.healthStatus ?? "unknown"}
+      <Badge variant={databaseHealthTone(databaseShownStatus(database))} size="inline">
+        {databaseShownStatus(database)}
       </Badge>
     </Link>
   );

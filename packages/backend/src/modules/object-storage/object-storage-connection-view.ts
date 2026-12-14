@@ -175,6 +175,20 @@ function deriveManagedRuntimeConfig(runtimeConfig: ManagedStorageClusterRow['run
   };
 }
 
+/**
+ * The health a storage connection is shown with. Managed storage paused on purpose (stopped with its app) is not
+ * checked while paused: the result of its last check (usually the failure of the moment it stopped) says nothing about
+ * it. It is shown not checked (`unknown`, as before a first check) with no check error; `managed.status` says it is
+ * paused. Its stored result is kept and replaced by the first check after it is started again.
+ */
+export function shownObjectStorageHealth(
+  row: { healthStatus: ObjectStorageHealthStatus; lastError: string | null },
+  managedCluster: { status: string } | null | undefined
+): { healthStatus: ObjectStorageHealthStatus; lastError: string | null } {
+  if (managedCluster?.status === 'paused') return { healthStatus: 'unknown', lastError: null };
+  return { healthStatus: row.healthStatus, lastError: row.lastError };
+}
+
 export function toObjectStorageConnectionView(
   row: ObjectStorageConnectionRow,
   secret: StoredSecretConfig,
@@ -199,9 +213,8 @@ export function toObjectStorageConnectionView(
     username: row.username,
     basePath: row.basePath,
     implicitTls: row.implicitTls,
-    healthStatus: row.healthStatus,
+    ...shownObjectStorageHealth(row, managedCluster),
     lastHealthCheckAt: row.lastHealthCheckAt?.toISOString() ?? null,
-    lastError: row.lastError,
     ...(includeHealthHistory ? { healthHistory: (row.healthHistory as ObjectStorageHealthEntry[] | null) ?? [] } : {}),
     folderId: row.folderId,
     sortOrder: row.sortOrder,

@@ -414,6 +414,8 @@ export interface DashboardBootstrapPinnedResources {
     name: string;
     type: string;
     healthStatus?: string | null;
+    /** A managed database: `status` is `paused` while it is paused. */
+    managed?: { status?: string } | null;
   }>;
   dockerResources: Array<{
     id: string;
