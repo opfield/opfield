@@ -151,37 +151,15 @@ func VerifyWitnessManifest(signedManifest string, expected WitnessExpectation) (
 }
 
 func VerifyEnvelope[T any](signedManifest string) (*T, error) {
-	var envelope Envelope
-	if err := json.Unmarshal([]byte(signedManifest), &envelope); err != nil {
-		return nil, fmt.Errorf("parse update manifest envelope: %w", err)
-	}
-	if envelope.SchemaVersion != 1 {
-		return nil, errors.New("update manifest schema version is unsupported")
-	}
-	if envelope.KeyID != KeyID {
-		return nil, errors.New("update manifest key ID is unknown")
-	}
-	if envelope.Payload == "" {
-		return nil, errors.New("update manifest payload is missing")
-	}
-	if envelope.Signature == "" {
-		return nil, errors.New("update manifest signature is missing")
-	}
-
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(envelope.Payload)
+	payloadBytes, signature, err := decodeEnvelope(signedManifest)
 	if err != nil {
-		return nil, fmt.Errorf("decode update manifest payload: %w", err)
+		return nil, err
 	}
-	signature, err := base64.RawURLEncoding.DecodeString(envelope.Signature)
-	if err != nil {
-		return nil, fmt.Errorf("decode update manifest signature: %w", err)
-	}
-
 	publicKeys, err := trustedKeys()
 	if err != nil {
 		return nil, err
 	}
-	if !signedByAny(publicKeys, payloadBytes, signature) {
+	if signedBy(publicKeys, payloadBytes, signature) == nil {
 		return nil, errors.New("update manifest signature is invalid")
 	}
 
@@ -190,6 +168,49 @@ func VerifyEnvelope[T any](signedManifest string) (*T, error) {
 		return nil, fmt.Errorf("parse update manifest payload: %w", err)
 	}
 	return &payload, nil
+}
+
+// OpenEnvelope checks a signed manifest against keys, as VerifyEnvelope does against the compiled trust, and returns
+// its payload and the key that signed it.
+func OpenEnvelope(signedManifest string, keys []ed25519.PublicKey) ([]byte, ed25519.PublicKey, error) {
+	payloadBytes, signature, err := decodeEnvelope(signedManifest)
+	if err != nil {
+		return nil, nil, err
+	}
+	signer := signedBy(keys, payloadBytes, signature)
+	if signer == nil {
+		return nil, nil, errors.New("update manifest signature is invalid")
+	}
+	return payloadBytes, signer, nil
+}
+
+// decodeEnvelope returns the payload and signature of a signed manifest of schema 1 under the update key id.
+func decodeEnvelope(signedManifest string) (payload, signature []byte, err error) {
+	var envelope Envelope
+	if err := json.Unmarshal([]byte(signedManifest), &envelope); err != nil {
+		return nil, nil, fmt.Errorf("parse update manifest envelope: %w", err)
+	}
+	if envelope.SchemaVersion != 1 {
+		return nil, nil, errors.New("update manifest schema version is unsupported")
+	}
+	if envelope.KeyID != KeyID {
+		return nil, nil, errors.New("update manifest key ID is unknown")
+	}
+	if envelope.Payload == "" {
+		return nil, nil, errors.New("update manifest payload is missing")
+	}
+	if envelope.Signature == "" {
+		return nil, nil, errors.New("update manifest signature is missing")
+	}
+	payload, err = base64.RawURLEncoding.DecodeString(envelope.Payload)
+	if err != nil {
+		return nil, nil, fmt.Errorf("decode update manifest payload: %w", err)
+	}
+	signature, err = base64.RawURLEncoding.DecodeString(envelope.Signature)
+	if err != nil {
+		return nil, nil, fmt.Errorf("decode update manifest signature: %w", err)
+	}
+	return payload, signature, nil
 }
 
 func NormalizeArch(arch string) string {
@@ -221,12 +242,17 @@ func SHA256Hex(data []byte) string {
 
 // signedByAny reports whether one of keys signed payload (trust.go: every trusted key that is not revoked).
 func signedByAny(keys []ed25519.PublicKey, payload, signature []byte) bool {
+	return signedBy(keys, payload, signature) != nil
+}
+
+// signedBy returns the key of keys that signed payload, or nil.
+func signedBy(keys []ed25519.PublicKey, payload, signature []byte) ed25519.PublicKey {
 	for _, key := range keys {
-		if ed25519.Verify(key, payload, signature) {
-			return true
+		if len(key) == ed25519.PublicKeySize && ed25519.Verify(key, payload, signature) {
+			return key
 		}
 	}
-	return false
+	return nil
 }
 
 func isValidSHA256(value string) bool {
