@@ -75,6 +75,10 @@ export class DatabaseConnectionService {
   > {
     return commercialModuleUnavailable();
   }
+  /** Whether the managed database behind this connection is being paused (its pause has not finished yet). */
+  async isPausing(_id: string): Promise<boolean> {
+    return false;
+  }
   async updateHealth(
     _id: string,
     _patch: {
