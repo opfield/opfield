@@ -57,10 +57,17 @@ type Handler struct {
 	current  *upstreamConn
 	retiring map[*upstreamConn]struct{}
 	connect  func() (*grpc.ClientConn, error)
+	// enrollments limits enrollments per source address (enroll_limit.go).
+	enrollments *enrollmentLimiter
 }
 
 func New(upstream *grpc.ClientConn, connect func() (*grpc.ClientConn, error)) *Handler {
-	return &Handler{current: &upstreamConn{conn: upstream}, retiring: map[*upstreamConn]struct{}{}, connect: connect}
+	return &Handler{
+		current:     &upstreamConn{conn: upstream},
+		retiring:    map[*upstreamConn]struct{}{},
+		connect:     connect,
+		enrollments: newEnrollmentLimiter(),
+	}
 }
 
 // ReloadUpstream moves new RPCs onto a fresh connection, which presents the
@@ -136,6 +143,9 @@ func (h *Handler) Handle(_ any, downstream grpc.ServerStream) error {
 	identity, authenticated := peer.FromContext(downstream.Context())
 	if !enrollmentMethod(method) && !authenticated {
 		return status.Error(codes.Unauthenticated, "verified daemon certificate required")
+	}
+	if enrollmentMethod(method) && !h.enrollments.take(enrollmentSource(downstream.Context())) {
+		return status.Error(codes.ResourceExhausted, "too many enrollment requests from this address; try again in a minute")
 	}
 	// Opfield is dialed only for a caller that sent its first message, within
 	// FirstMessageBytes and, without a certificate, within FirstMessageTimeout.
