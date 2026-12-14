@@ -32,6 +32,7 @@ import {
   ADDITIONAL_ROUTES_TEMPLATE_PLACEHOLDER,
   supportsAdditionalRoutesTemplate,
 } from './additional-route-template.js';
+import { withAccessBasicRateLimit } from './nginx-access-basic-limit.js';
 import {
   ACCESS_LIST_TEMPLATE_BLOCK,
   accessListDirectives,
@@ -51,6 +52,7 @@ import {
 import { toLegacyNginxNames } from './nginx-node-names.js';
 import type { CreateNginxTemplateInput, UpdateNginxTemplateInput } from './nginx-template.schemas.js';
 import { withoutReservedTemplateVariables } from './proxy-template-variables.js';
+import { reportUnboundedRewriteSources } from './rewrite-source-check.js';
 import { renderedRouteContext } from './route-nginx-context.js';
 import { withStatusPageStaleCache } from './status-page-stale-cache.js';
 
@@ -198,6 +200,12 @@ function routeNginxValue(value: string): string {
 
 function routeRegexPath(path: string): string {
   return path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** The route's rewrites as stored; a source that would not be accepted when saved again is reported, never dropped. */
+function reportedRewrites<T extends { source: string }>(routeId: string, rewrites: T[]): T[] {
+  reportUnboundedRewriteSources(routeId, rewrites);
+  return rewrites;
 }
 
 function safePagesFallbackUrl(value: string | null | undefined): string | null {
@@ -1343,10 +1351,14 @@ export class NginxTemplateService {
     const withUpstreams = supportsAdditionalRoutes
       ? this.ensureManagedAdditionalRouteUpstreams(withSecureLinkUpstreams, host)
       : withSecureLinkUpstreams;
-    const result = withAccessSignInRateLimit(
-      withAccessAuthLocations(
-        withAvailabilityNextUpstream(withUpstreams, availabilityUpstreamNames(host, supportsAdditionalRoutes)),
-        host.accessList
+    const result = withAccessBasicRateLimit(
+      withAccessSignInRateLimit(
+        withAccessAuthLocations(
+          withAvailabilityNextUpstream(withUpstreams, availabilityUpstreamNames(host, supportsAdditionalRoutes)),
+          host.accessList
+        ),
+        host.id,
+        { clientAddressResolved: host.clientAddressResolved === true }
       ),
       host.id
     );
@@ -1738,7 +1750,7 @@ ${rendered}`;
       // A custom Host header is the upstream's Host: sent next to `Host $host` the upstream got two and read the first.
       customHostHeader:
         !host.pagesRouteIncludePath && host.customHeaders.some((header) => header.name.trim().toLowerCase() === 'host'),
-      customRewrites: host.customRewrites,
+      customRewrites: reportedRewrites(host.id, host.customRewrites),
       // accessList.ipRules and accessList.basicAuthEnabled keep templates written before sign-in based lists working.
       ...accessListTemplateContext(host.accessList),
       logPath: `${NGINX_LOGS_PREFIX}/proxy-${host.id}`,

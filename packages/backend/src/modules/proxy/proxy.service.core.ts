@@ -794,6 +794,8 @@ export abstract class ProxyServiceCore {
     const registryAuthRealm = usesRegistryIngress
       ? new URL('/api/docker/registry/token', await this.generalSettings!.requirePublicUrl()).href
       : undefined;
+    // The client address behind Cloudflare or trusted proxies, for access lists, rate limits, logs and upstreams.
+    const clientIp = await routeClientIpDirectives(this.db, host);
     const config: ProxyHostConfig = {
       id: host.id,
       type: host.type,
@@ -854,6 +856,7 @@ export abstract class ProxyServiceCore {
       pagesFallbackUrl: pagesRouteConfig?.fallbackUrl,
       additionalRoutes,
       statusPageStaleCache: host.isSystem && host.systemKind === 'status_page',
+      clientAddressResolved: clientIp.length > 0,
     };
 
     const hideExternalBranding = (await this.generalSettings?.getConfig())?.hideExternalBranding ?? false;
@@ -904,8 +907,7 @@ export abstract class ProxyServiceCore {
     // Every server block on a node with the ingress health responder answers the reserved health path (rendered
     // per node: an older daemon lacks the generation variable the location uses).
     if (await this.nodeServesIngressHealth(host.nodeId)) result = withIngressHealthLocation(result);
-    // The client address behind Cloudflare or trusted proxies, for access lists, rate limits, logs and upstreams.
-    result = withClientIpDirectives(result, await routeClientIpDirectives(this.db, host));
+    result = withClientIpDirectives(result, clientIp);
     // nginx's own error responses (a denied client, an unreachable upstream, a refused request) answer with the Opfield
     // pages the node keeps (rendered per node: an older daemon lacks the page variables). The internal registry's
     // route answers Docker clients, which read the status and the registry's own JSON errors, never a page.

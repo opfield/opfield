@@ -157,14 +157,24 @@ describe('access list rendering on a node with the access socket', () => {
   });
 
   it('limits the requests each client address sends to the route sign-in page', async () => {
-    const config = await render({});
     const zone = `opfield_access_signin_${HOST_ID.replaceAll('-', '_')}`;
-    expect(lines(locations(config).get('^~ /_opfield/access/'))).toContain(`limit_req zone=${zone} burst=20 nodelay`);
-    const zones = parseNginxConfig(config).filter((directive) => directive.name === 'limit_req_zone');
-    expect(zones.map((directive) => directive.args.map((arg) => arg.value).join(' '))).toContain(
-      `$binary_remote_addr zone=${zone}:1m rate=5r/s`
-    );
-    expect(config.split(`zone=${zone}:`)).toHaveLength(2);
+    const zones = (config: string) =>
+      parseNginxConfig(config)
+        .filter((directive) => directive.name === 'limit_req_zone')
+        .map((directive) => directive.args.map((arg) => arg.value).join(' '));
+    // Behind a CDN or trusted proxy the route resolves each visitor's own address.
+    const resolved = await render({ clientAddressResolved: true });
+    expect(lines(locations(resolved).get('^~ /_opfield/access/'))).toContain(`limit_req zone=${zone} burst=20 nodelay`);
+    expect(zones(resolved)).toContain(`$binary_remote_addr zone=${zone}:1m rate=5r/s`);
+    expect(resolved.split(`zone=${zone}:`)).toHaveLength(2);
+    // A config that resolves it itself counts too.
+    const own = await render({ advancedConfig: 'real_ip_header X-Real-IP;\nset_real_ip_from 10.0.0.0/8;' });
+    expect(zones(own)).toContain(`$binary_remote_addr zone=${zone}:1m rate=5r/s`);
+
+    // Without that the address may be shared by many visitors (NAT, a CDN without real-IP): a higher limit.
+    const config = await render({});
+    expect(lines(locations(config).get('^~ /_opfield/access/'))).toContain(`limit_req zone=${zone} burst=80 nodelay`);
+    expect(zones(config)).toContain(`$binary_remote_addr zone=${zone}:1m rate=20r/s`);
 
     const older = await render({ accessList: { ...signIn, signInPage: false } });
     expect(older).not.toContain('opfield_access_signin_');
@@ -308,6 +318,23 @@ describe('lists nginx decides by itself (IP rules and basic authentication only)
       expect(api.some((line) => line.startsWith('proxy_set_header'))).toBe(false);
       expect(api.some((line) => /^(allow|deny|auth_basic) /.test(line))).toBe(true);
     }
+  });
+
+  it('limit the requests per client address where nginx checks a list password itself', async () => {
+    const zone = `opfield_access_basic_${HOST_ID.replaceAll('-', '_')}`;
+    const config = await render({
+      accessList: { ...basicOnly, authRequest: false },
+      advancedConfig: 'location /api {\n    proxy_pass http://127.0.0.1:9000;\n}',
+    });
+    for (const path of ['/', '/api']) {
+      expect(lines(locations(config).get(path))).toContain(`limit_req zone=${zone} burst=100 nodelay`);
+    }
+    const zones = parseNginxConfig(config).filter((directive) => directive.name === 'limit_req_zone');
+    expect(zones.map((directive) => directive.args.map((arg) => arg.value).join(' '))).toContain(
+      `$binary_remote_addr zone=${zone}:1m rate=10r/s`
+    );
+    // The access socket counts wrong passwords of the lists it checks: no such limit there.
+    expect(await render({ accessList: { ...basicOnly, authRequest: true } })).not.toContain('opfield_access_basic_');
   });
 
   it('give a template written for the old fields the real rules and basic authentication', async () => {

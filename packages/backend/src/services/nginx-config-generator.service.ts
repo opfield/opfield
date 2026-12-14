@@ -71,6 +71,11 @@ export interface ProxyHostConfig {
    * upstream, is unreachable (C-2).
    */
   statusPageStaleCache?: boolean;
+  /**
+   * The route's client IP source resolves the visitor's address behind a CDN or trusted proxy (it renders realip
+   * directives): the sign-in page is limited per visitor rather than per possibly shared address.
+   */
+  clientAddressResolved?: boolean;
 }
 
 export interface ProxyAdditionalRouteConfig {

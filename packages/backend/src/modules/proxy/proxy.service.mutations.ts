@@ -36,6 +36,7 @@ import { IngressDeliveryError } from './proxy-ingress-delivery.js';
 import { collectNodeMoveIssues } from './proxy-node-move-issues.js';
 import { attachDockerUpstreamDisplay } from './proxy-upstream-display.js';
 import { rawRouteContext } from './raw-route-context.js';
+import { assertBoundedRewriteSources } from './rewrite-source-check.js';
 import { clientIpUpdateFields, normalizeClientIpOptions } from './route-client-ip.js';
 import { rawConfigForWrite } from './route-client-ip-runtime.js';
 import { loadRouteIngressGroups, type RouteIngressGroup } from './route-ingress-groups.js';
@@ -417,6 +418,7 @@ export abstract class ProxyServiceMutations extends ProxyServicePlacement {
     }
     // Loopback, link-local, metadata and the node's own listeners are upstreams for proxy:unrestricted only.
     if (!options.bypassAdvancedValidation) assertUpstreamHostAllowed(input.forwardHost);
+    assertBoundedRewriteSources(input.customRewrites);
 
     assertSslPrerequisites({
       sslEnabled: input.sslEnabled,
@@ -690,6 +692,9 @@ export abstract class ProxyServiceMutations extends ProxyServicePlacement {
       where: eq(proxyHosts.id, id),
     });
     if (!existing) throw new AppError(404, 'PROXY_HOST_NOT_FOUND', 'Route not found');
+    if (input.customRewrites !== undefined) {
+      assertBoundedRewriteSources(input.customRewrites, existing.customRewrites as Array<{ source: string }> | null);
+    }
     if ((input as any).rawConfig) {
       const validation = this.configGenerator.validateAdvancedConfig(
         (input as any).rawConfig,
