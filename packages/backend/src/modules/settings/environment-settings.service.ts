@@ -40,6 +40,7 @@ export const DEFAULT_ENVIRONMENT_SETTINGS: EnvironmentSettings = {
     streamMaxRequests: 120,
     aiWebSocketMaxRequests: 120,
     inferenceMaxRequests: 1_800,
+    inferenceIpMaxRequests: 1_200,
   },
   loggingIngest: {
     maxBodyBytes: 1_048_576,
@@ -141,7 +142,7 @@ export class EnvironmentSettingsService {
       pkiDefaults: { ...DEFAULT_ENVIRONMENT_SETTINGS.pkiDefaults, ...overrides.pkiDefaults },
     });
     await this.persist(overrides);
-    this.current = next;
+    this.current = normalizeEnvironmentSettings(overrides);
     return true;
   }
 
@@ -222,6 +223,11 @@ export function normalizeEnvironmentSettings(value: unknown): EnvironmentSetting
       storedWindowMs: storedRateLimits.windowMs,
       windowMs: rateLimits.windowMs,
     });
+  }
+  // The inference data plane counted per client address against maxRequests before it had a limit of its own: a row
+  // stored before then keeps that budget until the limit is set.
+  if (!Object.hasOwn(storedRateLimits, 'inferenceIpMaxRequests')) {
+    rateLimits.inferenceIpMaxRequests = rateLimits.maxRequests;
   }
   return EnvironmentSettingsSchema.parse({
     rateLimits: boundedRateLimits(rateLimits, 'stored'),

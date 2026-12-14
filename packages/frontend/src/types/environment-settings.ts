@@ -12,6 +12,7 @@ export interface RateLimitSettings {
   streamMaxRequests: number;
   aiWebSocketMaxRequests: number;
   inferenceMaxRequests: number;
+  inferenceIpMaxRequests: number;
 }
 
 export interface LoggingIngestSettings {

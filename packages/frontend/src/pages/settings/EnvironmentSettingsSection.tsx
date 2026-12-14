@@ -31,6 +31,7 @@ const RATE_PUBLIC_KEYS = [
   "streamMaxRequests",
   "aiWebSocketMaxRequests",
   "inferenceMaxRequests",
+  "inferenceIpMaxRequests",
 ] as const;
 const LOGGING_PAYLOAD_KEYS = [
   "maxBodyBytes",
@@ -460,6 +461,15 @@ export function EnvironmentSettingsSection({ canEdit }: { canEdit: boolean }) {
             unit="requests"
             disabled={disabled}
             onChange={(value) => setValue("rateLimits", "inferenceMaxRequests", value)}
+          />
+          <NumberSetting
+            title="Inference per client address"
+            description="Inference requests per client address in each window."
+            help="Caps inference requests from one client address, whatever token they use, in a counter apart from the API's. Raise it when many agents or a busy integration reach Opfield from one address, for example through a NAT or a proxy."
+            value={draft.rateLimits.inferenceIpMaxRequests}
+            unit="requests"
+            disabled={disabled}
+            onChange={(value) => setValue("rateLimits", "inferenceIpMaxRequests", value)}
           />
         </EnvironmentPanel>
       </div>

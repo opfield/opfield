@@ -34,6 +34,7 @@ export const RATE_LIMIT_MIN_REQUESTS_PER_MINUTE = {
   streamMaxRequests: 10,
   aiWebSocketMaxRequests: 10,
   inferenceMaxRequests: 60,
+  inferenceIpMaxRequests: 60,
 } as const;
 
 export type RateLimitBudgetKey = keyof typeof RATE_LIMIT_MIN_REQUESTS_PER_MINUTE;
@@ -58,6 +59,7 @@ export const RateLimitSettingsSchema = z
     streamMaxRequests: positiveInt(1, 1_000_000),
     aiWebSocketMaxRequests: positiveInt(1, 1_000_000),
     inferenceMaxRequests: positiveInt(1, 1_000_000),
+    inferenceIpMaxRequests: positiveInt(1, 1_000_000),
   })
   .strict();
 

@@ -154,6 +154,8 @@ Admission first reserves a conservative input-plus-output estimate without assum
 
 A request admitted while the user still has a positive balance always runs to completion: Opfield never reduces its output limit, and the turn may settle past the window limit. Only the reservation is bounded by the remaining balance, so parallel turns cannot stack reservations beyond the limit. The next request after the balance is exhausted is denied with the window's recovery time. Truncating a turn is deliberately avoided: harnesses retry an incomplete response several times and every retry is billed.
 
+Two request rates bound the data plane, both in **Settings > Environment**, panel **Rate limits: public and workloads**, per rate-limit window (one minute by default), and both answered with HTTP `429`: **Inference** counts requests per API token (1,800 by default; error code `rate_limit_exceeded`), and **Inference per client address** counts requests per client address, whatever token they carry (1,200 by default, error code `RATE_LIMIT_EXCEEDED`; an installation that had raised the general API limit before this setting existed keeps that value). Many agents or a busy integration behind one address (a NAT, a proxy) may need the per-address limit raised. The client address is the one **Settings > Network** decides.
+
 A budget refusal looks the same on every endpoint and every inference core version. Nothing is sent to the provider and nothing is charged:
 
 - HTTP `429` with a `Retry-After` header: the seconds until the window recovers;

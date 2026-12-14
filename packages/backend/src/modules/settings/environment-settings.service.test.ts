@@ -89,6 +89,21 @@ describe('stored environment settings of other releases', () => {
     expect(settings.requestLimits.requestBodyMaxBytes).toBe(32 * 1024 * 1024);
     expect(settings.pkiDefaults).toEqual(DEFAULT_ENVIRONMENT_SETTINGS.pkiDefaults);
   });
+
+  it('keeps the inference budget per client address a row had before the limit of its own existed', () => {
+    expect(normalizeEnvironmentSettings({}).rateLimits.inferenceIpMaxRequests).toBe(1_200);
+    expect(normalizeEnvironmentSettings({ rateLimits: { maxRequests: 5_000 } }).rateLimits.inferenceIpMaxRequests).toBe(
+      5_000
+    );
+    expect(
+      normalizeEnvironmentSettings({ rateLimits: { maxRequests: 5_000, inferenceIpMaxRequests: 300 } }).rateLimits
+        .inferenceIpMaxRequests
+    ).toBe(300);
+    expect(
+      normalizeEnvironmentSettings({ rateLimits: { maxRequests: 5_000, inferenceIpMaxRequests: 0 } }).rateLimits
+        .inferenceIpMaxRequests
+    ).toBe(DEFAULT_ENVIRONMENT_SETTINGS.rateLimits.inferenceIpMaxRequests);
+  });
 });
 
 describe('absolute session lifetime setting', () => {
