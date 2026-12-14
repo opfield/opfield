@@ -2016,7 +2016,10 @@ test('the wrapper installers use the installer list only when its signed release
       assert.doesNotMatch(result.output, /TRUSTED/);
     }
     // A development build without signed manifests, served on this host and allowed by the operator.
-    assert.match(run({ env: 'OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1', base: 'http://127.0.0.1:8080' }).output, /no signed release manifest[\s\S]*TRUSTED/);
+    const unsigned = run({ env: 'OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1', base: 'http://127.0.0.1:8080' });
+    assert.equal(unsigned.status, 0, unsigned.output);
+    assert.match(unsigned.output, /no signed release manifest/);
+    assert.match(unsigned.output, /TRUSTED/);
     // OpenSSL 1.1.1 cannot verify the manifest: refused, unless a development build is allowed from this host.
     const openssl111 =
       'openssl() { case "$1 ${2:-}" in "pkeyutl -help") echo "Usage: pkeyutl [options]" >&2 ;; "version ") echo "OpenSSL 1.1.1w  11 Sep 2023" ;; *) command openssl "$@" ;; esac; }';

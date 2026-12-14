@@ -181,7 +181,7 @@ export function patchManagedServiceLabels(lines: string[]): string[] {
  * value is replaced while docker-compose.yml does not use it yet: Opfield did not read it before, so nothing depends
  * on it. Once the file uses it, Redis may already ask for it, and it is kept.
  */
-export function redisPasswordToKeep(value: string | undefined, composeContent: string): string | null {
+export function redisPasswordToKeep(value: string | null | undefined, composeContent: string): string | null {
   const password = value?.trim();
   if (!password) return null;
   if (/^[A-Za-z0-9._~-]+$/.test(password)) return password;
