@@ -454,6 +454,19 @@ export class DockerManagementService {
     this.networkAccessResourceService = service;
   }
 
+  /**
+   * The access identity Opfield recorded for a container on the node, by name or full runtime ID, read without asking
+   * the node; null when none is recorded.
+   */
+  async recordedContainerResourceId(nodeId: string, nameOrRuntimeId: string): Promise<string | null> {
+    const resources = this.accessResourceService;
+    if (!resources) return null;
+    return (
+      (await resources.resolveContainer(nodeId, { name: nameOrRuntimeId })) ??
+      (await resources.resolveContainer(nodeId, { runtimeId: nameOrRuntimeId }))
+    );
+  }
+
   setLicensePolicyService(_service: LicensePolicyService): void {}
 
   setContainerRecreateCompletedHandler(handler: (nodeId: string, newContainerId: string) => Promise<void>): void {

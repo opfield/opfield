@@ -20,20 +20,29 @@ import {
 import { DockerMigrationService } from './docker-migration.service.js';
 
 export function registerDockerMigrationRoutes(router: OpenAPIHono<AppEnv>) {
-  router.openapi(preflightDockerMigrationRoute, async (c) => {
-    const body = DockerMigrationPreflightInputSchema.parse(await c.req.json());
-    const data = await container
-      .resolve(DockerMigrationService)
-      .preflightMigration(body, c.get('effectiveScopes') ?? []);
-    return c.json({ data });
-  });
+  // The service authorizes the source before it claims or probes anything; no migrate grant at all stops here.
+  router.openapi(
+    { ...preflightDockerMigrationRoute, middleware: requireScopeBase('docker:containers:migrate') },
+    async (c) => {
+      const body = DockerMigrationPreflightInputSchema.parse(await c.req.json());
+      const data = await container
+        .resolve(DockerMigrationService)
+        .preflightMigration(body, c.get('effectiveScopes') ?? []);
+      return c.json({ data });
+    }
+  );
 
-  router.openapi(createDockerMigrationRoute, async (c) => {
-    const body = DockerMigrationCreateInputSchema.parse(await c.req.json());
-    const user = c.get('user')!;
-    const data = await container.resolve(DockerMigrationService).create(body, user.id, c.get('effectiveScopes') ?? []);
-    return c.json({ data }, 202);
-  });
+  router.openapi(
+    { ...createDockerMigrationRoute, middleware: requireScopeBase('docker:containers:migrate') },
+    async (c) => {
+      const body = DockerMigrationCreateInputSchema.parse(await c.req.json());
+      const user = c.get('user')!;
+      const data = await container
+        .resolve(DockerMigrationService)
+        .create(body, user.id, c.get('effectiveScopes') ?? []);
+      return c.json({ data }, 202);
+    }
+  );
 
   router.openapi({ ...listDockerMigrationsRoute, middleware: requireScopeBase('docker:tasks') }, async (c) => {
     const query = DockerMigrationListQuerySchema.parse(c.req.query());
