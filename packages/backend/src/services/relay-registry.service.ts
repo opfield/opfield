@@ -406,8 +406,12 @@ export class RelayRegistryService {
         // While the registry takes no writes (garbage collection), a grant that may push is renewed for pulls only.
         // Failing the whole sync instead let every token of the node expire: its pulls failed too, and every
         // Availability change on it waited for the collection although it pulls images that are mirrored already.
+        // A repository at its storage quota keeps its pulls the same way; only its pushes are refused.
         if (
-          !(error instanceof AppError && error.code === 'INTERNAL_REGISTRY_NOT_WRITABLE') ||
+          !(
+            error instanceof AppError &&
+            (error.code === 'INTERNAL_REGISTRY_NOT_WRITABLE' || error.code === 'INTERNAL_REGISTRY_QUOTA_EXCEEDED')
+          ) ||
           !actions.includes('pull')
         ) {
           throw error;

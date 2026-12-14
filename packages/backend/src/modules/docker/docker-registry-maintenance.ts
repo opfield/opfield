@@ -323,6 +323,8 @@ export interface DockerRegistryMaintenanceStore {
   hasActiveRegistryUsers?(): Promise<boolean>;
   /** Whether artifacts were deleted since the last garbage collection, so their layers still take space. */
   hasUncollectedDeletions?(lastGcAt: Date | null): Promise<boolean>;
+  /** Bytes of the artifacts the registry holds in a repository and under its quota owner (see registryQuotaOwner). */
+  registryUsageBytes?(repository: string, owner: string): Promise<{ repositoryBytes: number; ownerBytes: number }>;
   /**
    * Of the registry's repositories, the build repositories of sources that no longer exist, that no record names and
    * that hold no tracked artifact, once found so for ORPHANED_REPOSITORY_GRACE_MS (tracked across runs).
@@ -556,6 +558,28 @@ class DrizzleDockerRegistryMaintenanceStore implements DockerRegistryMaintenance
         .limit(1),
     ]);
     return Boolean(build || operation);
+  }
+
+  async registryUsageBytes(
+    repository: string,
+    owner: string
+  ): Promise<{ repositoryBytes: number; ownerBytes: number }> {
+    const [row] = await this.db
+      .select({
+        repositoryBytes: sql<string>`coalesce(sum(${dockerBuildArtifacts.sizeBytes}) filter (where ${dockerBuildArtifacts.registryRepository} = ${repository}), 0)::text`,
+        ownerBytes: sql<string>`coalesce(sum(${dockerBuildArtifacts.sizeBytes}), 0)::text`,
+      })
+      .from(dockerBuildArtifacts)
+      .where(
+        and(
+          ne(dockerBuildArtifacts.status, 'deleted'),
+          or(
+            eq(dockerBuildArtifacts.registryRepository, owner),
+            sql`starts_with(${dockerBuildArtifacts.registryRepository}, ${`${owner}/`})`
+          )
+        )
+      );
+    return { repositoryBytes: Number(row?.repositoryBytes ?? 0), ownerBytes: Number(row?.ownerBytes ?? 0) };
   }
 
   async hasUncollectedDeletions(lastGcAt: Date | null): Promise<boolean> {

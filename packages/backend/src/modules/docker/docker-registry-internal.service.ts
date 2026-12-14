@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DrizzleClient } from '@/db/client.js';
 import type { DockerRegistryMaintenancePhase } from '@/db/schema/index.js';
 import { commercialModuleUnavailable } from '@/edition/unavailable.js';
-import { LEGACY_INTERNAL_REGISTRY_ID } from '@/lib/legacy-compat.js';
+import { LEGACY_INTERNAL_REGISTRY_ID, LEGACY_REGISTRY_NAMESPACE } from '@/lib/legacy-compat.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
@@ -49,6 +49,40 @@ const UNFINISHED_MAINTENANCE_CHECK_MS = 30_000;
  */
 export const REGISTRY_ACTIVE_USERS_WAIT_MS = 10 * 60_000;
 const REGISTRY_ACTIVE_USERS_POLL_MS = 5_000;
+/** Default bytes one repository may hold before write grants for it are refused (0: no quota). */
+export const DEFAULT_REGISTRY_REPOSITORY_QUOTA_BYTES = 50 * 1024 * 1024 * 1024;
+/** Default bytes the repositories of one owner (a build source, a promotion owner, a namespace) may hold together. */
+export const DEFAULT_REGISTRY_OWNER_QUOTA_BYTES = 200 * 1024 * 1024 * 1024;
+
+export interface RegistryQuotas {
+  repositoryBytes: number;
+  ownerBytes: number;
+}
+
+function quotaFromEnv(name: string, fallback: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+}
+
+/** The quotas in force: the defaults, or OPFIELD_REGISTRY_REPOSITORY_QUOTA_BYTES / OPFIELD_REGISTRY_OWNER_QUOTA_BYTES. */
+export function configuredRegistryQuotas(): RegistryQuotas {
+  return {
+    repositoryBytes: quotaFromEnv('OPFIELD_REGISTRY_REPOSITORY_QUOTA_BYTES', DEFAULT_REGISTRY_REPOSITORY_QUOTA_BYTES),
+    ownerBytes: quotaFromEnv('OPFIELD_REGISTRY_OWNER_QUOTA_BYTES', DEFAULT_REGISTRY_OWNER_QUOTA_BYTES),
+  };
+}
+
+/**
+ * Whose quota a repository counts against: a build source (`<ns>/builds/<source>`), a promotion owner
+ * (`<ns>/promotion/<owner>`), and so on for Opfield's namespace; the first path segment for any other repository.
+ */
+export function registryQuotaOwner(repository: string): string {
+  const segments = repository.split('/');
+  if (segments[0] === LEGACY_REGISTRY_NAMESPACE) return segments.slice(0, 3).join('/');
+  return segments[0] ?? repository;
+}
 
 export interface DockerRegistryExternalAccessConfig {
   externalAccessEnabled: boolean;
@@ -368,6 +402,34 @@ export class DockerInternalRegistryService {
     }
   }
 
+  /**
+   * Refuses a write grant for a repository that holds its quota already, or whose owner's repositories do: the grant
+   * is where a push is admitted, so a push past the quota is refused before any byte is sent.
+   */
+  async assertWriteQuota(repositories: string[], quotas: RegistryQuotas = configuredRegistryQuotas()): Promise<void> {
+    if (!this.store.registryUsageBytes || (quotas.repositoryBytes <= 0 && quotas.ownerBytes <= 0)) return;
+    for (const repository of new Set(repositories)) {
+      const owner = registryQuotaOwner(repository);
+      const usage = await this.store.registryUsageBytes(repository, owner);
+      const scope =
+        quotas.repositoryBytes > 0 && usage.repositoryBytes >= quotas.repositoryBytes
+          ? { scope: 'repository', usedBytes: usage.repositoryBytes, quotaBytes: quotas.repositoryBytes }
+          : quotas.ownerBytes > 0 && usage.ownerBytes >= quotas.ownerBytes
+            ? { scope: 'owner', usedBytes: usage.ownerBytes, quotaBytes: quotas.ownerBytes }
+            : null;
+      if (scope) {
+        throw new AppError(
+          507,
+          'INTERNAL_REGISTRY_QUOTA_EXCEEDED',
+          scope.scope === 'repository'
+            ? `Registry repository ${repository} holds its storage quota; remove older images to push again`
+            : `The registry repositories of ${owner} hold their storage quota; remove older images to push again`,
+          { repository, owner, ...scope }
+        );
+      }
+    }
+  }
+
   async issueToken(input: {
     subject: string;
     service?: string;
@@ -383,6 +445,9 @@ export class DockerInternalRegistryService {
     );
     if (writeRequested) {
       await this.assertBuildAdmission();
+      await this.assertWriteQuota(
+        input.requested.filter((grant) => grant.actions.includes('push')).map((grant) => grant.repository)
+      );
     }
     const { externalAccess: _externalAccess, ...tokenInput } = input;
     return this.tokenService.issueToken({
