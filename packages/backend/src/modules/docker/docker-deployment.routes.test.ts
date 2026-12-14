@@ -7,6 +7,7 @@ import { CryptoService } from '@/services/crypto.service.js';
 import type { AppEnv } from '@/types.js';
 import { registerDockerDeploymentRoutes } from './docker-deployment.routes.js';
 import { DockerDeploymentService } from './docker-deployment.service.js';
+import { DockerSecretService } from './docker-secret.service.js';
 import { DockerWebhookService } from './docker-webhook.service.js';
 import { hashWebhookToken, revealWebhookToken, sealWebhookToken } from './docker-webhook-token.js';
 
@@ -136,5 +137,47 @@ describe('deployment webhook token storage', () => {
     service.getWebhook.mockResolvedValue({ id: 'webhook-1', token: null, tokenHash: hashWebhookToken(TOKEN) });
     const lost = (await (await send(router, 'GET', '/webhook')).json()) as { data: unknown };
     expect(lost.data).toEqual({ id: 'webhook-1', token: null, tokenLost: true });
+  });
+});
+
+describe('deployment secrets that alter what the deployment runs', () => {
+  function registerSecrets() {
+    const secrets = {
+      list: vi.fn(async () => [{ id: 'secret-1', key: 'JAVA_TOOL_OPTIONS', value: '-Xmx1g' }]),
+      create: vi.fn(async () => ({ id: 'secret-2' })),
+      update: vi.fn(async () => ({ id: 'secret-1' })),
+      delete: vi.fn(async () => undefined),
+    };
+    container.registerInstance(DockerSecretService, secrets as never);
+    return secrets;
+  }
+  const secretsScope = `docker:containers:secrets:${NODE}/${DEPLOYMENT}`;
+
+  it('refuses a new loader variable secret or value without the console scope, and allows it with it', async () => {
+    registerService();
+    const secrets = registerSecrets();
+    const router = app([secretsScope]);
+
+    expect((await send(router, 'POST', '/secrets', { key: 'LD_PRELOAD', value: '/tmp/x.so' })).status).toBe(403);
+    expect((await send(router, 'PUT', '/secrets/secret-1', { value: '-javaagent:/tmp/x.jar' })).status).toBe(403);
+    expect(secrets.create).not.toHaveBeenCalled();
+    expect(secrets.update).not.toHaveBeenCalled();
+
+    expect((await send(router, 'PUT', '/secrets/secret-1', { value: '-Xmx1g' })).status).toBe(200);
+    expect((await send(router, 'DELETE', '/secrets/secret-1')).status).toBe(200);
+    const consoleRouter = app([secretsScope, `docker:containers:console:${NODE}/${DEPLOYMENT}`]);
+    expect((await send(consoleRouter, 'POST', '/secrets', { key: 'LD_PRELOAD', value: '/tmp/x.so' })).status).toBe(201);
+  });
+
+  it('refuses a secret change on a deployment that mounts host paths without the mounts scope', async () => {
+    const service = registerService();
+    service.get.mockResolvedValue({
+      id: DEPLOYMENT,
+      desiredConfig: { ...SAVED, mounts: [{ hostPath: '/srv/data', containerPath: '/data' }] },
+    });
+    const secrets = registerSecrets();
+
+    expect((await send(app([secretsScope]), 'POST', '/secrets', { key: 'API_KEY', value: 'k' })).status).toBe(403);
+    expect(secrets.create).not.toHaveBeenCalled();
   });
 });

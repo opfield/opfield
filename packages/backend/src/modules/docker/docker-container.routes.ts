@@ -100,9 +100,11 @@ import {
 } from './docker-container-observability.js';
 import {
   containerEnvChangeRequiredScopes,
+  containerHasHostBinds,
   containerRecreateRequiredScopes,
   containerUpdateRequiredScopes,
   envChangeRequiredScopes,
+  secretChangeRequiredScopes,
 } from './docker-container-scope-requirements.js';
 import { assertDockerCreationAccess } from './docker-creation-access.js';
 import { isDockerDeploymentManaged } from './docker-deployment-labels.js';
@@ -171,6 +173,33 @@ async function assertAdditionalContainerScopes(
 ) {
   for (const scope of scopes) {
     await requireDockerContainerScope(scope)(c as any, async () => {});
+  }
+}
+
+/**
+ * The scopes a secret change needs beyond docker:containers:secrets (see secretChangeRequiredScopes): a loader
+ * variable set to a new value needs console, any change on a container with host binds mounts. A container its first
+ * build has not created yet has no binds.
+ */
+async function assertSecretChangeScopes(
+  c: Parameters<Parameters<OpenAPIHono<AppEnv>['openapi']>[1]>[0],
+  stored: { name: string; pending: boolean },
+  change: { key: string; value: string } | { id: string; value?: string }
+) {
+  const nodeId = c.req.param('nodeId')!;
+  const containerId = c.req.param('containerId')!;
+  const hostBinds = stored.pending
+    ? false
+    : await containerHasHostBinds(container.resolve(DockerManagementService), nodeId, containerId);
+  const required = await secretChangeRequiredScopes(
+    container.resolve(DockerSecretService),
+    nodeId,
+    stored.name,
+    change,
+    { hostBinds }
+  );
+  for (const scope of required) {
+    await requireDockerContainerScope(scope, 'containerId', { allowPendingSource: true })(c as any, async () => {});
   }
 }
 
@@ -950,12 +979,13 @@ export function registerContainerRoutes(router: OpenAPIHono<AppEnv>) {
       const service = container.resolve(DockerSecretService);
       const nodeId = c.req.param('nodeId')!;
       const containerId = c.req.param('containerId')!;
-      const { name: containerName, pending } = await storedEnvironmentName(nodeId, containerId);
-      if (!pending) await assertComposeChildMutationAllowed(nodeId, containerId);
+      const stored = await storedEnvironmentName(nodeId, containerId);
+      if (!stored.pending) await assertComposeChildMutationAllowed(nodeId, containerId);
       const user = c.get('user')!;
       const body = await c.req.json();
       const { key, value } = SecretCreateSchema.parse(body);
-      const data = await service.create(nodeId, containerName, key, value, user.id);
+      await assertSecretChangeScopes(c, stored, { key, value });
+      const data = await service.create(nodeId, stored.name, key, value, user.id);
       return c.json({ data }, 201);
     }
   );
@@ -971,12 +1001,13 @@ export function registerContainerRoutes(router: OpenAPIHono<AppEnv>) {
       const nodeId = c.req.param('nodeId')!;
       const secretId = c.req.param('secretId')!;
       const containerId = c.req.param('containerId')!;
-      const { name: containerName, pending } = await storedEnvironmentName(nodeId, containerId);
-      if (!pending) await assertComposeChildMutationAllowed(nodeId, containerId);
+      const stored = await storedEnvironmentName(nodeId, containerId);
+      if (!stored.pending) await assertComposeChildMutationAllowed(nodeId, containerId);
       const user = c.get('user')!;
       const body = await c.req.json();
       const { value } = SecretUpdateSchema.parse(body);
-      const data = await service.update(secretId, nodeId, value, user.id, containerName);
+      await assertSecretChangeScopes(c, stored, { id: secretId, value });
+      const data = await service.update(secretId, nodeId, value, user.id, stored.name);
       return c.json({ data });
     }
   );
@@ -992,10 +1023,11 @@ export function registerContainerRoutes(router: OpenAPIHono<AppEnv>) {
       const nodeId = c.req.param('nodeId')!;
       const secretId = c.req.param('secretId')!;
       const containerId = c.req.param('containerId')!;
-      const { name: containerName, pending } = await storedEnvironmentName(nodeId, containerId);
-      if (!pending) await assertComposeChildMutationAllowed(nodeId, containerId);
+      const stored = await storedEnvironmentName(nodeId, containerId);
+      if (!stored.pending) await assertComposeChildMutationAllowed(nodeId, containerId);
       const user = c.get('user')!;
-      await service.delete(secretId, nodeId, user.id, containerName);
+      await assertSecretChangeScopes(c, stored, { id: secretId });
+      await service.delete(secretId, nodeId, user.id, stored.name);
       return c.json({ success: true });
     }
   );

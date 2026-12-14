@@ -17,7 +17,10 @@ import type { DockerManagementService } from '@/modules/docker/docker.service.js
 import { dockerScopedNodeIds } from '@/modules/docker/docker-access-resource.service.js';
 import {
   containerEnvChangeRequiredScopes,
+  containerHasHostBinds,
+  deploymentHasHostBinds,
   envChangeRequiredScopes,
+  secretChangeRequiredScopes,
 } from '@/modules/docker/docker-container-scope-requirements.js';
 import { isDockerDeploymentManaged } from '@/modules/docker/docker-deployment-labels.js';
 import { envListToMap } from '@/modules/docker/docker-env-operations.js';
@@ -212,23 +215,40 @@ export async function manageDockerContainerConfigTool(
     ensureToolScopeForResource(user, secretScope, await authorizationResourceId(secretScope));
     const { DockerSecretService } = await import('@/modules/docker/docker-secret.service.js');
     const secretService = container.resolve(DockerSecretService);
+    let deployment: { desiredConfig: object } | undefined;
     if (targetType === 'deployment') {
       const { DockerDeploymentService } = await import('@/modules/docker/docker-deployment.service.js');
-      await container.resolve(DockerDeploymentService).get(nodeId, deploymentId);
+      deployment = await container.resolve(DockerDeploymentService).get(nodeId, deploymentId);
     }
     if (operation === 'list_secrets') {
       return secretService.list(nodeId, secretContainerName, Boolean(args.reveal));
     }
     if (targetType === 'container' && !pending) await assertComposeChildMutationAllowed(nodeId, containerId);
+    // As the secret routes: a loader variable set to a new value needs console, a change with host binds mounts.
+    const ensureSecretChangeScopes = async (
+      change: { key: string; value: string } | { id: string; value?: string }
+    ) => {
+      const hostBinds = deployment
+        ? deploymentHasHostBinds(deployment)
+        : !pending && (await containerHasHostBinds(context.dockerService, nodeId, containerId));
+      for (const scope of await secretChangeRequiredScopes(secretService, nodeId, secretContainerName, change, {
+        hostBinds,
+      })) {
+        ensureToolScopeForResource(user, scope, await authorizationResourceId(scope));
+      }
+    };
     if (operation === 'create_secret') {
       const input = SecretCreateSchema.parse(args);
+      await ensureSecretChangeScopes({ key: input.key, value: input.value });
       return secretService.create(nodeId, secretContainerName, input.key, input.value, user.id);
     }
     if (operation === 'update_secret') {
       const input = SecretUpdateSchema.parse(args);
+      await ensureSecretChangeScopes({ id: String(args.secretId), value: input.value });
       return secretService.update(String(args.secretId), nodeId, input.value, user.id, secretContainerName);
     }
     if (operation === 'delete_secret') {
+      await ensureSecretChangeScopes({ id: String(args.secretId) });
       await secretService.delete(String(args.secretId), nodeId, user.id, secretContainerName);
       return { success: true };
     }

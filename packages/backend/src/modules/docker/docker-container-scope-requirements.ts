@@ -126,10 +126,65 @@ export async function containerEnvChangeRequiredScopes(
     if (separator === -1) current[entry] = '';
     else current[entry.slice(0, separator)] = entry.slice(separator + 1);
   }
-  const hostBinds = normalizeMountDefinitionsFromInspect(
+  return envChangeRequiredScopes(current, change, { hostBinds: inspectHasHostBinds(inspect) });
+}
+
+function inspectHasHostBinds(inspect: unknown): boolean {
+  return normalizeMountDefinitionsFromInspect(
     inspect as Parameters<typeof normalizeMountDefinitionsFromInspect>[0]
   ).some((definition) => definition.type === 'bind');
-  return envChangeRequiredScopes(current, change, { hostBinds });
+}
+
+/** Whether a created container runs with host bind mounts (as envChangeRequiredScopes counts them). */
+export async function containerHasHostBinds(
+  reader: { inspectContainer(nodeId: string, containerId: string): Promise<unknown> },
+  nodeId: string,
+  containerId: string
+): Promise<boolean> {
+  return inspectHasHostBinds(await reader.inspectContainer(nodeId, containerId));
+}
+
+/** Whether a deployment's saved configuration mounts host paths. */
+export function deploymentHasHostBinds(saved: { desiredConfig: object }): boolean {
+  const mounts = (saved.desiredConfig as { mounts?: unknown }).mounts;
+  return (
+    Array.isArray(mounts) &&
+    mounts.some((mount) => typeof mount?.hostPath === 'string' && (mount.hostPath as string).trim().length > 0)
+  );
+}
+
+/** The stored secrets of a container or deployment, as DockerSecretService lists them. */
+interface SecretReader {
+  list(
+    nodeId: string,
+    containerName: string,
+    reveal: boolean,
+    includeManaged?: boolean
+  ): Promise<Array<{ id: string; key: string; value: string }>>;
+}
+
+/**
+ * envChangeRequiredScopes for one secret of a container or deployment (secrets reach the workload as env): creating
+ * `key`, updating the secret `id` to `value`, or deleting it (no value). An unknown id needs nothing more: the secret
+ * service answers it as not found.
+ */
+export async function secretChangeRequiredScopes(
+  secrets: SecretReader,
+  nodeId: string,
+  containerName: string,
+  change: { key: string; value: string } | { id: string; value?: string },
+  options: { hostBinds: boolean }
+): Promise<string[]> {
+  const stored = await secrets.list(nodeId, containerName, true, true);
+  const current = Object.fromEntries(stored.map((secret) => [secret.key, secret.value]));
+  if ('key' in change) return envChangeRequiredScopes(current, { env: { [change.key]: change.value } }, options);
+  const secret = stored.find((candidate) => candidate.id === change.id);
+  if (!secret) return [];
+  return envChangeRequiredScopes(
+    current,
+    change.value === undefined ? { removeEnv: [secret.key] } : { env: { [secret.key]: change.value } },
+    options
+  );
 }
 
 /** envChangeRequiredScopes for a deployment, whose requested env replaces the saved one. */
@@ -138,13 +193,12 @@ export function deploymentEnvChangeRequiredScopes(
   saved: { desiredConfig: object }
 ): string[] {
   if (nextEnv === undefined) return [];
-  const savedConfig = saved.desiredConfig as { env?: Record<string, string> | null; mounts?: unknown };
-  const hostBinds =
-    Array.isArray(savedConfig.mounts) &&
-    savedConfig.mounts.some(
-      (mount) => typeof mount?.hostPath === 'string' && (mount.hostPath as string).trim().length > 0
-    );
-  return envChangeRequiredScopes(savedConfig.env ?? {}, { env: nextEnv }, { hostBinds, replace: true });
+  const savedEnv = (saved.desiredConfig as { env?: Record<string, string> | null }).env ?? {};
+  return envChangeRequiredScopes(
+    savedEnv,
+    { env: nextEnv },
+    { hostBinds: deploymentHasHostBinds(saved), replace: true }
+  );
 }
 
 /**

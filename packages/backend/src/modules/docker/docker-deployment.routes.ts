@@ -40,7 +40,9 @@ import {
 import { hasDockerResourceScope } from './docker-access-resource.service.js';
 import {
   deploymentDeployRequiredScopes,
+  deploymentHasHostBinds,
   deploymentUpdateRequiredScopes,
+  secretChangeRequiredScopes,
 } from './docker-container-scope-requirements.js';
 import {
   DockerDeploymentCreateSchema,
@@ -78,6 +80,23 @@ function assertDeploymentChangeAccess(scopes: string[], nodeId: string, deployme
 
 function deploymentSecretContainerName(deploymentId: string) {
   return `deployment:${deploymentId}`;
+}
+
+/** Secret changes of a deployment need what its env changes need beyond secrets (see secretChangeRequiredScopes). */
+async function assertDeploymentSecretChangeAccess(
+  scopes: string[],
+  nodeId: string,
+  deployment: { id: string; desiredConfig: object },
+  change: { key: string; value: string } | { id: string; value?: string }
+) {
+  const required = await secretChangeRequiredScopes(
+    container.resolve(DockerSecretService),
+    nodeId,
+    deploymentSecretContainerName(deployment.id),
+    change,
+    { hostBinds: deploymentHasHostBinds(deployment) }
+  );
+  assertDeploymentChangeAccess(scopes, nodeId, deployment.id, required);
 }
 
 const DOCKER_RESOURCE_LIST_MAX = 1000;
@@ -445,9 +464,10 @@ export function registerDockerDeploymentRoutes(router: OpenAPIHono<AppEnv>) {
       const secretService = container.resolve(DockerSecretService);
       const nodeId = c.req.param('nodeId')!;
       const deploymentId = c.req.param('deploymentId')!;
-      await deploymentService.get(nodeId, deploymentId);
+      const deployment = await deploymentService.get(nodeId, deploymentId);
       const user = c.get('user')!;
       const { key, value } = SecretCreateSchema.parse(await c.req.json());
+      await assertDeploymentSecretChangeAccess(c.get('effectiveScopes') || [], nodeId, deployment, { key, value });
       const data = await secretService.create(nodeId, deploymentSecretContainerName(deploymentId), key, value, user.id);
       return c.json({ data }, 201);
     }
@@ -460,9 +480,13 @@ export function registerDockerDeploymentRoutes(router: OpenAPIHono<AppEnv>) {
       const secretService = container.resolve(DockerSecretService);
       const nodeId = c.req.param('nodeId')!;
       const deploymentId = c.req.param('deploymentId')!;
-      await deploymentService.get(nodeId, deploymentId);
+      const deployment = await deploymentService.get(nodeId, deploymentId);
       const user = c.get('user')!;
       const { value } = SecretUpdateSchema.parse(await c.req.json());
+      await assertDeploymentSecretChangeAccess(c.get('effectiveScopes') || [], nodeId, deployment, {
+        id: c.req.param('secretId')!,
+        value,
+      });
       const data = await secretService.update(
         c.req.param('secretId')!,
         nodeId,
@@ -481,8 +505,11 @@ export function registerDockerDeploymentRoutes(router: OpenAPIHono<AppEnv>) {
       const secretService = container.resolve(DockerSecretService);
       const nodeId = c.req.param('nodeId')!;
       const deploymentId = c.req.param('deploymentId')!;
-      await deploymentService.get(nodeId, deploymentId);
+      const deployment = await deploymentService.get(nodeId, deploymentId);
       const user = c.get('user')!;
+      await assertDeploymentSecretChangeAccess(c.get('effectiveScopes') || [], nodeId, deployment, {
+        id: c.req.param('secretId')!,
+      });
       await secretService.delete(
         c.req.param('secretId')!,
         nodeId,

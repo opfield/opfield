@@ -6,6 +6,7 @@ import { errorHandler } from '@/middleware/error-handler.js';
 import { AuditService } from '@/modules/audit/audit.service.js';
 import type { AppEnv } from '@/types.js';
 import { DockerAvailabilityService } from './availability/docker-availability.service.js';
+import { DockerWorkloadResolverService } from './availability/docker-workload-resolver.service.js';
 import { DockerManagementService } from './docker.service.js';
 import { registerContainerRoutes } from './docker-container.routes.js';
 import { DockerEnvironmentService } from './docker-environment.service.js';
@@ -143,5 +144,88 @@ describe('container environment changes that alter what the container runs', () 
     );
     expect(refused.status).toBe(403);
     expect(env.replace).not.toHaveBeenCalled();
+  });
+});
+
+/** The stored secrets of "web" (LD_PRELOAD already set) behind the secret routes. */
+function webSecrets() {
+  const secrets = {
+    list: vi.fn(async () => [{ id: 'secret-1', key: 'LD_PRELOAD', value: '/lib/approved.so' }]),
+    create: vi.fn(async () => ({ id: 'secret-2' })),
+    update: vi.fn(async () => ({ id: 'secret-1' })),
+    delete: vi.fn(async () => undefined),
+  };
+  container.registerInstance(DockerSecretService, secrets as never);
+  container.registerInstance(DockerWorkloadResolverService, { resolve: vi.fn(async () => null) } as never);
+  return secrets;
+}
+
+const json = (method: string, body?: unknown) => ({
+  method,
+  headers: { 'content-type': 'application/json' },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+
+describe('container secrets that alter what the container runs', () => {
+  const secretsScope = `docker:containers:secrets:${NODE}/web`;
+
+  it('refuses a new loader variable secret, or a new value for one, without the console scope', async () => {
+    createdWeb();
+    const secrets = webSecrets();
+    const router = app([secretsScope]);
+
+    const created = await router.request(
+      `/nodes/${NODE}/containers/${CONTAINER}/secrets`,
+      json('POST', { key: 'NODE_OPTIONS', value: '--require /tmp/x.js' })
+    );
+    expect(created.status).toBe(403);
+    const updated = await router.request(
+      `/nodes/${NODE}/containers/${CONTAINER}/secrets/secret-1`,
+      json('PUT', { value: '/tmp/x.so' })
+    );
+    expect(updated.status).toBe(403);
+    expect(secrets.create).not.toHaveBeenCalled();
+    expect(secrets.update).not.toHaveBeenCalled();
+  });
+
+  it('needs nothing more to save the same value, delete it, or set an ordinary secret', async () => {
+    createdWeb();
+    const secrets = webSecrets();
+    const router = app([secretsScope]);
+
+    expect(
+      (
+        await router.request(
+          `/nodes/${NODE}/containers/${CONTAINER}/secrets/secret-1`,
+          json('PUT', { value: '/lib/approved.so' })
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await router.request(
+          `/nodes/${NODE}/containers/${CONTAINER}/secrets`,
+          json('POST', { key: 'API_KEY', value: 'k' })
+        )
+      ).status
+    ).toBe(201);
+    expect(
+      (await router.request(`/nodes/${NODE}/containers/${CONTAINER}/secrets/secret-1`, json('DELETE'))).status
+    ).toBe(200);
+    expect(secrets.update).toHaveBeenCalledOnce();
+    expect(secrets.create).toHaveBeenCalledOnce();
+    expect(secrets.delete).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a secret change on a container with a host bind mount without the mounts scope', async () => {
+    createdWeb({ binds: ['/srv/data:/data'] });
+    const secrets = webSecrets();
+
+    const refused = await app([secretsScope]).request(
+      `/nodes/${NODE}/containers/${CONTAINER}/secrets`,
+      json('POST', { key: 'API_KEY', value: 'k' })
+    );
+    expect(refused.status).toBe(403);
+    expect(secrets.create).not.toHaveBeenCalled();
   });
 });
