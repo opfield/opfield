@@ -4,6 +4,8 @@ import type { DrizzleClient } from '@/db/client.js';
 import type { CommercialEditionRuntime } from '@/edition/runtime.js';
 import { hasScope, hasScopeForCreation, hasScopeForResource } from '@/lib/permissions.js';
 import { AppError } from '@/middleware/error-handler.js';
+import { receivedLayerSecrets } from '@/modules/apps/app-container-layer.js';
+import { layerOwnerKey } from '@/modules/apps/app-env-layer.js';
 import { AuditService } from '@/modules/audit/audit.service.js';
 import { assertNodeAllowsServiceCreation } from '@/modules/nodes/service-creation-lock.js';
 import { beginNodeArchiveTransfer, releaseWhenStreamEnds } from '@/services/node-long-tasks.js';
@@ -223,7 +225,17 @@ export async function openDockerContainerArchiveExport(args: {
     if (query.includeSecrets) {
       secrets = await secretService.getUserDecryptedMap(nodeId, containerName);
     } else {
-      secretKeys = (await secretService.list(nodeId, containerName, false)).map((secret) => secret.key);
+      // A captured layer leaves out every secret the container runs with: its own, its link credentials and the app
+      // environment's it received.
+      const layer = await receivedLayerSecrets([
+        { kind: 'container', ownerKey: layerOwnerKey('container', containerName, nodeId) },
+      ]);
+      secretKeys = [
+        ...new Set([
+          ...(await secretService.list(nodeId, containerName, false, true)).map((secret) => secret.key),
+          ...layer.keys,
+        ]),
+      ];
     }
   }
   const dispatch = container.resolve(DockerMigrationDispatchAdapter);

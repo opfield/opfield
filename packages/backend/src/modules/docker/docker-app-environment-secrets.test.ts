@@ -1,12 +1,16 @@
 import 'reflect-metadata';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { container } from '@/container.js';
+import { container, TOKENS } from '@/container.js';
 import { LEGACY_LABEL_PREFIX } from '@/lib/legacy-compat.js';
 import { executeDockerTool } from '@/modules/ai/ai.docker-tools.js';
 import { AppEnvLayerService, type EnvironmentLayer, layerDigest } from '@/modules/apps/app-env-layer.js';
+import { AuditService } from '@/modules/audit/audit.service.js';
 import type { User } from '@/types.js';
 import { DockerManagementService } from './docker.service.js';
+import { openDockerContainerArchiveExport } from './docker-container-archive-operations.js';
 import { getContainerEnv } from './docker-env-operations.js';
+import { DockerMigrationDispatchAdapter } from './docker-migration-dispatch.js';
+import { DockerSecretService } from './docker-secret.service.js';
 
 // get_docker_container also names the container's Git source, which is read from the database.
 vi.mock('./docker-source-build-state.js', async (importOriginal) => ({
@@ -51,6 +55,9 @@ const layers = {
 const secretService = {
   getSecretKeys: vi.fn(async () => new Set<string>()),
   getDecryptedMap: vi.fn(async () => ({})),
+  list: vi.fn(async (_nodeId: string, _name: string, _reveal: boolean, includeManaged = false) =>
+    includeManaged ? [{ key: 'OWN_SECRET' }, { key: 'DATABASE_URL' }] : [{ key: 'OWN_SECRET' }]
+  ),
 };
 
 const containerInspect = () => ({
@@ -206,5 +213,34 @@ describe('app environment secrets a workload received', () => {
     const withoutInspect = await evidence({ success: false, error: 'inspect timed out' });
     expect(withoutInspect).toContain('listening on 3000');
     expect(withoutInspect).not.toContain(API_PIN);
+  });
+
+  it('leave the captured layer of an archive exported without secrets, with the link credentials', async () => {
+    const executeDockerArchive = vi.fn(async () => ({ filename: 'web.ofca', stream: new ReadableStream() }));
+    container.registerInstance(TOKENS.CommercialEdition, { executeDockerArchive } as never);
+    container.registerInstance(DockerManagementService, {
+      inspectContainer: vi.fn(async () => ({ ...containerInspect(), scopeResourceId: 'web-resource' })),
+      getContainerEnv: vi.fn(async () => ['MODE=prod']),
+    } as never);
+    container.registerInstance(DockerSecretService, secretService as never);
+    container.registerInstance(DockerMigrationDispatchAdapter, {} as never);
+    container.registerInstance(AuditService, { log: vi.fn().mockResolvedValue(undefined) } as never);
+    const resource = `${NODE_ID}/web-resource`;
+
+    await openDockerContainerArchiveExport({
+      nodeId: NODE_ID,
+      containerId: 'web-id',
+      query: {
+        includeWritableLayer: true,
+        imageMode: 'registry',
+        includeEnvironment: true,
+        includeSecrets: false,
+      } as never,
+      actorScopes: [`docker:containers:environment:${resource}`],
+      userId: 'user-1',
+    });
+
+    const args = (executeDockerArchive.mock.calls[0] as unknown as [string, { secretKeys: string[] }])[1];
+    expect([...args.secretKeys].sort()).toEqual(['API_KEY', 'API_PIN', 'DATABASE_URL', 'OWN_SECRET']);
   });
 });
