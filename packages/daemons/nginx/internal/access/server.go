@@ -182,7 +182,7 @@ func (s *Server) evaluate(r *http.Request) *request {
 	if identity := policy.serviceTokenIdentity(r, now); identity != nil {
 		req.identity, req.source = identity, SourceServiceToken
 	} else if hasMethod(list, MethodBasic) {
-		if identity := s.basic.identity(list, r, now); identity != nil {
+		if identity := s.basic.identity(list, req.client, r, now); identity != nil {
 			req.identity, req.source = identity, SourceBasic
 		}
 	}
