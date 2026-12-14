@@ -10,6 +10,7 @@ import {
   isCreateFolderAllowed,
 } from "@/components/common/CreateFolderSelect";
 import { PanelShell } from "@/components/common/PanelShell";
+import { SwitchCard } from "@/components/common/SwitchCard";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,6 +21,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { NumericInput } from "@/components/ui/numeric-input";
 import {
   Select,
   SelectContent,
@@ -85,6 +87,9 @@ export function WebhookDialog({
   const [signingSecret, setSigningSecret] = useState("");
   const [signingHeader, setSigningHeader] = useState("X-Signature-256");
   const [headers, setHeaders] = useState<Array<{ key: string; value: string }>>([]);
+  const [groupAlerts, setGroupAlerts] = useState(false);
+  const [groupWaitSeconds, setGroupWaitSeconds] = useState(3);
+  const [groupMaxAlerts, setGroupMaxAlerts] = useState(15);
 
   const bodyEditorRef = useRef<TemplateEditorHandle>(null);
 
@@ -102,6 +107,9 @@ export function WebhookDialog({
     setSigningHeader(webhook?.signingHeader ?? "X-Signature-256");
     const wHeaders = webhook?.headers as Record<string, string> | null;
     setHeaders(Object.entries(wHeaders ?? {}).map(([key, value]) => ({ key, value })));
+    setGroupAlerts(webhook?.groupAlerts ?? false);
+    setGroupWaitSeconds(webhook?.groupWaitSeconds ?? 3);
+    setGroupMaxAlerts(webhook?.groupMaxAlerts ?? 15);
     api
       .getWebhookPresets()
       .then(setPresets)
@@ -143,6 +151,18 @@ export function WebhookDialog({
       toast.error("URL must start with http:// or https://");
       return;
     }
+    if (
+      groupAlerts &&
+      (!Number.isInteger(groupWaitSeconds) ||
+        groupWaitSeconds < 1 ||
+        groupWaitSeconds > 60 ||
+        !Number.isInteger(groupMaxAlerts) ||
+        groupMaxAlerts < 1 ||
+        groupMaxAlerts > 50)
+    ) {
+      toast.error("Wait must be 1–60 seconds and group size 1–50 alerts");
+      return;
+    }
     setSaving(true);
     try {
       const headersObj: Record<string, string> = {};
@@ -157,6 +177,8 @@ export function WebhookDialog({
         bodyTemplate: bodyTemplate || undefined,
         signingHeader,
         headers: headersObj,
+        groupAlerts,
+        ...(groupAlerts ? { groupWaitSeconds, groupMaxAlerts } : {}),
       };
       if (signingSecret) data.signingSecret = signingSecret;
       if (isEdit) {
@@ -260,6 +282,52 @@ export function WebhookDialog({
                     placeholder={isEdit ? "********" : "Optional"}
                   />
                 </div>
+              </div>
+              <div className="space-y-3">
+                <SwitchCard
+                  label="Group alerts"
+                  description={
+                    groupAlerts
+                      ? "Alerts of one rule that fire or resolve close together go out as one message."
+                      : "Each alert goes out as its own message."
+                  }
+                  checked={groupAlerts}
+                  onCheckedChange={setGroupAlerts}
+                />
+                {groupAlerts && (
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label htmlFor="webhook-group-wait" className="text-sm font-medium">
+                        Wait for more, seconds
+                      </label>
+                      <NumericInput
+                        id="webhook-group-wait"
+                        value={groupWaitSeconds}
+                        onChange={setGroupWaitSeconds}
+                        min={1}
+                        max={60}
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        After the latest alert, 1–60. A group waits at most 5 times this.
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="webhook-group-max" className="text-sm font-medium">
+                        Alerts per message
+                      </label>
+                      <NumericInput
+                        id="webhook-group-max"
+                        value={groupMaxAlerts}
+                        onChange={setGroupMaxAlerts}
+                        min={1}
+                        max={50}
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        1–50, fewer if the receiver's message limit is reached.
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
               <PanelShell
                 title="Custom Headers"

@@ -30,6 +30,12 @@ export const notificationWebhooks = pgTable(
     bodyTemplate: text('body_template'),
     headers: jsonb('headers').$type<Record<string, string>>().notNull().default({}),
 
+    // Alert grouping: alerts of one rule in one state that come within groupWaitSeconds of each other (at most 5 times
+    // that after the first) go out as one message of up to groupMaxAlerts alerts. See notification-alert-groups.ts.
+    groupAlerts: boolean('group_alerts').notNull().default(false),
+    groupWaitSeconds: integer('group_wait_seconds').notNull().default(3),
+    groupMaxAlerts: integer('group_max_alerts').notNull().default(15),
+
     // Delivery queue. While the target cannot be reached the whole webhook pauses (deliveryPausedUntil) and resumes in
     // order; deliveryFailures counts the unreachable sends in a row (the backoff step). One sender at a time holds the
     // lease, so deliveries go out in order also with several Opfield instances.

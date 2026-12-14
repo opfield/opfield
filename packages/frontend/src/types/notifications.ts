@@ -65,6 +65,12 @@ export interface NotificationWebhook {
   templatePreset: string | null;
   bodyTemplate: string | null;
   headers: Record<string, string>;
+  /** Alerts of one rule in one state that come close together go out as one message. */
+  groupAlerts?: boolean;
+  /** Seconds a group waits after its newest alert (1-60); at most 5 times this after its first. */
+  groupWaitSeconds?: number;
+  /** Most alerts in one grouped message (1-50). */
+  groupMaxAlerts?: number;
   /** Webhook folder; null is ungrouped. */
   folderId?: string | null;
   sortOrder?: number;

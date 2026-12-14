@@ -212,7 +212,7 @@ export const NOTIFICATION_AI_TOOLS: AIToolDefinition[] = [
   {
     name: 'list_webhooks',
     description:
-      'List notification webhooks. Returns id, name, url, method, enabled, templatePreset, headers, folderId (null: ungrouped) and sortOrder, in the order of the webhook list (folders in tree order, then ungrouped). URL and headers are revealed only with notifications:webhooks:manage on the webhook. list_resource_folders with notification_webhooks names the folders, manage_resource_folder moves webhooks between them.',
+      'List notification webhooks. Returns id, name, url, method, enabled, templatePreset, headers, groupAlerts, groupWaitSeconds, groupMaxAlerts, folderId (null: ungrouped) and sortOrder, in the order of the webhook list (folders in tree order, then ungrouped). URL and headers are revealed only with notifications:webhooks:manage on the webhook. list_resource_folders with notification_webhooks names the folders, manage_resource_folder moves webhooks between them.',
     parameters: {
       type: 'object',
       properties: {
@@ -252,6 +252,25 @@ export const NOTIFICATION_AI_TOOLS: AIToolDefinition[] = [
           description: 'Extra HTTP headers sent with each delivery',
         },
         enabled: { type: 'boolean', description: 'Default true' },
+        groupAlerts: {
+          type: 'boolean',
+          description:
+            'Group alert notifications: alerts of one rule in one state (fired or resolved) that come within groupWaitSeconds of each other go out as one message (default false)',
+        },
+        groupWaitSeconds: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 60,
+          description:
+            'Seconds a group waits after its newest alert for the next one, at most 5 times this after its first (default 3)',
+        },
+        groupMaxAlerts: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 50,
+          description:
+            "Most alerts in one grouped message; also cut to the receiver's length limits, the rest go in the next message (default 15)",
+        },
         folderId: {
           type: ['string', 'null'],
           description:
@@ -284,6 +303,25 @@ export const NOTIFICATION_AI_TOOLS: AIToolDefinition[] = [
           type: 'object',
           additionalProperties: { type: 'string' },
           description: 'Full replacement set of extra HTTP headers',
+        },
+        groupAlerts: {
+          type: 'boolean',
+          description:
+            'Group alert notifications: alerts of one rule in one state (fired or resolved) that come within groupWaitSeconds of each other go out as one message (default false)',
+        },
+        groupWaitSeconds: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 60,
+          description:
+            'Seconds a group waits after its newest alert for the next one, at most 5 times this after its first (default 3)',
+        },
+        groupMaxAlerts: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 50,
+          description:
+            "Most alerts in one grouped message; also cut to the receiver's length limits, the rest go in the next message (default 15)",
         },
       },
       required: ['webhookId'],

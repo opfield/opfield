@@ -155,6 +155,9 @@ export class NotificationWebhookService {
         templatePreset: input.templatePreset ?? null,
         bodyTemplate: input.bodyTemplate ?? null,
         headers: input.headers,
+        groupAlerts: input.groupAlerts,
+        groupWaitSeconds: input.groupWaitSeconds,
+        groupMaxAlerts: input.groupMaxAlerts,
       })
       .returning();
 
@@ -194,6 +197,9 @@ export class NotificationWebhookService {
     if (input.templatePreset !== undefined) updates.templatePreset = input.templatePreset;
     if (input.bodyTemplate !== undefined) updates.bodyTemplate = input.bodyTemplate;
     if (input.headers !== undefined) updates.headers = input.headers;
+    if (input.groupAlerts !== undefined) updates.groupAlerts = input.groupAlerts;
+    if (input.groupWaitSeconds !== undefined) updates.groupWaitSeconds = input.groupWaitSeconds;
+    if (input.groupMaxAlerts !== undefined) updates.groupMaxAlerts = input.groupMaxAlerts;
 
     if (input.signingSecret === null) {
       updates.signingSecret = null;
