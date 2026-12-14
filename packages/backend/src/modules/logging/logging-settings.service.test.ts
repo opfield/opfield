@@ -1,11 +1,29 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { Env } from '@/config/env.js';
 import { LEGACY_INSTALL_DIR_NAME, LEGACY_LOGS_DATABASE } from '@/lib/legacy-compat.js';
+import { checkOutboundDestination, type OutboundDestinationCheck } from '@/modules/settings/outbound-destination.js';
 import { LoggingSettingsService } from './logging-settings.service.js';
 
-function serviceWithStored(stored: Record<string, unknown>) {
-  let value: Record<string, unknown> = stored;
+const controlPlaneEnv = {
+  DATABASE_URL: 'postgres://opfield:secret@postgres:5432/opfield',
+  REDIS_URL: 'redis://:secret@redis:6379',
+} as Env;
+
+/** Allows any host that is not a control-plane service name, without a DNS lookup. */
+async function allowPublic(host: string): Promise<OutboundDestinationCheck> {
+  if (['redis', 'postgres', 'app', 'relay', 'registry'].includes(host)) {
+    return checkOutboundDestination(host, controlPlaneEnv);
+  }
+  return { host, resolvedAddresses: ['203.0.113.10'], allowed: true };
+}
+
+function serviceWithStored(
+  stored: Record<string, unknown> | null,
+  checkDestination: (host: string) => Promise<OutboundDestinationCheck> = allowPublic
+) {
+  let value: Record<string, unknown> | null = stored;
   const db = {
-    select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ value }] }) }) }),
+    select: () => ({ from: () => ({ where: () => ({ limit: async () => (value ? [{ value }] : []) }) }) }),
     insert: () => ({
       values: (row: { value: Record<string, unknown> }) => ({
         onConflictDoUpdate: vi.fn(async () => {
@@ -18,7 +36,10 @@ function serviceWithStored(stored: Record<string, unknown>) {
     encryptString: (plain: string) => ({ encryptedKey: plain, encryptedDek: 'dek' }),
     decryptString: (secret: { encryptedKey: string }) => secret.encryptedKey,
   };
-  return { service: new LoggingSettingsService(db as never, crypto as never), stored: () => value };
+  return {
+    service: new LoggingSettingsService(db as never, crypto as never, checkDestination),
+    stored: () => value,
+  };
 }
 
 const EXTERNAL = {
@@ -50,5 +71,69 @@ describe('LoggingSettingsService.saveConfig', () => {
     await expect(
       service.saveConfig({ mode: 'external', url: 'https://other.example.com/', password: 'new-password' })
     ).resolves.toMatchObject({ url: 'https://other.example.com/', password: 'new-password' });
+  });
+});
+
+describe('logging backend destination', () => {
+  it('refuses a control-plane service as the ClickHouse endpoint, in either mode', async () => {
+    const { service, stored } = serviceWithStored(EXTERNAL);
+    for (const mode of ['external', 'local'] as const) {
+      await expect(
+        service.saveConfig({ mode, url: 'http://redis:6379', username: 'logs', password: 'secret' })
+      ).rejects.toMatchObject({ statusCode: 400, code: 'LOGGING_DESTINATION_NOT_ALLOWED' });
+    }
+    expect(stored()).toBe(EXTERNAL);
+  });
+
+  it('refuses a user name or password inside the ClickHouse URL', async () => {
+    const { service, stored } = serviceWithStored(EXTERNAL);
+    await expect(
+      service.saveConfig({ mode: 'external', url: 'https://logs:secret@clickhouse.example.net/', password: 'secret' })
+    ).rejects.toMatchObject({ statusCode: 400, code: 'LOGGING_DESTINATION_NOT_ALLOWED' });
+    expect(stored()).toBe(EXTERNAL);
+  });
+
+  it('keeps an unchanged saved endpoint and the bundled local ClickHouse without a policy lookup', async () => {
+    const check = vi.fn(allowPublic);
+    const { service } = serviceWithStored(EXTERNAL, check);
+    await expect(
+      service.saveConfig({ mode: 'external', url: EXTERNAL.url, requestTimeoutMs: 9000 })
+    ).resolves.toMatchObject({ url: EXTERNAL.url, requestTimeoutMs: 9000 });
+    await expect(service.saveConfig({ mode: 'local' })).resolves.toMatchObject({ mode: 'local' });
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it('bounds the ClickHouse request timeout: refused above the limit on save, lowered to it on read', async () => {
+    const { service } = serviceWithStored(EXTERNAL);
+    await expect(
+      service.saveConfig({ mode: 'external', url: EXTERNAL.url, requestTimeoutMs: 10 * 60_000 })
+    ).rejects.toMatchObject({ statusCode: 400, code: 'LOGGING_CONFIG_INVALID' });
+
+    const legacy = serviceWithStored({ ...EXTERNAL, requestTimeoutMs: 3_600_000 });
+    await expect(legacy.service.getRuntimeConfig()).resolves.toMatchObject({ requestTimeoutMs: 120_000 });
+  });
+
+  it('does not show a password an older release kept inside the URL', async () => {
+    const { service } = serviceWithStored({ ...EXTERNAL, url: 'https://logs:hunter2@clickhouse.example.com/' });
+    const view = await service.getPublicConfig();
+    expect(view.url).not.toContain('hunter2');
+    expect(view.url).toContain('clickhouse.example.com');
+  });
+
+  it('imports a legacy .env endpoint without the destination policy', async () => {
+    const check = vi.fn(allowPublic);
+    const { service } = serviceWithStored(null, check);
+    await expect(
+      service.importLegacyEnv({
+        CLICKHOUSE_URL: 'http://10.0.0.7:8123',
+        CLICKHOUSE_USERNAME: 'logs',
+        CLICKHOUSE_PASSWORD: 'secret',
+        CLICKHOUSE_DATABASE: 'logs',
+        CLICKHOUSE_LOGS_TABLE: 'logs',
+        CLICKHOUSE_REQUEST_TIMEOUT_MS: 600_000,
+      })
+    ).resolves.toBe(true);
+    expect(check).not.toHaveBeenCalled();
+    await expect(service.getRuntimeConfig()).resolves.toMatchObject({ requestTimeoutMs: 120_000 });
   });
 });

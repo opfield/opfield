@@ -333,6 +333,7 @@ export async function updateOpfieldSettings(
       authSettings: () => authSettingsService.getConfig(),
       networkSecurity: () => networkSettingsService.getConfig(),
       outboundWebhookPolicy: () => outboundWebhookPolicyService.getConfig(),
+      logging: () => loggingSettingsService.getPublicConfig(),
     });
     if (privilegedChanges.length > 0) {
       throw new AppError(

@@ -41,6 +41,21 @@ environmentSettingsRoutes.openapi(
         'Changing the absolute session lifetime requires the admin:system permission'
       );
     }
+    // Rate limits, request size limits and log ingest limits decide whether anyone can reach Opfield at all; changing
+    // them takes admin:system too. The settings form resubmits them unchanged with every save, which is fine.
+    const current = service.getSnapshot();
+    const guarded = (['rateLimits', 'requestLimits', 'loggingIngest'] as const).filter((group) =>
+      Object.entries(input[group] ?? {}).some(
+        ([key, value]) => value !== undefined && value !== (current[group] as Record<string, unknown>)[key]
+      )
+    );
+    if (guarded.length > 0 && !hasScope(c.get('effectiveScopes') ?? [], 'admin:system')) {
+      throw new AppError(
+        403,
+        'ADMIN_SYSTEM_REQUIRED',
+        `Changing ${guarded.join(', ')} requires the admin:system permission`
+      );
+    }
     const data = await service.update(input);
     return c.json({ data });
   }

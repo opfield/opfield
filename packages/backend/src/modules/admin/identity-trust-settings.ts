@@ -25,9 +25,10 @@ function differs<T extends object>(input: Partial<T> | undefined, current: T): b
  * unverified IdP emails may claim pre-created accounts, OIDC auto-provisioning and the group it gives, the sign-in
  * methods and the MFA grace period of existing sessions. With them go the client-IP trust (token address limits,
  * rate limits and audit addresses depend on it) and the outbound webhook private-network policy (what other
- * principals' webhooks may reach inside the network). Changing any of them is equivalent to being able to take over
- * accounts or reach internal services, so it requires admin:system rather than settings:opfield:edit. Values that are
- * resubmitted unchanged are allowed.
+ * principals' webhooks may reach inside the network), and the logging backend (where every environment's logs go
+ * and which address Opfield sends them to with the stored ClickHouse password). Changing any of them is equivalent
+ * to being able to take over accounts or reach internal services, so it requires admin:system rather than
+ * settings:opfield:edit. Values that are resubmitted unchanged are allowed.
  */
 export async function findIdentityTrustChanges(
   input: UpdateAuthProvisioningSettingsInput,
@@ -56,6 +57,15 @@ export async function findIdentityTrustChanges(
       trustCloudflareHeaders: boolean;
     }>;
     outboundWebhookPolicy: () => Promise<{ allowPrivateNetworks: boolean; allowedPrivateCidrs: string[] }>;
+    /** Absent: any logging change counts as one. */
+    logging?: () => Promise<{
+      mode: string;
+      url: string;
+      username: string;
+      database: string;
+      table: string;
+      requestTimeoutMs: number;
+    }>;
   }
 ): Promise<string[]> {
   const changes: string[] = [];
@@ -111,5 +121,29 @@ export async function findIdentityTrustChanges(
   if (input.outboundWebhookPolicy && differs(input.outboundWebhookPolicy, await current.outboundWebhookPolicy())) {
     changes.push('the outbound webhook policy');
   }
+  if (input.logging && (!current.logging || loggingDiffers(input.logging, await current.logging()))) {
+    changes.push('the logging backend');
+  }
   return changes;
+}
+
+function comparableUrl(value: string): string {
+  try {
+    return new URL(value.trim()).toString();
+  } catch {
+    return value.trim();
+  }
+}
+
+function loggingDiffers(
+  input: NonNullable<UpdateAuthProvisioningSettingsInput['logging']>,
+  current: { mode: string; url: string; username: string; database: string; table: string; requestTimeoutMs: number }
+): boolean {
+  if (input.password) return true;
+  if (input.mode !== current.mode) return true;
+  if (input.url !== undefined && comparableUrl(input.url) !== comparableUrl(current.url)) return true;
+  if (input.username !== undefined && input.username.trim() !== current.username) return true;
+  if (input.database !== undefined && input.database.trim() !== current.database) return true;
+  if (input.table !== undefined && input.table.trim() !== current.table) return true;
+  return input.requestTimeoutMs !== undefined && input.requestTimeoutMs !== current.requestTimeoutMs;
 }

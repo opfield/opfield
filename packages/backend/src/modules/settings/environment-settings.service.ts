@@ -2,6 +2,8 @@ import { eq } from 'drizzle-orm';
 import { container } from '@/container.js';
 import type { DrizzleClient } from '@/db/client.js';
 import { settings } from '@/db/schema/index.js';
+import { logger } from '@/lib/logger.js';
+import { AppError } from '@/middleware/error-handler.js';
 import type { EventBusService } from '@/services/event-bus.service.js';
 import {
   type EnvironmentSettings,
@@ -11,9 +13,13 @@ import {
   EnvironmentSettingsUpdateSchema,
   LoggingIngestSettingsSchema,
   PkiDefaultSettingsBaseSchema,
+  RATE_LIMIT_MAX_WINDOW_MS,
+  RATE_LIMIT_MIN_REQUESTS_PER_MINUTE,
+  type RateLimitBudgetKey,
   RateLimitSettingsSchema,
   REQUEST_LIMIT_MAXIMUMS,
   RequestLimitSettingsSchema,
+  rateLimitFloor,
   SessionSettingsSchema,
 } from './environment-settings.schemas.js';
 
@@ -100,6 +106,7 @@ export class EnvironmentSettingsService {
       sessions: { ...this.current.sessions, ...validated.sessions },
       pkiDefaults: { ...this.current.pkiDefaults, ...validated.pkiDefaults },
     });
+    assertRateLimitsWithinBounds(next.rateLimits);
     await this.persist(next);
     this.current = next;
     this.eventBus?.publish('system.config.changed', { key: SETTINGS_KEY });
@@ -122,8 +129,12 @@ export class EnvironmentSettingsService {
       .limit(1);
     if (existing) return false;
     // Refuse values this release would not accept, as before; only the given ones are stored.
+    // Rate limits outside this release's bounds are used as raised or lowered to them, as on every read.
     const next = EnvironmentSettingsSchema.parse({
-      rateLimits: { ...DEFAULT_ENVIRONMENT_SETTINGS.rateLimits, ...overrides.rateLimits },
+      rateLimits: boundedRateLimits(
+        { ...DEFAULT_ENVIRONMENT_SETTINGS.rateLimits, ...overrides.rateLimits },
+        'imported'
+      ),
       loggingIngest: { ...DEFAULT_ENVIRONMENT_SETTINGS.loggingIngest, ...overrides.loggingIngest },
       requestLimits: { ...DEFAULT_ENVIRONMENT_SETTINGS.requestLimits, ...overrides.requestLimits },
       sessions: { ...DEFAULT_ENVIRONMENT_SETTINGS.sessions, ...overrides.sessions },
@@ -188,16 +199,32 @@ export function normalizeEnvironmentSettings(value: unknown): EnvironmentSetting
     const result: Record<string, number | null> = { ...defaults };
     for (const key of Object.keys(defaults)) {
       let candidate = record[key];
-      // Request limits above this release's maximum are lowered to it rather than dropped.
-      const maximum = name === 'requestLimits' ? REQUEST_LIMIT_MAXIMUMS[key as keyof typeof REQUEST_LIMIT_MAXIMUMS] : 0;
+      // Request limits above this release's maximum, and a rate-limit window above its longest, are lowered to it
+      // rather than dropped.
+      const maximum =
+        name === 'requestLimits'
+          ? REQUEST_LIMIT_MAXIMUMS[key as keyof typeof REQUEST_LIMIT_MAXIMUMS]
+          : name === 'rateLimits' && key === 'windowMs'
+            ? RATE_LIMIT_MAX_WINDOW_MS
+            : 0;
       if (maximum && typeof candidate === 'number') candidate = Math.min(candidate, maximum);
       if (candidate !== undefined && shape[key]?.safeParse(candidate).success) result[key] = candidate as number | null;
     }
     return result as EnvironmentSettings[G];
   };
   const pkiDefaults = group('pkiDefaults');
+  // A stored window longer than this release allows was lowered above; say so once, at the read.
+  const storedRateLimits =
+    stored.rateLimits && typeof stored.rateLimits === 'object' ? (stored.rateLimits as Record<string, unknown>) : {};
+  const rateLimits = group('rateLimits');
+  if (typeof storedRateLimits.windowMs === 'number' && storedRateLimits.windowMs > RATE_LIMIT_MAX_WINDOW_MS) {
+    logger.warn('A stored rate-limit window is longer than this release allows; using the longest allowed', {
+      storedWindowMs: storedRateLimits.windowMs,
+      windowMs: rateLimits.windowMs,
+    });
+  }
   return EnvironmentSettingsSchema.parse({
-    rateLimits: group('rateLimits'),
+    rateLimits: boundedRateLimits(rateLimits, 'stored'),
     loggingIngest: group('loggingIngest'),
     requestLimits: group('requestLimits'),
     sessions: group('sessions'),
@@ -206,4 +233,51 @@ export function normalizeEnvironmentSettings(value: unknown): EnvironmentSetting
         ? pkiDefaults
         : structuredClone(DEFAULT_ENVIRONMENT_SETTINGS.pkiDefaults),
   });
+}
+
+const RATE_LIMIT_BUDGET_KEYS = Object.keys(RATE_LIMIT_MIN_REQUESTS_PER_MINUTE) as RateLimitBudgetKey[];
+
+/**
+ * Rate limits with every budget raised to its floor for the window. Settings saved before the floors existed keep
+ * Opfield starting: a budget below its floor is used as the floor, with a warning, and is refused only when saved.
+ */
+export function boundedRateLimits(
+  rateLimits: EnvironmentSettings['rateLimits'],
+  source: 'stored' | 'imported'
+): EnvironmentSettings['rateLimits'] {
+  const windowMs = Math.min(rateLimits.windowMs, RATE_LIMIT_MAX_WINDOW_MS);
+  const next = { ...rateLimits, windowMs };
+  const raised: Record<string, { from: number; to: number }> = {};
+  for (const key of RATE_LIMIT_BUDGET_KEYS) {
+    const floor = rateLimitFloor(key, windowMs);
+    if (next[key] < floor) {
+      raised[key] = { from: next[key], to: floor };
+      next[key] = floor;
+    }
+  }
+  if (Object.keys(raised).length > 0) {
+    logger.warn(
+      `${source === 'stored' ? 'Stored' : 'Imported'} rate limits are below this release's floor; using the floor`,
+      {
+        windowMs,
+        raised,
+      }
+    );
+  }
+  return next;
+}
+
+/** Refuses rate limits that would let too few requests through in a window. */
+export function assertRateLimitsWithinBounds(rateLimits: EnvironmentSettings['rateLimits']): void {
+  for (const key of RATE_LIMIT_BUDGET_KEYS) {
+    const floor = rateLimitFloor(key, rateLimits.windowMs);
+    if (rateLimits[key] < floor) {
+      throw new AppError(
+        400,
+        'RATE_LIMIT_TOO_LOW',
+        `${key} must allow at least ${floor} requests in a window of ${rateLimits.windowMs / 1000} seconds (${RATE_LIMIT_MIN_REQUESTS_PER_MINUTE[key]} a minute)`,
+        { field: key, minimum: floor }
+      );
+    }
+  }
 }

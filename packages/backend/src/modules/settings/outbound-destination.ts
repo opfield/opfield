@@ -174,6 +174,36 @@ export async function checkConfiguredOutboundDestination(host: string): Promise<
   return checkOutboundDestination(host, env, publicUrl);
 }
 
+/**
+ * The destination policy for a URL Opfield sends stored credentials or data to: http or https only, no user name or
+ * password in the URL (they belong in their own fields, stored encrypted and never shown), and a host the policy
+ * allows.
+ */
+export async function checkOutboundDestinationUrl(
+  rawUrl: string,
+  check: (host: string) => Promise<OutboundDestinationCheck> = checkConfiguredOutboundDestination
+): Promise<OutboundDestinationCheck> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return { host: '', resolvedAddresses: [], allowed: false, reason: 'The URL is not valid' };
+  }
+  const host = normalizeDestinationHost(url.hostname);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return { host, resolvedAddresses: [], allowed: false, reason: 'Only http and https URLs are allowed' };
+  }
+  if (url.username || url.password) {
+    return {
+      host,
+      resolvedAddresses: [],
+      allowed: false,
+      reason: 'The URL must not contain a user name or password',
+    };
+  }
+  return check(url.hostname);
+}
+
 /** An Error a refused destination fails with; `code` is OUTBOUND_DESTINATION_BLOCKED_CODE. */
 export function outboundDestinationBlockedError(check: OutboundDestinationCheck): Error & { code: string } {
   return Object.assign(new Error(`The destination ${check.host} is not allowed: ${check.reason ?? 'not allowed'}`), {

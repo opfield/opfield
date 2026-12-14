@@ -11,9 +11,41 @@ export const REQUEST_LIMIT_MAXIMUMS = {
   inferenceConcurrencyLeaseSeconds: 2_400,
 } as const;
 
+/**
+ * The longest rate-limit window. With a long window a client that used up its budget waits that long, so a window of
+ * an hour turns any low budget into an hour-long lockout.
+ */
+export const RATE_LIMIT_MAX_WINDOW_MS = 600_000;
+
+/**
+ * The fewest requests a minute each limit allows, whatever its window: a limit cannot be set so low that it shuts every
+ * client out of Opfield. The budget of a window is at least this rate over the window's length.
+ */
+export const RATE_LIMIT_MIN_REQUESTS_PER_MINUTE = {
+  maxRequests: 60,
+  sessionMaxRequests: 60,
+  authMaxRequests: 10,
+  authLoginMaxRequests: 5,
+  authCallbackMaxRequests: 10,
+  setupMaxRequests: 5,
+  publicStatusMaxRequests: 10,
+  publicWebhookMaxRequests: 10,
+  pkiMaxRequests: 10,
+  streamMaxRequests: 10,
+  aiWebSocketMaxRequests: 10,
+  inferenceMaxRequests: 60,
+} as const;
+
+export type RateLimitBudgetKey = keyof typeof RATE_LIMIT_MIN_REQUESTS_PER_MINUTE;
+
+/** The smallest budget a limit may have in a window of `windowMs`. */
+export function rateLimitFloor(key: RateLimitBudgetKey, windowMs: number): number {
+  return Math.max(1, Math.ceil((RATE_LIMIT_MIN_REQUESTS_PER_MINUTE[key] * windowMs) / 60_000));
+}
+
 export const RateLimitSettingsSchema = z
   .object({
-    windowMs: positiveInt(1_000, 3_600_000),
+    windowMs: positiveInt(1_000, RATE_LIMIT_MAX_WINDOW_MS),
     maxRequests: positiveInt(1, 1_000_000),
     sessionMaxRequests: positiveInt(1, 1_000_000),
     authMaxRequests: positiveInt(1, 1_000_000),

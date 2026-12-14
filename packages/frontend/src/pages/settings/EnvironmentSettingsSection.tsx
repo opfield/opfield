@@ -345,7 +345,7 @@ export function EnvironmentSettingsSection({ canEdit }: { canEdit: boolean }) {
             divisor={1000}
             unit="seconds"
             min={1}
-            max={3600}
+            max={600}
             help="The window is the period in which Opfield counts requests. Because it slides with traffic, capacity returns gradually instead of resetting at a fixed clock time."
             disabled={disabled}
             onChange={(value) => setValue("rateLimits", "windowMs", value)}

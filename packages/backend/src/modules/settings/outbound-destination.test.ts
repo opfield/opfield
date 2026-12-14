@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '@/config/env.js';
 import {
   checkOutboundDestination,
+  checkOutboundDestinationUrl,
   controlPlaneAddresses,
   controlPlaneHostnames,
   evaluateDestinationAddresses,
@@ -118,6 +119,41 @@ describe('outbound destinations of user connections', () => {
     expect([...controlPlaneHostnames(env)]).toEqual(
       expect.arrayContaining(['app', 'relay', 'registry', 'postgres', 'redis'])
     );
+  });
+});
+
+describe('outbound destination URLs', () => {
+  const check = (host: string) => checkOutboundDestination(host, env);
+
+  it('refuses a control-plane service, loopback and metadata behind a URL', async () => {
+    for (const url of ['http://redis:6379', 'https://postgres/', 'http://127.0.0.1:8123', 'http://169.254.169.254/']) {
+      await expect(checkOutboundDestinationUrl(url, check), url).resolves.toMatchObject({ allowed: false });
+    }
+  });
+
+  it('refuses a user name or password in the URL and schemes other than http and https', async () => {
+    let calls = 0;
+    const counted = async (host: string) => {
+      calls += 1;
+      return check(host);
+    };
+    for (const url of [
+      'https://user:secret@logs.example.com/',
+      'https://user@logs.example.com/',
+      'ftp://10.20.0.15/',
+    ]) {
+      await expect(checkOutboundDestinationUrl(url, counted), url).resolves.toMatchObject({ allowed: false });
+    }
+    await expect(checkOutboundDestinationUrl('not a url', counted)).resolves.toMatchObject({ allowed: false });
+    // Refused before any name lookup.
+    expect(calls).toBe(0);
+  });
+
+  it('allows a private-network address like a database connection', async () => {
+    await expect(checkOutboundDestinationUrl('https://10.20.0.15:8443/', check)).resolves.toMatchObject({
+      allowed: true,
+      resolvedAddresses: ['10.20.0.15'],
+    });
   });
 });
 

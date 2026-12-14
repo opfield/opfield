@@ -8,6 +8,11 @@ import {
   OPFIELD_LOGS_DATABASE,
 } from '@/foundation/opfield-names.js';
 import { AppError } from '@/middleware/error-handler.js';
+import {
+  checkConfiguredOutboundDestination,
+  checkOutboundDestinationUrl,
+  type OutboundDestinationCheck,
+} from '@/modules/settings/outbound-destination.js';
 import type { CryptoService } from '@/services/crypto.service.js';
 import { validateClickHouseIdentifier } from './logging-query-builder.js';
 
@@ -15,6 +20,12 @@ import { validateClickHouseIdentifier } from './logging-query-builder.js';
 const OPFIELD_CLICKHOUSE_USER = 'opfield';
 
 const SETTINGS_KEY = 'logging:clickhouse';
+
+/** The longest a ClickHouse request may take; the settings form allows up to the same value. */
+export const MAX_CLICKHOUSE_REQUEST_TIMEOUT_MS = 120_000;
+const DEFAULT_CLICKHOUSE_REQUEST_TIMEOUT_MS = 5000;
+/** What the local ClickHouse container accepts as its user name. */
+const LOCAL_CLICKHOUSE_USERNAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 
 export type LoggingStorageMode = 'disabled' | 'local' | 'external';
 
@@ -62,10 +73,21 @@ export interface LoggingSettingsInput {
   requestTimeoutMs?: number;
 }
 
+export interface LoggingSaveOptions {
+  /**
+   * The values come from the installation's own environment (a legacy .env import), not from a user: the destination
+   * policy does not apply to them.
+   */
+  trustedSource?: boolean;
+}
+
 export class LoggingSettingsService {
   constructor(
     private readonly db: DrizzleClient,
-    private readonly cryptoService: CryptoService
+    private readonly cryptoService: CryptoService,
+    private readonly checkDestination: (
+      host: string
+    ) => Promise<OutboundDestinationCheck> = checkConfiguredOutboundDestination
   ) {}
 
   async getRuntimeConfig(): Promise<LoggingRuntimeSettings> {
@@ -74,6 +96,7 @@ export class LoggingSettingsService {
     return {
       ...stored,
       password: stored.password ? this.cryptoService.decryptString(stored.password) : '',
+      requestTimeoutMs: boundedRequestTimeout(stored.requestTimeoutMs),
     };
   }
 
@@ -81,12 +104,13 @@ export class LoggingSettingsService {
     const runtime = await this.getRuntimeConfig();
     return {
       ...runtime,
+      url: withoutUrlPassword(runtime.url),
       password: undefined,
       passwordLast4: runtime.password ? runtime.password.slice(-4) : null,
     };
   }
 
-  async saveConfig(input: LoggingSettingsInput): Promise<LoggingRuntimeSettings> {
+  async saveConfig(input: LoggingSettingsInput, options: LoggingSaveOptions = {}): Promise<LoggingRuntimeSettings> {
     const previous = await this.getStored();
     if (input.mode === 'disabled') {
       await this.setStored(previous ? { ...previous, mode: 'disabled' } : { ...disabledConfig(), password: null });
@@ -117,6 +141,11 @@ export class LoggingSettingsService {
       ''
     ).trim();
     if (!username) throw invalidLoggingConfig('ClickHouse username is required');
+    if (local && input.username !== undefined && !LOCAL_CLICKHOUSE_USERNAME.test(username)) {
+      throw invalidLoggingConfig(
+        'The local ClickHouse user name may contain only letters, digits, dots, dashes and underscores'
+      );
+    }
     const rawPassword =
       input.password ?? (local && !previousWasLocal ? randomBytes(32).toString('base64url') : undefined);
     // The stored password is sent only where it was entered for: the same ClickHouse origin, or the bundled
@@ -139,18 +168,40 @@ export class LoggingSettingsService {
     if (!password) throw invalidLoggingConfig('ClickHouse password is required');
     const database = validateClickHouseIdentifier(input.database ?? previous?.database ?? OPFIELD_LOGS_DATABASE);
     const table = validateClickHouseIdentifier(input.table ?? previous?.table ?? 'logs');
-    const requestTimeoutMs = input.requestTimeoutMs ?? previous?.requestTimeoutMs ?? 5000;
+    if (input.requestTimeoutMs !== undefined && input.requestTimeoutMs > MAX_CLICKHOUSE_REQUEST_TIMEOUT_MS) {
+      throw invalidLoggingConfig(
+        `ClickHouse request timeout must not exceed ${MAX_CLICKHOUSE_REQUEST_TIMEOUT_MS / 1000} seconds`
+      );
+    }
+    const requestTimeoutMs =
+      input.requestTimeoutMs ?? previous?.requestTimeoutMs ?? DEFAULT_CLICKHOUSE_REQUEST_TIMEOUT_MS;
     if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1)
       throw invalidLoggingConfig('ClickHouse request timeout must be positive');
 
+    // A new destination for the logs (another URL, or logging turned on again) goes through the outbound destination
+    // policy like a database connection; an unchanged one is kept as it was saved. Opfield's own local ClickHouse is
+    // on its own network by design.
+    const nextUrl = url.toString();
+    const unchangedDestination = previous?.mode === input.mode && previous.url === nextUrl;
+    if (!unchangedDestination && !options.trustedSource && !isLocalClickHouseHost(url.hostname)) {
+      const check = await checkOutboundDestinationUrl(nextUrl, this.checkDestination);
+      if (!check.allowed) {
+        throw new AppError(
+          400,
+          'LOGGING_DESTINATION_NOT_ALLOWED',
+          `The ClickHouse URL is not allowed: ${check.reason ?? 'not allowed'}`
+        );
+      }
+    }
+
     await this.setStored({
       mode: input.mode,
-      url: url.toString(),
+      url: nextUrl,
       username,
       password,
       database,
       table,
-      requestTimeoutMs,
+      requestTimeoutMs: boundedRequestTimeout(requestTimeoutMs),
     });
     return this.getRuntimeConfig();
   }
@@ -162,15 +213,18 @@ export class LoggingSettingsService {
       return false;
     }
     const hostname = new URL(env.CLICKHOUSE_URL).hostname;
-    await this.saveConfig({
-      mode: isLocalClickHouseHost(hostname) ? 'local' : 'external',
-      url: env.CLICKHOUSE_URL,
-      username: env.CLICKHOUSE_USERNAME,
-      password: env.CLICKHOUSE_PASSWORD,
-      database: env.CLICKHOUSE_DATABASE,
-      table: env.CLICKHOUSE_LOGS_TABLE,
-      requestTimeoutMs: env.CLICKHOUSE_REQUEST_TIMEOUT_MS,
-    });
+    await this.saveConfig(
+      {
+        mode: isLocalClickHouseHost(hostname) ? 'local' : 'external',
+        url: env.CLICKHOUSE_URL,
+        username: env.CLICKHOUSE_USERNAME,
+        password: env.CLICKHOUSE_PASSWORD,
+        database: env.CLICKHOUSE_DATABASE,
+        table: env.CLICKHOUSE_LOGS_TABLE,
+        requestTimeoutMs: Math.min(env.CLICKHOUSE_REQUEST_TIMEOUT_MS, MAX_CLICKHOUSE_REQUEST_TIMEOUT_MS),
+      },
+      { trustedSource: true }
+    );
     return true;
   }
 
@@ -205,6 +259,20 @@ function disabledConfig(): LoggingRuntimeSettings {
     table: 'logs',
     requestTimeoutMs: 5000,
   };
+}
+
+/** A stored timeout within what this release allows (settings saved before the limit keep working). */
+function boundedRequestTimeout(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) return DEFAULT_CLICKHOUSE_REQUEST_TIMEOUT_MS;
+  return Math.min(Math.floor(value), MAX_CLICKHOUSE_REQUEST_TIMEOUT_MS);
+}
+
+/** The URL as settings show it: a password some older save kept in it is not shown. */
+function withoutUrlPassword(value: string): string {
+  const url = parseUrlOrNull(value);
+  if (!url?.password) return value;
+  url.password = '****';
+  return url.toString();
 }
 
 function parseUrlOrNull(value: string | undefined): URL | null {

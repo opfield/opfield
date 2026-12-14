@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseLegacySettingsEnv } from '@/cli/legacy-settings-env.js';
 import { LEGACY_ENV_PREFIX } from '@/lib/legacy-compat.js';
+import { logger } from '@/lib/logger.js';
 import {
   DEFAULT_ENVIRONMENT_SETTINGS,
   EnvironmentSettingsService,
@@ -118,5 +119,57 @@ describe('absolute session lifetime setting', () => {
     });
     await expect(service.update({ sessions: { absoluteLifetimeSeconds: 60 } })).rejects.toThrow();
     expect(writes).toHaveLength(2);
+  });
+});
+
+describe('rate limit bounds', () => {
+  it('refuses a request budget below the floor and a window above the longest when saved', async () => {
+    const { db, writes } = fakeDb();
+    const service = new EnvironmentSettingsService(db);
+    await expect(service.update({ rateLimits: { maxRequests: 1 } })).rejects.toMatchObject({
+      statusCode: 400,
+      code: 'RATE_LIMIT_TOO_LOW',
+    });
+    await expect(service.update({ rateLimits: { authLoginMaxRequests: 1, windowMs: 600_000 } })).rejects.toMatchObject({
+      code: 'RATE_LIMIT_TOO_LOW',
+    });
+    await expect(service.update({ rateLimits: { windowMs: 3_600_000 } })).rejects.toThrow();
+    expect(writes).toEqual([]);
+    expect(service.getSnapshot().rateLimits).toEqual(DEFAULT_ENVIRONMENT_SETTINGS.rateLimits);
+
+    // Within the bounds, a stricter budget than the default is still accepted.
+    await expect(service.update({ rateLimits: { maxRequests: 120, authLoginMaxRequests: 5 } })).resolves.toMatchObject({
+      rateLimits: { maxRequests: 120, authLoginMaxRequests: 5 },
+    });
+  });
+
+  it('starts on stored limits outside the bounds, raised or lowered to them with a warning', () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+    try {
+      const settings = normalizeEnvironmentSettings({
+        rateLimits: {
+          ...DEFAULT_ENVIRONMENT_SETTINGS.rateLimits,
+          windowMs: 3_600_000,
+          maxRequests: 1,
+          authMaxRequests: 1,
+        },
+      });
+      expect(settings.rateLimits.windowMs).toBe(600_000);
+      expect(settings.rateLimits.maxRequests).toBe(600);
+      expect(settings.rateLimits.authMaxRequests).toBe(100);
+      // Budgets already above the floor keep their value.
+      expect(settings.rateLimits.sessionMaxRequests).toBe(DEFAULT_ENVIRONMENT_SETTINGS.rateLimits.sessionMaxRequests);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('imports a legacy window longer than the longest allowed instead of failing the update', async () => {
+    const { db, writes } = fakeDb();
+    const service = new EnvironmentSettingsService(db);
+    await expect(service.importLegacy({ rateLimits: { windowMs: 3_600_000, maxRequests: 5 } })).resolves.toBe(true);
+    expect(writes).toEqual([{ rateLimits: { windowMs: 3_600_000, maxRequests: 5 } }]);
+    expect(service.getSnapshot().rateLimits).toMatchObject({ windowMs: 600_000, maxRequests: 600 });
   });
 });

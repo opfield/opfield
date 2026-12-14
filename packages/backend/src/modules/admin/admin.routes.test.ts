@@ -19,6 +19,7 @@ import { GroupService } from '@/modules/groups/group.service.js';
 import { PermissionGroupFolderService } from '@/modules/groups/permission-group-folders.service.js';
 import { licenseRoutes } from '@/modules/license/license.routes.js';
 import { LicenseService } from '@/modules/license/license.service.js';
+import { LoggingRuntimeService } from '@/modules/logging/logging-runtime.service.js';
 import { LoggingSettingsService } from '@/modules/logging/logging-settings.service.js';
 import { McpSettingsService } from '@/modules/mcp/mcp-settings.service.js';
 import { FinalizeSetupService } from '@/modules/onboarding/finalize-setup.service.js';
@@ -1719,6 +1720,67 @@ describe('identity-trust settings require admin:system', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ code: 'ADMIN_SYSTEM_REQUIRED' });
     expect(saveConfig).not.toHaveBeenCalled();
+  });
+
+  const currentLogging = {
+    mode: 'external',
+    url: 'https://clickhouse.example.com:8443/',
+    username: 'logs',
+    database: 'opfield_logs',
+    table: 'logs',
+    requestTimeoutMs: 5000,
+  };
+
+  it('flags a changed logging backend and allows it resubmitted unchanged', async () => {
+    const withLogging = { ...current, logging: async () => currentLogging };
+    for (const logging of [
+      { mode: 'external' as const, url: 'https://logs.attacker.example/' },
+      { mode: 'external' as const, password: 'secret' },
+      { mode: 'disabled' as const },
+      { mode: 'external' as const, requestTimeoutMs: 60_000 },
+    ]) {
+      await expect(findIdentityTrustChanges({ logging }, withLogging), JSON.stringify(logging)).resolves.toEqual([
+        'the logging backend',
+      ]);
+    }
+    await expect(
+      findIdentityTrustChanges(
+        { logging: { mode: 'external', url: 'https://clickhouse.example.com:8443', username: 'logs' } },
+        withLogging
+      )
+    ).resolves.toEqual([]);
+  });
+
+  it('refuses a logging endpoint change from a settings:opfield:edit holder before anything is saved', async () => {
+    registerSession(['settings:opfield:edit']);
+    const update = vi.fn();
+    container.registerInstance(LoggingRuntimeService, { update } as unknown as LoggingRuntimeService);
+    container.registerInstance(AuthSettingsService, { updateConfig: vi.fn() } as unknown as AuthSettingsService);
+    for (const service of [
+      GeneralSettingsService,
+      McpSettingsService,
+      NetworkSettingsService,
+      OutboundWebhookPolicyService,
+      GroupService,
+    ]) {
+      container.registerInstance(service as never, {} as never);
+    }
+    container.registerInstance(AuditService, { log: vi.fn() } as unknown as AuditService);
+
+    const response = await createApp().request('/api/admin/auth-settings', {
+      method: 'PUT',
+      headers: sessionHeaders(),
+      body: JSON.stringify({
+        logging: { mode: 'external', url: 'http://redis:6379', username: 'logs', password: 'secret' },
+      }),
+    });
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      code: 'ADMIN_SYSTEM_REQUIRED',
+      message: expect.stringContaining('the logging backend'),
+    });
+    expect(update).not.toHaveBeenCalled();
   });
 });
 
