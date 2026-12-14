@@ -5,10 +5,12 @@ import type { HostingCatalog, HostingCatalogOption, HostingProvider, HostingRole
  * https://docs.docker.com/engine/install/{ubuntu,debian,fedora}/
  * https://nginx.org/en/linux_packages.html
  * This is admission policy, not a claim of completed image/role E2E testing.
+ * Debian 11 and Ubuntu 20.04 are not admitted: their OpenSSL 1.1.1 cannot verify signed releases, and the node
+ * installers refuse to install there.
  */
 export const HOSTING_INSTALLER_OS_VERSIONS: Record<'ubuntu' | 'debian' | 'fedora', readonly string[]> = {
   ubuntu: ['22.04', '24.04', '26.04'],
-  debian: ['11', '12', '13'],
+  debian: ['12', '13'],
   fedora: ['43', '44'],
 };
 const baseRoles: HostingRole[] = ['nginx', 'docker', 'builder', 'databases', 'storage', 'monitoring', 'relay'];
