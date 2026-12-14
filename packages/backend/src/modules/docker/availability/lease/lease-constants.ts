@@ -53,6 +53,12 @@ export function advertisesLeaseProtocol(capabilities: Iterable<string>): boolean
  */
 export const AVAILABILITY_LEASE_WATCHDOG_MISSING_CAPABILITY = 'availability_lease_watchdog_missing_v1';
 
+/**
+ * Policy key statuses Opfield hands every lease participant as directly trusted keys (A4, A14). A key in no such status
+ * is only reachable through rotation links from keys a participant already held, so it never signs lease blocks.
+ */
+export const LEASE_TRUSTED_POLICY_KEY_STATUSES = ['pending', 'active', 'verification_only'] as const;
+
 /** Acceptor lease T. Manifests restate it; it is not configurable. */
 export const LEASE_TERM_MS = 30_000;
 

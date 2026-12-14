@@ -234,8 +234,11 @@ export class AvailabilityLeaseService {
       descriptors,
       kinds
     );
-    if (cluster.changed || outcome.changed) await bumpLeaseRevision(this.db);
-    if (cluster.changed || outcome.changed) {
+    // After the policies step: catches manifests it left signed by an earlier key (A16).
+    const resigned = await this.cluster.resignManifests(cluster.cluster);
+    const changed = cluster.changed || outcome.changed || resigned;
+    if (changed) await bumpLeaseRevision(this.db);
+    if (changed) {
       void this.relayPublisher?.publishAvailabilityLeaseChange().catch((error) => {
         logger.warn('Relays will receive the availability lease change with the next policy refresh', {
           error: error instanceof Error ? error.message : String(error),
