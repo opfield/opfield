@@ -145,19 +145,27 @@ fetch_release() {
   curl -fsSL "$url" 2>>"$LOG_FILE"
 }
 
-# The relay release a pinned Opfield release (--version) installs with: the relay of that very release when it has
-# one (a relay is released only when it changes), else the newest relay of its minor line, release candidates
-# included for a release candidate, else (a line with no relay release of its own) the newest stable relay not newer
-# than the release. The relay manifest's minimum Opfield version still has to accept the release.
-pinned_relay_tag() {
-  local version="$1" line channel relay_json probe tag
+# Whether release $1 has a published relay (its signed relay manifest).
+relay_release_published() {
+  local probe status=0
   probe="$(mktemp)"
-  if download_release_artifact relay "${version}-relay" relay-image.update.json "$probe"; then
-    rm -f "$probe"
+  download_release_artifact relay "$1" relay-image.update.json "$probe" || status=$?
+  rm -f "$probe"
+  return "$status"
+}
+
+# The relay release Opfield release $1 installs with, never one newer than it: the relay of that very release when it
+# has one (a relay is released only when it changes), else the newest relay of its minor line up to the release,
+# release candidates included for a release candidate, else (a line with no relay release of its own) the newest
+# stable relay not newer than the release. A newer relay (one released before its Opfield release, or a later patch
+# of an older release) would put the managed relay ahead of the relay nodes installed for the release. The relay
+# manifest's minimum Opfield version still has to accept the release.
+release_relay_tag() {
+  local version="$1" line channel relay_json tag line_tag="" major minor patch candidate pattern
+  if relay_release_published "${version}-relay"; then
     printf '%s\n' "${version}-relay"
     return 0
   fi
-  rm -f "$probe"
   line="$(printf '%s' "${version#v}" | cut -d. -f1-2)"
   channel=stable
   [[ "$version" != *-rc.* ]] || channel=preview
@@ -171,8 +179,25 @@ pinned_relay_tag() {
   )"
   # The resolver answers with the next minor line when this one has no relay release: that one does not belong here.
   if [[ "${tag#v}" == "${line}."* ]]; then
-    printf '%s\n' "$tag"
-    return 0
+    if ! version_is_newer "${tag%-relay}" "$version"; then
+      printf '%s\n' "$tag"
+      return 0
+    fi
+    # The newest relay of the line is newer than the release: the newest one up to it, its own candidates first.
+    line_tag="$tag"
+    pattern='^v?([0-9]+)\.([0-9]+)\.([0-9]+)(-rc\.([0-9]+))?$'
+    [[ "$version" =~ $pattern ]] || return 1
+    major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}" candidate="${BASH_REMATCH[5]:-}"
+    if [[ -n "$candidate" ]]; then
+      for ((candidate = 10#$candidate - 1; candidate >= 1; candidate--)); do
+        tag="v${major}.${minor}.${patch}-rc.${candidate}-relay"
+        relay_release_published "$tag" && { printf '%s\n' "$tag"; return 0; }
+      done
+    fi
+    for ((patch = 10#$patch - 1; patch >= 0; patch--)); do
+      tag="v${major}.${minor}.${patch}-relay"
+      relay_release_published "$tag" && { printf '%s\n' "$tag"; return 0; }
+    done
   fi
   relay_json="$(fetch_release relay "" stable)" || return 1
   tag="$(
@@ -183,7 +208,12 @@ pinned_relay_tag() {
       sort -V |
       tail -n1 || true
   )"
-  [[ -z "$tag" ]] || version_is_newer "${tag%-relay}" "$version" || printf '%s\n' "$tag"
+  if [[ -n "$tag" ]] && ! version_is_newer "${tag%-relay}" "$version"; then
+    printf '%s\n' "$tag"
+    return 0
+  fi
+  # No relay up to the release is published: the newest of its line, whose manifest must still accept the release.
+  [[ -z "$line_tag" ]] || printf '%s\n' "$line_tag"
 }
 
 # Whether a terminal can really be opened: under cloud-init or cron /dev/tty exists and passes -r/-w but has no
@@ -846,11 +876,13 @@ prepare_install_metadata() {
   fi
   current_relay_version="$(setting_value RELAY_BUILD_VERSION)"
   if [[ "$FRESH" == 1 || -z "$(setting_value RELAY_IMAGE_REF)" || -z "$current_relay_version" ]]; then
-    if [[ -n "$PIN_VERSION" ]]; then
-      relay_tag="$(pinned_relay_tag "$VERSION")" || die "Unable to query Relay releases"
+    # The managed relay of the release installed (pinned, restored or the newest one), not the newest relay: relay
+    # nodes set up for the release install its relay, and the pool would start with them behind it.
+    if [[ "$FRESH" == 1 || -z "$current_relay_version" ]]; then
+      relay_tag="$(release_relay_tag "$VERSION")" || die "Unable to query Relay releases"
     else
       relay_json="$(fetch_release relay "$current_relay_version")" || die "Unable to query Relay releases"
-      if [[ -z "$relay_json" && -n "$current_relay_version" ]]; then
+      if [[ -z "$relay_json" ]]; then
         relay_tag="${current_relay_version}-relay"
       else
         relay_tag="$(
@@ -861,6 +893,9 @@ prepare_install_metadata() {
             sort -V |
             tail -n1 || true
         )"
+        if [[ -n "$relay_tag" ]] && version_is_newer "${relay_tag%-relay}" "$VERSION"; then
+          relay_tag="$(release_relay_tag "$VERSION")" || die "Unable to query Relay releases"
+        fi
       fi
     fi
     [[ -n "$relay_tag" ]] || die "The release API did not return an eligible Relay release"
@@ -1112,8 +1147,8 @@ Let's Encrypt account contact and is required with --domain.
 
 --version VERSION installs exactly that Opfield release (for example
 v2.12.1 or a release candidate such as v2.12.1-rc.5) on a fresh host, with the
-relay of that release (or the newest relay of its line, or the newest stable
-relay when its line has none). Off by default:
+relay of that release (or the newest relay of its line up to it, or the newest
+stable relay when its line has none). Off by default:
 without it the installer takes the newest stable release. Release candidates
 are for testing; an installation updates from there through Opfield. Also
 read from OPFIELD_INSTALL_VERSION.
