@@ -11,6 +11,7 @@ import type { EnrollRequest, EnrollResponse, RenewCertRequest, RenewCertResponse
 import { extractDaemonCertificateIdentity, normalizeCertificateSerial } from '../interceptors/auth.js';
 import { matchEnrolledNodeCertificate } from '../node-certificate.js';
 import type { GrpcServerDeps } from '../server.js';
+import { EnrollmentSourceLimiter, enrollmentSource, loggedHostname } from './enrollment-rate-limit.js';
 import { findPendingNodeByEnrollmentToken, findRelayNodeByReenrollmentToken } from './enrollment-token-lookup.js';
 
 const logger = createChildLogger('GrpcEnrollment');
@@ -41,12 +42,18 @@ function relayHostTakenMessage(relayName: string | null): string {
   return `This host already has ${relayName ? `relay "${relayName}"` : 'a relay'} in the Relay Pool. Re-enroll that relay (Settings > Relay > Re-enroll) or remove it first.`;
 }
 
-export function createEnrollmentHandlers(deps: GrpcServerDeps) {
+export function createEnrollmentHandlers(deps: GrpcServerDeps, sourceLimiter = new EnrollmentSourceLimiter()) {
   return {
     async Enroll(call: ServerUnaryCall<EnrollRequest, EnrollResponse>, callback: sendUnaryData<EnrollResponse>) {
       try {
         const req = call.request;
-        logger.info('Enrollment request', { hostname: req.hostname });
+        // Anonymous until the token is checked: each source gets a bounded rate before any database read.
+        const source = enrollmentSource(typeof call.getPeer === 'function' ? call.getPeer() : undefined);
+        if (!sourceLimiter.take(source)) {
+          logger.debug('Enrollment refused: too many requests from this source', { source });
+          callback({ code: 8, message: 'Too many enrollment requests from this address; try again in a minute' });
+          return;
+        }
 
         const token = req.token.trim();
         const matchedNode =
@@ -55,13 +62,17 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps) {
         const relayReenrollment = matchedNode !== null && matchedNode !== 'expired' && matchedNode.status !== 'pending';
 
         if (matchedNode === 'expired') {
+          logger.debug('Enrollment refused: expired token', { source, hostname: loggedHostname(req.hostname) });
           callback({ code: 16, message: 'Enrollment token has expired; generate a new token for this node' });
           return;
         }
         if (!matchedNode) {
+          logger.debug('Enrollment refused: invalid token', { source, hostname: loggedHostname(req.hostname) });
           callback({ code: 16, message: 'Invalid enrollment token' });
           return;
         }
+        // Logged once the token is known to be valid; the hostname is the daemon's own and bounded in the log.
+        logger.info('Enrollment request', { nodeId: matchedNode.id, hostname: loggedHostname(req.hostname) });
 
         const nodeId = matchedNode.id;
         const profileError = validateEnrollmentDaemonProfile(matchedNode.type, req.daemonType);
@@ -114,7 +125,7 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps) {
             if (!enrolledHostIdentityId || enrolledHostIdentityId.toLowerCase() !== hostIdentityId.toLowerCase()) {
               logger.warn('Relay re-enrollment refused: the token was presented by another host', {
                 nodeId,
-                hostname: req.hostname,
+                hostname: loggedHostname(req.hostname),
                 hostIdentityId,
               });
               callback({ code: 16, message: 'Invalid enrollment token' });
@@ -254,7 +265,11 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps) {
           },
         });
 
-        logger.info('Node enrolled with PKI cert', { nodeId, hostname: req.hostname, serial: certResult.serial });
+        logger.info('Node enrolled with PKI cert', {
+          nodeId,
+          hostname: loggedHostname(req.hostname),
+          serial: certResult.serial,
+        });
         const controlPlaneSpkiSha256 = await controlPlanePinSet();
         callback(null, {
           nodeId,
@@ -302,7 +317,10 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps) {
           callback({ code: 6, message: relayHostTakenMessage(null) });
           return;
         }
-        logger.error('Enrollment failed', { hostname: call.request?.hostname, error: (err as Error).message });
+        logger.error('Enrollment failed', {
+          hostname: loggedHostname(call.request?.hostname),
+          error: (err as Error).message,
+        });
         callback({ code: 13, message: ENROLLMENT_FAILED_MESSAGE });
       }
     },

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { nodes, relayInstances } from '@/db/schema/index.js';
 import { createNodeEnrollmentToken } from '@/modules/nodes/node-enrollment-token.js';
 import { createEnrollmentHandlers } from './enrollment.js';
+import { ENROLLMENT_BURST, EnrollmentSourceLimiter } from './enrollment-rate-limit.js';
 
 const nodeId = '11111111-1111-4111-8111-111111111111';
 const expiresAt = new Date('2030-01-01T00:00:00.000Z');
@@ -751,5 +752,38 @@ describe('RenewCertificate daemon certificate identity', () => {
 
     expect(deps.systemCA.issueNodeCert).not.toHaveBeenCalled();
     expect(callback.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ code: 7 }));
+  });
+});
+
+describe('Enroll requests per source address', () => {
+  function callFrom(peer: string, token = 'gw_node_v2_bad_selector_secret') {
+    return { ...makeEnrollCall(token), getPeer: () => peer } as any;
+  }
+
+  it('refuses a source past its burst before reading the database, while other sources go on', async () => {
+    const db = makeEnrollDb([]);
+    const handlers = createEnrollmentHandlers(makeDeps(db), new EnrollmentSourceLimiter());
+
+    for (let index = 0; index < ENROLLMENT_BURST; index++) {
+      const callback = vi.fn();
+      await handlers.Enroll(callFrom(`ipv4:198.51.100.7:${40000 + index}`), callback);
+      expect(callback.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ code: 16 }));
+    }
+    const readsBefore = db.select.mock.calls.length;
+
+    const refused = vi.fn();
+    await handlers.Enroll(callFrom('ipv4:198.51.100.7:50000'), refused);
+    expect(refused.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ code: 8 }));
+    expect(db.select.mock.calls.length).toBe(readsBefore);
+
+    const other = vi.fn();
+    await handlers.Enroll(callFrom('ipv4:198.51.100.8:40000'), other);
+    expect(other.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ code: 16 }));
+  });
+
+  it('lets a batch of nodes installed at once enroll from one address', async () => {
+    const limiter = new EnrollmentSourceLimiter();
+    const results = Array.from({ length: 50 }, () => limiter.take('203.0.113.10', 0));
+    expect(results.every(Boolean)).toBe(true);
   });
 });
