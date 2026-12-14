@@ -25,7 +25,11 @@ afterEach(() => container.reset());
 describe('client request budget', () => {
   it('refuses an address past its budget with 429 and Retry-After, before the route runs', async () => {
     let now = 0;
-    const app = budgetApp({ limits: () => ({ maxRequests: 3, windowMs: 60_000 }), now: () => now, clientAddress: fromHeader });
+    const app = budgetApp({
+      limits: () => ({ maxRequests: 3, windowMs: 60_000 }),
+      now: () => now,
+      clientAddress: fromHeader,
+    });
     for (let index = 0; index < 3; index++) {
       expect((await app.request('/', { headers: { 'x-client': '192.0.2.1' } })).status).toBe(200);
     }
@@ -37,7 +41,11 @@ describe('client request budget', () => {
   });
 
   it('counts each address on its own and an IPv6 /64 as one address', async () => {
-    const app = budgetApp({ limits: () => ({ maxRequests: 2, windowMs: 60_000 }), now: () => 0, clientAddress: fromHeader });
+    const app = budgetApp({
+      limits: () => ({ maxRequests: 2, windowMs: 60_000 }),
+      now: () => 0,
+      clientAddress: fromHeader,
+    });
     await app.request('/', { headers: { 'x-client': '2001:db8:1:2::1' } });
     await app.request('/', { headers: { 'x-client': '2001:db8:1:2::2' } });
     expect((await app.request('/', { headers: { 'x-client': '2001:db8:1:2::3' } })).status).toBe(429);
@@ -47,7 +55,11 @@ describe('client request budget', () => {
 
   it('gives the address a new budget when its window has passed', async () => {
     let now = 0;
-    const app = budgetApp({ limits: () => ({ maxRequests: 1, windowMs: 1_000 }), now: () => now, clientAddress: fromHeader });
+    const app = budgetApp({
+      limits: () => ({ maxRequests: 1, windowMs: 1_000 }),
+      now: () => now,
+      clientAddress: fromHeader,
+    });
     expect((await app.request('/', { headers: { 'x-client': '192.0.2.3' } })).status).toBe(200);
     expect((await app.request('/', { headers: { 'x-client': '192.0.2.3' } })).status).toBe(429);
     now = 1_000;

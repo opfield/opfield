@@ -46,7 +46,6 @@ import {
   sessionOnly,
 } from './auth.middleware.js';
 import { AuthService } from './auth.service.js';
-import { OIDC_RETURN_COOKIE_NAME, OIDC_RETURN_TO_MAX_LENGTH, readOidcReturnTo, signOidcReturnTo } from './oidc-return-cookie.js';
 import {
   AccountProofPasswordSchema,
   EmailCodeSchema,
@@ -71,6 +70,12 @@ import { sessionAllowedForCookie } from './legacy-session-cookie.js';
 import { requiresSessionMfaReauthentication } from './live-session-user.js';
 import { LocalAuthService } from './local-auth.service.js';
 import { MfaService } from './mfa.service.js';
+import {
+  OIDC_RETURN_COOKIE_NAME,
+  OIDC_RETURN_TO_MAX_LENGTH,
+  readOidcReturnTo,
+  signOidcReturnTo,
+} from './oidc-return-cookie.js';
 import { OidcSettingsService } from './oidc-settings.service.js';
 import { PasskeyService } from './passkey.service.js';
 import { getPublicAuthMethods } from './public-auth-methods.js';

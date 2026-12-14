@@ -47,7 +47,11 @@ describe('limitWebSocketPayloadPerPath', () => {
   async function startEchoServer(): Promise<number> {
     wss = new WebSocketServer({ noServer: true, maxPayload: WEBSOCKET_MAX_PAYLOAD_BYTES.other });
     limitWebSocketPayloadPerPath(wss, (pathname) => websocketMaxPayloadBytes(pathname, INFERENCE_LIMIT));
-    wss.on('connection', (socket) => socket.on('message', (data) => socket.send(String((data as Buffer).length))));
+    wss.on('connection', (socket) => {
+      // As in @hono/node-ws: a frame over the limit is reported on the socket and closes it with 1009.
+      socket.on('error', () => {});
+      socket.on('message', (data) => socket.send(String((data as Buffer).length)));
+    });
     server = createServer();
     server.on('upgrade', (request, socket, head) => {
       wss!.handleUpgrade(request, socket, head, (ws) => wss!.emit('connection', ws, request));

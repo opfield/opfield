@@ -25,11 +25,11 @@ import { OPFIELD_RESTARTING_HTML, OPFIELD_RESTARTING_SCRIPT, opfieldNotFoundHtml
 import { getClientIpForContext } from '@/lib/request-ip.js';
 import { absolutizeShareImageUrls } from '@/lib/spa-index-page.js';
 import { auditContextMiddleware } from '@/middleware/audit-context.js';
+import { createClientRequestBudget } from '@/middleware/client-request-budget.js';
 import { emptyJsonBodyMiddleware } from '@/middleware/empty-json-body.js';
 import { type ApiError, errorHandler } from '@/middleware/error-handler.js';
 import { IDEMPOTENCY_REPLAYED_HEADER } from '@/middleware/idempotency.js';
 import { loggerMiddleware } from '@/middleware/logger.js';
-import { createClientRequestBudget } from '@/middleware/client-request-budget.js';
 import {
   aiWebSocketRateLimitMiddleware,
   authCallbackRateLimitMiddleware,

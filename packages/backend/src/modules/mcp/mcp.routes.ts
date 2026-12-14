@@ -5,8 +5,8 @@ import { container } from '@/container.js';
 import type { AppEnv } from '@/types.js';
 import { buildMcpAccessInstructions, isMcpInitializeRequest } from './mcp-access.js';
 import { mcpAuthMiddleware } from './mcp-auth.middleware.js';
-import { BoundedSessionMap } from './mcp-session-cache.js';
 import { createMcpServer } from './mcp-server.factory.js';
+import { BoundedSessionMap } from './mcp-session-cache.js';
 import { McpSettingsService } from './mcp-settings.service.js';
 
 export const mcpRoutes = new Hono<AppEnv>();

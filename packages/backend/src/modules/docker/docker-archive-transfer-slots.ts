@@ -25,7 +25,10 @@ export function acquireDockerArchiveTransferSlot(nodeId: string, options: { buff
   if ((perNode.get(nodeId) ?? 0) >= DOCKER_ARCHIVE_TRANSFERS_PER_NODE) {
     throw busy('Another export or archive download is running on this node; try again when it has finished');
   }
-  if (total >= DOCKER_ARCHIVE_TRANSFERS_TOTAL || (options.buffered && buffered >= DOCKER_BUFFERED_ARCHIVE_TRANSFERS_TOTAL)) {
+  if (
+    total >= DOCKER_ARCHIVE_TRANSFERS_TOTAL ||
+    (options.buffered && buffered >= DOCKER_BUFFERED_ARCHIVE_TRANSFERS_TOTAL)
+  ) {
     throw busy('Too many exports and archive downloads are running; try again when one has finished');
   }
   perNode.set(nodeId, (perNode.get(nodeId) ?? 0) + 1);

@@ -99,7 +99,11 @@ describe('event subscriptions per socket', () => {
 
     // Subscribing again to a held channel still answers it, and an unsubscribe makes room.
     await handlers.onMessage(message({ type: 'subscribe', channels: ['docker.build.0'] }), socket.ws);
-    expect(subscribedReplies(socket).at(-1)).toEqual({ type: 'subscribed', channels: ['docker.build.0'], rejected: [] });
+    expect(subscribedReplies(socket).at(-1)).toEqual({
+      type: 'subscribed',
+      channels: ['docker.build.0'],
+      rejected: [],
+    });
     await handlers.onMessage(message({ type: 'unsubscribe', channels: ['docker.build.1'] }), socket.ws);
     await handlers.onMessage(message({ type: 'subscribe', channels: ['docker.build.extra'] }), socket.ws);
     expect(subscribedReplies(socket).at(-1)).toMatchObject({ channels: ['docker.build.extra'], rejected: [] });
