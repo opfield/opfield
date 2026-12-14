@@ -1967,16 +1967,47 @@ test('the wrapper installers use the installer list only when its signed release
   const wrappers = ['setup-daemon.sh', 'setup-storage-node.sh', 'setup-database-node.sh'];
   const sources = Object.fromEntries(['setup-node.sh', ...wrappers].map((script) => [script, readFileSync(path.join(scriptsDir, script), 'utf8')]));
   const helpers = ['artifact_json_field', 'artifact_base64url_decode', 'artifact_signed_by_trusted_key', 'artifact_base_is_loopback', 'artifact_choose_openssl'];
+  const own = ['artifact_install_openssl'];
   for (const script of wrappers) {
     for (const name of helpers) {
       assert.equal(shellFunction(sources[script], name), shellFunction(sources['setup-node.sh'], name), `${script} ${name}`);
     }
     assert.equal(shellFunction(sources[script], 'verify_installer_list'), shellFunction(sources['setup-daemon.sh'], 'verify_installer_list'), script);
+    for (const name of own) {
+      assert.equal(shellFunction(sources[script], name), shellFunction(sources['setup-daemon.sh'], name), `${script} ${name}`);
+    }
     assert.match(sources[script], /^\s*verify_installer_list "\$[^"]+" "\$[^"]+" "\$[^"]+" \|\| /m, `${script} checks the list it downloads`);
   }
 
+  // A host without openssl gets it from the package manager setup-node.sh installs it with.
+  const packageManagers = (text, name) => {
+    const body = shellFunction(text, name);
+    return body.slice(body.indexOf('    if command -v apt-get'), body.indexOf('    hash -r'));
+  };
+  assert.equal(packageManagers(sources['setup-daemon.sh'], 'artifact_install_openssl'), packageManagers(sources['setup-node.sh'], 'ensure_artifact_verifier'));
+  assert.match(shellFunction(sources['setup-daemon.sh'], 'verify_installer_list'), /\n {4}artifact_install_openssl\n {4}if ! artifact_choose_openssl; then/);
   const dir = await mkdtemp(path.join(tmpdir(), 'opfield-installer-list-'));
   try {
+    const installOpenssl = (lines) =>
+      runShell(
+        [
+          `PATH='${dir}'; LOG_FILE='${dir}/install.log'; : >"$LOG_FILE"`,
+          ...lines,
+          shellFunction(sources['setup-daemon.sh'], 'artifact_install_openssl'),
+          'artifact_install_openssl',
+          'echo "$(<"$LOG_FILE")"',
+        ].join('\n')
+      ).output;
+    for (const [manager, call] of [
+      ['apt-get', /apt-get update\napt-get install -y openssl/],
+      ['dnf', /dnf install -y openssl/],
+      ['yum', /yum install -y openssl/],
+      ['apk', /apk add --no-cache openssl/],
+      ['zypper', /zypper --non-interactive install openssl/],
+    ]) {
+      assert.match(installOpenssl([`${manager}() { echo "${manager} $*"; }`]), call, manager);
+    }
+    assert.doesNotMatch(installOpenssl(['openssl() { :; }', 'apt-get() { echo "apt-get $*"; }']), /apt-get/);
     const shell = (script) => {
       const result = runShell(script);
       assert.equal(result.status, 0, result.output);
@@ -2007,7 +2038,7 @@ test('the wrapper installers use the installer list only when its signed release
           `UPDATE_TRUST_PRIMARY='${keyBody('release')}'; UPDATE_TRUST_SECONDARY=''; UPDATE_TRUST_REVOKED=''`,
           source.match(/^ALLOW_UNSIGNED_ARTIFACTS=.*$/m)[0],
           'LOG_FILE=/dev/null',
-          ...[...helpers, 'verify_installer_list'].map((fn) => shellFunction(source, fn)),
+          ...[...helpers, ...own, 'verify_installer_list'].map((fn) => shellFunction(source, fn)),
           `verify_installer_list '${dir}/list' '${base}/download/${version}' '${version}' && echo TRUSTED`,
         ].join('\n')
       );

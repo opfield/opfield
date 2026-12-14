@@ -145,6 +145,24 @@ artifact_base_is_loopback() {
     [[ "$host" == "localhost" || "$host" == "::1" || "$host" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]
 }
 
+# Installs openssl when the host has none, with the package managers setup-node.sh installs it with.
+artifact_install_openssl() {
+    command -v openssl >/dev/null 2>&1 && return 0
+    echo "Installing openssl to verify the signed release..." >&2
+    if command -v apt-get >/dev/null 2>&1; then
+        { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y openssl; } >>"$LOG_FILE" 2>&1 || true
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y openssl >>"$LOG_FILE" 2>&1 || true
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y openssl >>"$LOG_FILE" 2>&1 || true
+    elif command -v apk >/dev/null 2>&1; then
+        apk add --no-cache openssl >>"$LOG_FILE" 2>&1 || true
+    elif command -v zypper >/dev/null 2>&1; then
+        zypper --non-interactive install openssl >>"$LOG_FILE" 2>&1 || true
+    fi
+    hash -r
+}
+
 # The openssl that verifies release manifests, chosen once: pkeyutl -rawin (a raw Ed25519 signature) came with OpenSSL
 # 3.0, and OpenSSL 1.1.1 cannot verify them. RHEL 8, AlmaLinux 8 and Rocky Linux 8 keep OpenSSL 1.1.1 as openssl and
 # install OpenSSL 3 next to it as openssl3 (the EPEL package openssl3). Sets ARTIFACT_OPENSSL to openssl when it
@@ -170,6 +188,7 @@ verify_installer_list() {
         echo "OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 installs only from an artifact server on this host (localhost, 127.0.0.1 or ::1), not from ${release_url}; nothing was installed. Unset it to install the signed release." >&2
         return 1
     fi
+    artifact_install_openssl
     if ! artifact_choose_openssl; then
         if [[ "$ALLOW_UNSIGNED_ARTIFACTS" == "1" ]]; then
             echo "This host's openssl cannot verify signed release manifests; OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 uses the installer list from this host as it is." >&2
