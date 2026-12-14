@@ -238,7 +238,7 @@ The same slots and revocation list are kept in four places, one line each (the i
 |-------|----------------|-------------|
 | Backend (`packages/backend/src/lib/update-signing-trust.ts`) | `SECONDARY_UPDATE_SIGNING_PUBLIC_KEY` | `REVOKED_UPDATE_SIGNING_KEY_IDS` |
 | Daemons (`packages/daemons/shared/updateauth/trust.go`) | `secondaryPublicKey` | `revokedKeyIDs` |
-| Node installers (`scripts/setup-node.sh`, `setup-docker-node.sh`, `setup-monitoring-node.sh`, `setup-relay-node.sh`) | `UPDATE_TRUST_SECONDARY` | `UPDATE_TRUST_REVOKED` |
+| Node installers (`scripts/setup-node.sh`, `setup-docker-node.sh`, `setup-monitoring-node.sh`, `setup-relay-node.sh`, and `setup-daemon.sh`, `setup-storage-node.sh`, `setup-database-node.sh`, which check the signed installer list) | `UPDATE_TRUST_SECONDARY` | `UPDATE_TRUST_REVOKED` |
 | Server installer (`scripts/install.sh`, app and relay images) | `UPDATE_TRUST_SECONDARY` | `UPDATE_TRUST_REVOKED` |
 
 A slot holds the base64 body of the key's PEM block on one line: `openssl pkey -pubin -in standby.pem -outform DER | base64 -w0`.

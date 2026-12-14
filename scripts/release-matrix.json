@@ -1279,7 +1279,7 @@
         "The relay downloads only from the mirror and is ready.",
         "The storage dry runs fetch setup-database-node.sh and setup-docker-node.sh from <mirror>/download/<candidate>/ and exit 0.",
         "The modified installer stops with 'Checksum verification failed for setup-database-node.sh' and exit 1.",
-        "Without the manifest the installer stops ('Could not download the signed release manifest ... nothing was installed') with exit 1; with OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 it warns that the artifact is checked against checksums.txt only and the dry run exits 0. With the manifest in place the log shows 'Verifying the signed release manifest' for every daemon binary (on OpenSSL 1.1.1 hosts: a warning that the signature cannot be checked there)."
+        "Without the manifest the installer stops ('Could not download the signed release manifest ... nothing was installed') with exit 1; with OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 and a mirror on another host it refuses the variable ('installs only from an artifact server on this host') with exit 1; only a mirror on the host itself (localhost, 127.0.0.1 or ::1) installs with a warning that the artifact is checked against checksums.txt only. With the manifest in place the log shows 'Verifying the signed release manifest' for every daemon binary (on OpenSSL 1.1.1 hosts the installer stops and asks for OpenSSL 3)."
       ]
     },
     {

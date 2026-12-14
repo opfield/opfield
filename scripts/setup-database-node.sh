@@ -87,6 +87,119 @@ for legacy_suffix in SETUP_VERSION RELEASE_DOWNLOAD_BASE DATABASE_STORAGE_ROOT D
 done
 unset legacy_suffix legacy_env opfield_env
 
+# ── Signed installer list ───────────────────────────────────────────
+# Sibling installers are checked against the release's installer list (opfield-node-installers.sha256), and the list
+# against its signed release manifest (opfield-node-installers.sha256.update.json, next to it in the release) before
+# either is used: openssl checks the manifest's Ed25519 signature with the update signing keys below, the manifest
+# must name the list (and a pinned release, that release), and the list must have the SHA-256 it names. A mirror set
+# with OPFIELD_RELEASE_DOWNLOAD_BASE serves both files copied unchanged from the release. The key slots are the ones
+# setup-node.sh carries (docs/operations.md describes a key rotation).
+UPDATE_TRUST_PRIMARY='MCowBQYDK2VwAyEAxLXGD8vCYQCYboK301miZXyAaoOLc43zFVnMlH3FeWg='
+UPDATE_TRUST_SECONDARY=''
+UPDATE_TRUST_REVOKED='' # key ids, separated by spaces
+# A development build without signed manifests installs only from an artifact server on this host, when the operator
+# allows it.
+ALLOW_UNSIGNED_ARTIFACTS="${OPFIELD_ALLOW_UNSIGNED_ARTIFACTS:-0}"
+LOG_FILE=/dev/null
+
+artifact_json_field() {
+    tr -d '\n\r' <"$1" | sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*"\{0,1\}\([^",}]*\)"\{0,1\}[[:space:]]*[,}].*/\1/p'
+}
+
+artifact_base64url_decode() {
+    local value="$1" remainder
+    [[ "$value" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+    value="${value//-/+}"
+    value="${value//_/\/}"
+    remainder=$(( ${#value} % 4 ))
+    [[ "$remainder" -eq 0 ]] || value="${value}$(printf '=%.0s' $(seq 1 $((4 - remainder))))"
+    printf '%s' "$value" | openssl base64 -d -A
+}
+
+artifact_signed_by_trusted_key() {
+    local payload="$1" signature="$2" work="$3" slot id
+    for slot in "$UPDATE_TRUST_PRIMARY" "$UPDATE_TRUST_SECONDARY"; do
+        [[ -n "$slot" ]] || continue
+        id=$(printf '%s' "$slot" | openssl base64 -d -A | sha256sum | awk '{print $1}')
+        [[ " ${UPDATE_TRUST_REVOKED} " == *" ${id} "* ]] && continue
+        printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$slot" >"${work}/key.pem"
+        if openssl pkeyutl -verify -pubin -inkey "${work}/key.pem" -rawin -in "$payload" -sigfile "$signature" >>"$LOG_FILE" 2>&1; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+artifact_base_is_loopback() {
+    local rest="${1#*://}" host
+    rest="${rest%%/*}"
+    rest="${rest##*@}"
+    if [[ "$rest" == \[* ]]; then
+        host="${rest#\[}"
+        host="${host%%]*}"
+    else
+        host="${rest%%:*}"
+    fi
+    host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+    [[ "$host" == "localhost" || "$host" == "::1" || "$host" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]
+}
+
+# verify_installer_list <list file> <release download URL> <release tag or latest>: succeeds when the list is the one
+# the release's signed manifest names; otherwise says why on stderr and fails.
+verify_installer_list() {
+    local list="$1" release_url="$2" version="$3" work field expected actual
+    if [[ "$ALLOW_UNSIGNED_ARTIFACTS" == "1" ]] && ! artifact_base_is_loopback "$release_url"; then
+        echo "OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 installs only from an artifact server on this host (localhost, 127.0.0.1 or ::1), not from ${release_url}; nothing was installed. Unset it to install the signed release." >&2
+        return 1
+    fi
+    if ! command -v openssl >/dev/null 2>&1 || [[ "$(openssl pkeyutl -help 2>&1 || true)" != *-rawin* ]]; then
+        if [[ "$ALLOW_UNSIGNED_ARTIFACTS" == "1" ]]; then
+            echo "This host's openssl cannot verify signed release manifests; OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 uses the installer list from this host as it is." >&2
+            return 0
+        fi
+        echo "OpenSSL 3 or later is required to verify the signed release; this host has $(openssl version 2>/dev/null || echo 'no openssl'). Install OpenSSL 3 and run the installer again." >&2
+        return 1
+    fi
+    work=$(mktemp -d) || return 1
+    if ! curl -fsSL "${release_url}/opfield-node-installers.sha256.update.json" -o "${work}/manifest.json" 2>/dev/null; then
+        rm -rf "$work"
+        if [[ "$ALLOW_UNSIGNED_ARTIFACTS" == "1" ]]; then
+            echo "The installer list has no signed release manifest; OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 uses it from this host as it is." >&2
+            return 0
+        fi
+        echo "Could not download the signed installer list ${release_url}/opfield-node-installers.sha256.update.json; nothing was installed. (A mirror must serve it next to opfield-node-installers.sha256, copied from the release.)" >&2
+        return 1
+    fi
+    if [[ "$(artifact_json_field "${work}/manifest.json" schemaVersion)" != "1" ||
+        "$(artifact_json_field "${work}/manifest.json" keyId)" != "$LEGACY_UPDATE_KEY_ID" ]] ||
+        ! artifact_base64url_decode "$(artifact_json_field "${work}/manifest.json" payload)" >"${work}/payload" ||
+        ! artifact_base64url_decode "$(artifact_json_field "${work}/manifest.json" signature)" >"${work}/signature" ||
+        ! artifact_signed_by_trusted_key "${work}/payload" "${work}/signature" "$work"; then
+        rm -rf "$work"
+        echo "The installer list of ${release_url} is not signed by a trusted Opfield key; nothing was installed." >&2
+        return 1
+    fi
+    for field in "kind=node-installers" "artifactName=opfield-node-installers.sha256"; do
+        if [[ "$(artifact_json_field "${work}/payload" "${field%%=*}")" != "${field#*=}" ]]; then
+            rm -rf "$work"
+            echo "The signed manifest at ${release_url} names something other than the installer list (${field%%=*}); nothing was installed." >&2
+            return 1
+        fi
+    done
+    if [[ "$version" != "latest" && "$(artifact_json_field "${work}/payload" tag)" != "$version" ]]; then
+        rm -rf "$work"
+        echo "The signed installer list at ${release_url} is not the one of ${version}; nothing was installed." >&2
+        return 1
+    fi
+    expected=$(artifact_json_field "${work}/payload" sha256)
+    rm -rf "$work"
+    actual=$(sha256sum "$list" | awk '{print $1}')
+    if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || "$expected" != "$actual" ]]; then
+        echo "The installer list of ${release_url} does not match its signed release manifest; nothing was installed." >&2
+        return 1
+    fi
+}
+
 # A release publishes this file with its own tag here, so setup-docker-node.sh comes from the same release.
 INSTALLER_RELEASE=latest
 SETUP_VERSION="${OPFIELD_SETUP_VERSION:-$INSTALLER_RELEASE}"
@@ -204,6 +317,7 @@ else
     checksums=$(mktemp /tmp/opfield-setup-checksums.XXXXXX)
     curl -fsSL "${release_url}/opfield-node-installers.sha256" -o "$checksums" ||
         die "Could not download installer checksums."
+    verify_installer_list "$checksums" "$release_url" "$SETUP_VERSION" || { rm -f "$checksums"; exit 1; }
     curl -fsSL "${release_url}/setup-docker-node.sh" -o "$DOWNLOADED_DOCKER_SCRIPT" ||
         die "Could not download setup-docker-node.sh."
     expected=$(awk '$2 == "setup-docker-node.sh" { print $1 }' "$checksums")

@@ -1186,6 +1186,7 @@ Environment variables:
   OPFIELD_NODE_CERT_SHA256      Same as --opfield-cert-sha256
   OPFIELD_NODE_DAEMON_VERSION   Same as --version
   OPFIELD_ALLOW_UNSIGNED_ARTIFACTS  Set to 1 to install a development build without signed manifests
+                                from an artifact server on this host (localhost, 127.0.0.1 or ::1)
   OPFIELD_NODE_DISABLE_CONSOLE  Set to 1 to disable the host console
   OPFIELD_NODE_DISABLE_FILES    Set to 1 to disable host file access
   OPFIELD_RELEASES_API_URL      Override the Opfield release feed
@@ -1593,9 +1594,25 @@ UPDATE_TRUST_PRIMARY='MCowBQYDK2VwAyEAxLXGD8vCYQCYboK301miZXyAaoOLc43zFVnMlH3FeW
 UPDATE_TRUST_SECONDARY=''
 UPDATE_TRUST_REVOKED='' # key ids, separated by spaces
 
-# A release without signed manifests (a development build on a private artifact server) installs only when the
-# operator allows it: then the binary is checked against checksums.txt alone, with a warning.
+# A release without signed manifests (a development build on an artifact server on this host) installs only when the
+# operator allows it: then the binary is checked against checksums.txt alone, with a warning. The allowance holds only
+# for a release base on this host's loopback address; a base anywhere else is verified by signature or not installed.
 ALLOW_UNSIGNED_ARTIFACTS="${OPFIELD_ALLOW_UNSIGNED_ARTIFACTS:-0}"
+
+# Whether a release base URL names this host's loopback address: localhost, 127.0.0.0/8 or ::1.
+artifact_base_is_loopback() {
+    local rest="${1#*://}" host
+    rest="${rest%%/*}"
+    rest="${rest##*@}"
+    if [[ "$rest" == \[* ]]; then
+        host="${rest#\[}"
+        host="${host%%]*}"
+    else
+        host="${rest%%:*}"
+    fi
+    host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+    [[ "$host" == "localhost" || "$host" == "::1" || "$host" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]
+}
 
 ensure_artifact_verifier() {
     command -v openssl >/dev/null 2>&1 && return 0
@@ -1659,12 +1676,17 @@ artifact_signatures_verifiable() {
 verify_release_artifact() {
     local file="$1" artifact="$2" daemon_type="$3" tag="$4" base="$5"
     local version="${tag%-"${daemon_type}"}" work manifest field expected actual
+    if [[ "$ALLOW_UNSIGNED_ARTIFACTS" == "1" ]] && ! artifact_base_is_loopback "$base"; then
+        die "OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 installs only from an artifact server on this host (localhost, 127.0.0.1 or ::1), not from ${base}; nothing was installed. Unset it to install the signed release."
+    fi
     ensure_artifact_verifier
     if ! artifact_signatures_verifiable; then
-        # Signed verification where the host can do it; elsewhere the check every install had before it, said loudly.
-        warn "$(openssl version 2>/dev/null || echo 'This openssl') cannot verify the signed release manifest of ${artifact} (OpenSSL 3 or later is needed): it is checked against checksums.txt only. Install OpenSSL 3 to verify signed releases."
-        verify_checksum "$file" "$artifact"
-        return 0
+        if [[ "$ALLOW_UNSIGNED_ARTIFACTS" == "1" ]]; then
+            warn "$(openssl version 2>/dev/null || echo 'This openssl') cannot verify signed release manifests; OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 installs ${artifact} from this host checked against checksums.txt only."
+            verify_checksum "$file" "$artifact"
+            return 0
+        fi
+        die "OpenSSL 3 or later is required to verify the signed release; this host has $(openssl version 2>/dev/null || echo 'an older openssl'). Install OpenSSL 3 and run the installer again."
     fi
     work=$(mktemp -d) || die "Could not create a directory to verify ${artifact}."
     manifest="${work}/manifest.json"

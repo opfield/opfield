@@ -863,6 +863,7 @@ describe("update facade", () => {
 
 	it.each([
 		"opfield-node-installers.sha256",
+		"opfield-node-installers.sha256.update.json",
 		// legacy-name: the checksum list of releases before 2.12.1.
 		`${LEGACY_INSTALLER_CHECKSUMS_ASSET}`,
 	])("serves the installer checksum list %s", async (name) => {

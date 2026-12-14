@@ -1827,7 +1827,7 @@ test('every copy of the update signing trust has the same key slots and revoked 
     expected,
     'the backend and the daemons trust the same keys'
   );
-  for (const script of ['install.sh', 'setup-node.sh', 'setup-docker-node.sh', 'setup-monitoring-node.sh', 'setup-relay-node.sh']) {
+  for (const script of ['install.sh', 'setup-node.sh', 'setup-docker-node.sh', 'setup-monitoring-node.sh', 'setup-relay-node.sh', 'setup-daemon.sh', 'setup-storage-node.sh', 'setup-database-node.sh']) {
     const text = read(path.join('scripts', script));
     assert.equal(one(text, /^UPDATE_TRUST_PRIMARY='([^']*)'$/m, script), releaseKey, `${script} primary slot`);
     assert.deepEqual(
@@ -1860,7 +1860,7 @@ test('the node installers verify a daemon against its signed release manifest be
     readFileSync(path.join(scriptsDir, 'install.sh'), 'utf8').includes(`\nUPDATE_TRUST_PRIMARY='${releaseKey}'\n`),
     'install.sh trusts the release signing key'
   );
-  const verifier = ['ensure_artifact_verifier', 'artifact_signatures_verifiable', 'artifact_json_field', 'artifact_base64url_decode', 'artifact_signed_by_trusted_key', 'verify_release_artifact'];
+  const verifier = ['ensure_artifact_verifier', 'artifact_signatures_verifiable', 'artifact_base_is_loopback', 'artifact_json_field', 'artifact_base64url_decode', 'artifact_signed_by_trusted_key', 'verify_release_artifact'];
   for (const script of ['setup-docker-node.sh', 'setup-monitoring-node.sh']) {
     for (const name of verifier) {
       assert.equal(shellFunction(sources[script], name), shellFunction(sources['setup-node.sh'], name), `${script} ${name}`);
@@ -1891,7 +1891,7 @@ test('the node installers verify a daemon against its signed release manifest be
       const signature = readFileSync(path.join(dir, 'signature')).toString('base64url');
       return JSON.stringify({ schemaVersion: 1, keyId: LEGACY_UPDATE_KEY_ID, payload: Buffer.from(text).toString('base64url'), signature }, null, 2);
     };
-    const run = ({ signed, served = binary, primary = keyBody('release'), secondary = '', revoked = '', env = '' }) => {
+    const run = ({ signed, served = binary, primary = keyBody('release'), secondary = '', revoked = '', env = '', base = 'https://get.opfield.dev' }) => {
       runShell(`rm -f '${dir}/manifest.json'`);
       if (signed !== undefined) runShell(`cat > '${dir}/manifest.json' <<'EOF'\n${signed}\nEOF`);
       runShell(`printf '%s' '${served}' > '${dir}/binary'`);
@@ -1904,10 +1904,11 @@ test('the node installers verify a daemon against its signed release manifest be
           `UPDATE_TRUST_PRIMARY='${primary}'; UPDATE_TRUST_SECONDARY='${secondary}'; UPDATE_TRUST_REVOKED='${revoked}'`,
           sources['setup-node.sh'].match(/^ALLOW_UNSIGNED_ARTIFACTS=.*$/m)[0],
           ...verifier.map((fn) => shellFunction(sources['setup-node.sh'], fn)),
-          `verify_release_artifact '${dir}/binary' ${name} nginx ${tag} https://get.opfield.dev/opfield/nginx-daemon/${tag} && echo VERIFIED`,
+          `verify_release_artifact '${dir}/binary' ${name} nginx ${tag} ${base}/opfield/nginx-daemon/${tag} && echo VERIFIED`,
         ].join('\n')
       ).output;
     };
+    const local = (options) => run({ ...options, base: 'http://127.0.0.1:8080' });
 
     assert.match(run({ signed: manifest('release') }), /OK: Signed release verified[\s\S]*VERIFIED/);
     assert.match(run({ signed: manifest('release'), served: 'tampered\n' }), /DIE: nginx-daemon-linux-amd64 does not match its signed release manifest/);
@@ -1917,15 +1918,112 @@ test('the node installers verify a daemon against its signed release manifest be
     // The standby key in the secondary slot verifies; a revoked key verifies nothing.
     assert.match(run({ signed: manifest('other'), secondary: keyBody('other') }), /VERIFIED/);
     assert.match(run({ signed: manifest('release'), secondary: keyBody('other'), revoked: keyId('release') }), /DIE: .*not signed by a trusted Opfield key/);
-    // No signed manifest: refused, unless the operator allows a development build (checksums.txt only, with a warning).
+    // No signed manifest: refused, unless the operator allows a development build served on this host (checksums.txt
+    // only, with a warning). The allowance does not cover a release base anywhere else, signed or not.
     assert.match(run({}), /DIE: Could not download the signed release manifest/);
-    assert.match(run({ env: 'OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1' }), /WARN: .*no signed release manifest[\s\S]*CHECKSUMS_ONLY[\s\S]*VERIFIED/);
-    // OpenSSL 1.1.1 (Debian 11, Ubuntu 20.04, RHEL 8) has no pkeyutl -rawin: the checksum check of before, with a warning that names it.
+    assert.match(local({ env: 'OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1' }), /WARN: .*no signed release manifest[\s\S]*CHECKSUMS_ONLY[\s\S]*VERIFIED/);
+    for (const base of ['http://localhost:8080', 'http://[::1]:8080', 'http://user@127.0.0.2']) {
+      assert.match(run({ base, env: 'OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1' }), /CHECKSUMS_ONLY[\s\S]*VERIFIED/, base);
+    }
+    for (const base of ['https://get.opfield.dev', 'http://mirror.example:8080', 'http://127.0.0.1.example', 'http://localhost.example', 'http://127.0.0.1@mirror.example', 'http://[::2]:8080']) {
+      for (const signed of [undefined, manifest('release')]) {
+        const refused = run({ base, signed, env: 'OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1' });
+        assert.match(refused, /DIE: OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1 installs only from an artifact server on this host/, base);
+        assert.doesNotMatch(refused, /CHECKSUMS_ONLY|VERIFIED/, base);
+      }
+    }
+    // OpenSSL 1.1.1 (Debian 11, Ubuntu 20.04, RHEL 8) has no pkeyutl -rawin: the installer stops and asks for OpenSSL 3,
+    // unless a development build is allowed from this host.
     const openssl111 =
       'openssl() { case "$1 ${2:-}" in "pkeyutl -help") echo "Usage: pkeyutl [options]" >&2 ;; "version ") echo "OpenSSL 1.1.1w  11 Sep 2023" ;; *) command openssl "$@" ;; esac; }';
     const old = run({ signed: manifest('release'), env: openssl111 });
-    assert.match(old, /WARN: OpenSSL 1\.1\.1w {2}11 Sep 2023 cannot verify the signed release manifest[\s\S]*CHECKSUMS_ONLY[\s\S]*VERIFIED/);
-    assert.doesNotMatch(old, /Signed release verified/);
+    assert.match(old, /DIE: OpenSSL 3 or later is required to verify the signed release; this host has OpenSSL 1\.1\.1w/);
+    assert.doesNotMatch(old, /CHECKSUMS_ONLY|VERIFIED/);
+    const oldLocal = local({ signed: manifest('release'), env: `${openssl111}; OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1` });
+    assert.match(oldLocal, /WARN: OpenSSL 1\.1\.1w {2}11 Sep 2023 cannot verify signed release manifests[\s\S]*CHECKSUMS_ONLY[\s\S]*VERIFIED/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// The installers that download sibling installers trust the release's installer list only with its signed manifest.
+test('the wrapper installers use the installer list only when its signed release manifest names it', { skip: !linux || spawnSync('sh', ['-c', 'command -v openssl']).status !== 0 }, async () => {
+  const wrappers = ['setup-daemon.sh', 'setup-storage-node.sh', 'setup-database-node.sh'];
+  const sources = Object.fromEntries(['setup-node.sh', ...wrappers].map((script) => [script, readFileSync(path.join(scriptsDir, script), 'utf8')]));
+  const helpers = ['artifact_json_field', 'artifact_base64url_decode', 'artifact_signed_by_trusted_key', 'artifact_base_is_loopback'];
+  for (const script of wrappers) {
+    for (const name of helpers) {
+      assert.equal(shellFunction(sources[script], name), shellFunction(sources['setup-node.sh'], name), `${script} ${name}`);
+    }
+    assert.equal(shellFunction(sources[script], 'verify_installer_list'), shellFunction(sources['setup-daemon.sh'], 'verify_installer_list'), script);
+    assert.match(sources[script], /^\s*verify_installer_list "\$[^"]+" "\$[^"]+" "\$[^"]+" \|\| /m, `${script} checks the list it downloads`);
+  }
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'opfield-installer-list-'));
+  try {
+    const shell = (script) => {
+      const result = runShell(script);
+      assert.equal(result.status, 0, result.output);
+      return result.output.trim();
+    };
+    shell(`openssl genpkey -algorithm ed25519 -out '${dir}/release.pem' && openssl genpkey -algorithm ed25519 -out '${dir}/other.pem'`);
+    const keyBody = (key) => shell(`openssl pkey -in '${dir}/${key}.pem' -pubout -outform DER | base64 -w0`);
+    const list = 'abc  setup-node.sh\n';
+    const digest = spawnSync('sha256sum', { input: list, encoding: 'utf8' }).stdout.split(' ')[0];
+    const tag = 'v2.13.12';
+    const payload = { kind: 'node-installers', version: tag, tag, artifactName: 'opfield-node-installers.sha256', sha256: digest, createdAt: '2026-12-14T00:00:00Z' };
+    const manifest = (signer, fields = {}) => {
+      const text = JSON.stringify({ ...payload, ...fields });
+      runShell(`printf '%s' '${text}' > '${dir}/payload'`);
+      shell(`openssl pkeyutl -sign -inkey '${dir}/${signer}.pem' -rawin -in '${dir}/payload' -out '${dir}/signature'`);
+      const signature = readFileSync(path.join(dir, 'signature')).toString('base64url');
+      return JSON.stringify({ schemaVersion: 1, keyId: LEGACY_UPDATE_KEY_ID, payload: Buffer.from(text).toString('base64url'), signature }, null, 2);
+    };
+    const run = ({ signed, served = list, version = tag, base = 'https://get.opfield.dev/opfield/releases', env = '' }) => {
+      runShell(`rm -f '${dir}/manifest.json'`);
+      if (signed !== undefined) runShell(`cat > '${dir}/manifest.json' <<'EOF'\n${signed}\nEOF`);
+      runShell(`printf '%s' '${served}' > '${dir}/list'`);
+      const source = sources['setup-daemon.sh'];
+      return runShell(
+        [
+          `LEGACY_UPDATE_KEY_ID=${LEGACY_UPDATE_KEY_ID}; ${env}`,
+          `curl() { local out="" url=""; while [[ $# -gt 0 ]]; do case "$1" in -o) out="$2"; shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac; done; [[ "$url" == */opfield-node-installers.sha256.update.json && -f '${dir}/manifest.json' ]] || return 22; cp '${dir}/manifest.json' "$out"; }`,
+          `UPDATE_TRUST_PRIMARY='${keyBody('release')}'; UPDATE_TRUST_SECONDARY=''; UPDATE_TRUST_REVOKED=''`,
+          source.match(/^ALLOW_UNSIGNED_ARTIFACTS=.*$/m)[0],
+          'LOG_FILE=/dev/null',
+          ...[...helpers, 'verify_installer_list'].map((fn) => shellFunction(source, fn)),
+          `verify_installer_list '${dir}/list' '${base}/download/${version}' '${version}' && echo TRUSTED`,
+        ].join('\n')
+      );
+    };
+
+    assert.match(run({ signed: manifest('release') }).output, /TRUSTED/);
+    assert.match(run({ signed: manifest('release'), version: 'latest' }).output, /TRUSTED/);
+    const refused = [
+      [{ signed: manifest('release'), served: 'abc  setup-node.sh\nabc  setup-docker-node.sh\n' }, /does not match its signed release manifest/],
+      [{ signed: manifest('release', { tag: 'v2.13.11' }) }, /is not the one of v2\.13\.12/],
+      [{ signed: manifest('release', { kind: 'daemon-binary' }) }, /names something other than the installer list \(kind\)/],
+      [{ signed: manifest('release', { artifactName: 'setup-node.sh' }) }, /\(artifactName\)/],
+      [{ signed: manifest('other') }, /is not signed by a trusted Opfield key/],
+      [{}, /Could not download the signed installer list/],
+      [{ signed: manifest('release'), env: 'OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1' }, /installs only from an artifact server on this host/],
+      [{ env: 'OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1', base: 'http://mirror.example:8080' }, /installs only from an artifact server on this host/],
+    ];
+    for (const [options, reason] of refused) {
+      const result = run(options);
+      assert.notEqual(result.status, 0, result.output);
+      assert.match(result.output, reason);
+      assert.doesNotMatch(result.output, /TRUSTED/);
+    }
+    // A development build without signed manifests, served on this host and allowed by the operator.
+    assert.match(run({ env: 'OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1', base: 'http://127.0.0.1:8080' }).output, /no signed release manifest[\s\S]*TRUSTED/);
+    // OpenSSL 1.1.1 cannot verify the manifest: refused, unless a development build is allowed from this host.
+    const openssl111 =
+      'openssl() { case "$1 ${2:-}" in "pkeyutl -help") echo "Usage: pkeyutl [options]" >&2 ;; "version ") echo "OpenSSL 1.1.1w  11 Sep 2023" ;; *) command openssl "$@" ;; esac; }';
+    const old = run({ signed: manifest('release'), env: openssl111 });
+    assert.notEqual(old.status, 0, old.output);
+    assert.match(old.output, /OpenSSL 3 or later is required to verify the signed release; this host has OpenSSL 1\.1\.1w/);
+    assert.match(run({ env: `${openssl111}; OPFIELD_ALLOW_UNSIGNED_ARTIFACTS=1`, base: 'http://localhost:8080' }).output, /TRUSTED/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -2283,8 +2381,9 @@ test('a fresh monitoring install records its token, so a new token is refused af
           env: {
             ...process.env,
             PATH: `${path.join(dir, 'bin')}:${path.join(work, 'bin')}:${process.env.PATH}`,
-            OPFIELD_ARTIFACT_BASE_URL: 'https://mirror.example/opfield',
-            // The stub daemon has no signed release manifest (the signed path has its own test).
+            OPFIELD_ARTIFACT_BASE_URL: 'http://127.0.0.1:18992/opfield',
+            // The stub daemon has no signed release manifest (the signed path has its own test): a development build
+            // served on this host.
             OPFIELD_ALLOW_UNSIGNED_ARTIFACTS: '1',
             OPFIELD_MONITORING_ENROLLMENT_WAIT_SECONDS: '20',
             OPFIELD_MANUAL_LAUNCH_TIMEOUT_SECONDS: '20',

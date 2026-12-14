@@ -59,7 +59,7 @@ func keygen(args []string) {
 
 func sign(args []string) {
 	fs := flag.NewFlagSet("sign", flag.ExitOnError)
-	kind := fs.String("kind", "", "opfield-image, relay-image, daemon-binary, or witness-binary")
+	kind := fs.String("kind", "", "opfield-image, relay-image, daemon-binary, witness-binary, or node-installers")
 	component := fs.String("component", "", "witness component (witness-binary)")
 	out := fs.String("out", "", "output signed manifest path")
 	version := fs.String("version", "", "version")
@@ -68,7 +68,7 @@ func sign(args []string) {
 	arch := fs.String("arch", "", "architecture")
 	artifactName := fs.String("artifact-name", "", "artifact name")
 	downloadURL := fs.String("download-url", "", "download URL")
-	sha256Hex := fs.String("sha256", "", "binary SHA256")
+	sha256Hex := fs.String("sha256", "", "artifact SHA256")
 	image := fs.String("image", "", "Opfield image repository")
 	digest := fs.String("digest", "", "Opfield image digest")
 	secureLinkConnectorImage := fs.String("secure-link-connector-image", "", "digest-pinned secure-link connector image reference")
@@ -130,6 +130,25 @@ func sign(args []string) {
 			CreatedAt:    createdAt,
 			GitCommitSHA: *commitSHA,
 		}
+	case "node-installers":
+		// The installer list of an Opfield release (opfield-node-installers.sha256): the installers that download
+		// sibling installers trust the list only with this manifest.
+		required(map[string]string{
+			"--version":       *version,
+			"--tag":           *tag,
+			"--artifact-name": *artifactName,
+			"--sha256":        *sha256Hex,
+		})
+		payload = map[string]any{
+			"kind":          "node-installers",
+			"version":       *version,
+			"tag":           *tag,
+			"artifactName":  *artifactName,
+			"sha256":        strings.ToLower(*sha256Hex),
+			"createdAt":     createdAt,
+			"gitCommitSha":  *commitSHA,
+			"gitPipelineId": *pipelineID,
+		}
 	case "opfield-image":
 		required(map[string]string{
 			"--version": *version,
@@ -179,7 +198,7 @@ func sign(args []string) {
 			"gitPipelineId":              *pipelineID,
 		}
 	default:
-		die("--kind must be opfield-image, relay-image, daemon-binary, or witness-binary")
+		die("--kind must be opfield-image, relay-image, daemon-binary, witness-binary, or node-installers")
 	}
 
 	payloadBytes, err := json.Marshal(payload)
