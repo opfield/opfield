@@ -1,4 +1,4 @@
-import { inArray, ne } from 'drizzle-orm';
+import { asc, inArray, ne } from 'drizzle-orm';
 import type { DrizzleClient } from '@/db/client.js';
 import { dockerAvailabilityLeaseState, relayPolicySigningKeys } from '@/db/schema/index.js';
 import type { SyncAvailabilityLeaseCommand } from '@/grpc/generated/types.js';
@@ -63,7 +63,10 @@ export class AvailabilityLeaseDistribution {
           fingerprint: relayPolicySigningKeys.publicKeyFingerprint,
         })
         .from(relayPolicySigningKeys)
-        .where(inArray(relayPolicySigningKeys.status, [...LEASE_TRUSTED_POLICY_KEY_STATUSES])),
+        .where(inArray(relayPolicySigningKeys.status, [...LEASE_TRUSTED_POLICY_KEY_STATUSES]))
+        // Chain order, as the rotation links: a daemon trusts them in this order, and a re-signed block of the same
+        // version replaces the stored one only when its key comes later in the daemon's chain.
+        .orderBy(asc(relayPolicySigningKeys.createdAt), asc(relayPolicySigningKeys.keyId)),
     ]);
     return {
       revision: cluster?.revision ?? 0,
@@ -78,13 +81,11 @@ export class AvailabilityLeaseDistribution {
         publicKeyFingerprint: link.publicKeyFingerprint,
         signature: Buffer.from(link.signature, 'base64'),
       })),
-      policyKeys: keys
-        .map((key) => ({
-          keyId: key.keyId,
-          publicKey: Buffer.from(key.publicKey, 'base64'),
-          publicKeyFingerprint: key.fingerprint,
-        }))
-        .sort((left, right) => left.keyId.localeCompare(right.keyId)),
+      policyKeys: keys.map((key) => ({
+        keyId: key.keyId,
+        publicKey: Buffer.from(key.publicKey, 'base64'),
+        publicKeyFingerprint: key.fingerprint,
+      })),
     };
   }
 

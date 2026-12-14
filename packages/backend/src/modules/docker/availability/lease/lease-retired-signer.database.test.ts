@@ -257,4 +257,20 @@ describe.skipIf(!url)('availability lease manifests after the signing key left v
     expect((await state()).block).toBe(old.toString('base64'));
     expect(await cluster.resignManifests((await loadLeaseCluster(db))!)).toBe(false);
   });
+
+  it('hands daemons the policy keys in the order they were created, not by key id', async () => {
+    advance(1_000);
+    // A pending key whose id sorts before the active one.
+    const pending = seededEd25519(11);
+    await q(
+      `insert into relay_policy_signing_keys (key_id, public_key, public_key_fingerprint, status, created_at)
+         values ($1, $2, 'sha256:pending', 'pending', $3)`,
+      [id(0), pending.publicKey.toString('base64'), new Date(now)]
+    );
+    sent.splice(0);
+    await service.reconcile();
+    const sync = sent.find((entry) => entry.nodeId === FRESH)?.command.syncAvailabilityLease;
+    expect(sync?.policyKeys.map((key) => key.keyId)).toEqual([NEXT_KEY_ID, id(0)]);
+    expect(sync?.keyRotations).toHaveLength(2);
+  });
 });
