@@ -506,6 +506,9 @@ export function resetMcpDiscoveryStateForTests(): void {
   mcpDiscoveryStates.clear();
 }
 
+export const MCP_REAUTHORIZE_HINT =
+  'If your account has the permission it needs, authorize this MCP client again to grant it.';
+
 function toolError(message: string): CallToolResult {
   return {
     isError: true,
@@ -612,6 +615,10 @@ export function registerMcpToolHandlers(server: McpAuthContext['server'], auth: 
           accessSummaryDatabase()
         );
         if (guided.includes('get_my_access')) return toolError(guided);
+      }
+      // A tool the OAuth client was not given: re-authorizing it can grant what the account holds.
+      if (tool && eligible && !visible && auth.authType === 'oauth') {
+        return toolError(`${denied}. ${MCP_REAUTHORIZE_HINT}`);
       }
       return toolError(denied);
     }

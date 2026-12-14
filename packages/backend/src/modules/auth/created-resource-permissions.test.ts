@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
+import { withoutRetiredScopes } from '@/lib/scopes.js';
 import { AuthService } from './auth.service.js';
 
 function setup(enabled: boolean, groupScopes: string[] = ['pages:create', 'pages:edit']) {
@@ -56,10 +57,12 @@ describe('creator grants are ordinary additional permissions', () => {
     expect(saved()).toEqual(expect.arrayContaining(['nodes:details:n1', 'pages:view:p1', 'pages:edit:p2']));
     // Only what the creator holds: no delete, deploy-token, or tag management.
     expect(
-      saved()
+      withoutRetiredScopes(saved())
         .filter((scope) => scope.startsWith('pages:') && scope.endsWith(':p1'))
         .sort()
     ).toEqual(['pages:edit:p1', 'pages:view:p1']);
+    // Next to them the v2.13 names merged into pages:edit, so a rollback to 2.13 keeps the grant.
+    expect(saved()).toEqual(expect.arrayContaining(['pages:folders:manage:p1', 'pages:tokens:manage:p1']));
     expect(statements[0].sql).toContain('jsonb_array_elements("users"."additional_scopes" ||');
     expect(publish).toHaveBeenCalledWith(
       'permissions.changed.creator',
@@ -76,7 +79,7 @@ describe('creator grants are ordinary additional permissions', () => {
     const { service, saved } = setup(true, [`pages:create:folder/${folderId}`, `pages:deploy:folder/${folderId}`]);
     await service.grantCreatedResourcePermissions('creator', 'pages', 'p1', { folderId });
     expect(
-      saved()
+      withoutRetiredScopes(saved())
         .filter((scope) => scope.endsWith(':p1'))
         .sort()
     ).toEqual(['pages:deploy:p1', 'pages:view:p1']);
@@ -102,7 +105,7 @@ describe('creator grants are ordinary additional permissions', () => {
     }));
     await service.grantCreatedResourcePermissions('creator', 'pages', 'p1');
     expect(
-      saved()
+      withoutRetiredScopes(saved())
         .filter((scope) => scope.endsWith(':p1'))
         .sort()
     ).toEqual(['pages:deploy:p1', 'pages:view:p1']);

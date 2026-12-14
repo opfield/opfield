@@ -144,11 +144,24 @@ function describeValidationIssue(issue: ZodError['errors'][number]): string {
   return issue.message;
 }
 
+/** Added to a missing-scope 403 for an OAuth token: the client may hold less than the account it acts for. */
+export const OAUTH_REAUTHORIZE_HINT =
+  'If your account has this permission, authorize this OAuth client again to grant it.';
+
+/** The 403 message with the limited-access pointer or, for an OAuth token missing a scope, the re-authorize hint. */
+async function withLimitedAccessPointer(c: Context<AppEnv>, statusCode: number, message: string): Promise<string> {
+  const pointed = await limitedAccessPointer(c, statusCode, message);
+  const oauthMissingScope =
+    statusCode === 403 && c.get('authType') === 'oauth-token' && message.startsWith('Missing required scope');
+  if (pointed !== message || !oauthMissingScope) return pointed;
+  return `${message}${/[.!?]\s*$/.test(message) ? ' ' : '. '}${OAUTH_REAUTHORIZE_HINT}`;
+}
+
 /**
  * A 403 for a caller limited to folders, nodes or resources also names where it may act, as the MCP tool
  * errors do (lib/access-denied.ts); anything else, or a failed lookup, keeps the message.
  */
-async function withLimitedAccessPointer(c: Context<AppEnv>, statusCode: number, message: string): Promise<string> {
+async function limitedAccessPointer(c: Context<AppEnv>, statusCode: number, message: string): Promise<string> {
   const scopes = c.get('effectiveScopes') ?? c.get('user')?.scopes;
   if (statusCode !== 403 || !scopes?.length) return message;
   try {

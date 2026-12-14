@@ -7,15 +7,18 @@ import * as schema from '@/db/schema/index.js';
 import {
   ALL_SCOPES,
   canonicalizeScopes,
+  extractBaseScope,
   isApiTokenScope,
   isRetiredScope,
   MIGRATION_0294_MERGED_SCOPES,
   replaceRetiredScopes,
   SYSTEM_ADMIN_SCOPES,
+  withDelegatedRetiredScopeReplacements,
   withRetiredScopeReplacements,
 } from '@/lib/scopes.js';
 import { syncPermissionGroupsAtStartup } from '@/lib/startup-scope-sync.js';
 import { resolveEffectiveUserAccess } from '@/modules/auth/live-session-user.js';
+import { GroupService } from '@/modules/groups/group.service.js';
 import { disposableDatabase, migrateDatabase } from './migration-database.test-helpers.js';
 
 const url = process.env.OPFIELD_MIGRATION_TEST_DATABASE_URL;
@@ -92,12 +95,32 @@ const USER_SCOPES = [
 ];
 /** A token made by a release before the opf_ prefix, never edited since. */
 const TOKEN_SCOPES = ['integrations:gitlab:use', 'storage:credentials:use', 'docker:containers:export', 'proxy:view'];
-const OAUTH_SCOPES = ['integrations:github:view', 'proxy:raw:write', 'housekeeping:run', 'nodes:details'];
+/** An OAuth/MCP grant: three names whose target needs consent they did not (OAUTH_CONSENT_GATED_MERGES). */
+const OAUTH_SCOPES = [
+  'integrations:github:view',
+  'proxy:raw:write',
+  'housekeeping:run',
+  'nodes:details',
+  `nodes:rename:${NODE}`,
+  'admin:users:folders:manage',
+  `logs:tokens:delete:${ENV}`,
+];
+/** Scopes an OAuth client must be given by consent again; groups, users and API tokens keep getting them. */
+const CONSENT_TARGETS = ['nodes:manage', 'admin:users', 'logs:tokens:manage'];
+const baseOf = (scope: string) => (isRetiredScope(scope) ? null : extractBaseScope(scope));
 const PENDING_REQUIRED = ['docker:tasks:manage', 'nodes:lock', 'integrations:gitlab:repo:write'];
 const SANDBOX_REQUIRED = [
   'integrations:gitlab:repo:read',
   'integrations:gitlab:sandbox:clone',
   'ai:sandbox:tier:medium',
+];
+
+const V213_OAUTH_SCOPES = [
+  `nodes:firewall:manage:${NODE}`,
+  'pages:folders:manage',
+  'notifications:webhooks:folders:manage',
+  'domains:folders:manage',
+  `integrations:github:use:${GITHUB}`,
 ];
 
 const GROUP = id('101');
@@ -230,10 +253,25 @@ describe.skipIf(!url)('migration 0294 scope catalog merge on disposable PostgreS
     await expectGrant(await column('permission_groups', 'scopes', 'id', GROUP), GROUP_SCOPES);
     await expectGrant(await column('users', 'additional_scopes', 'id', USER), USER_SCOPES);
     await expectGrant(await column('api_tokens', 'scopes', 'id', TOKEN), TOKEN_SCOPES);
-    await expectGrant(await column('oauth_authorization_codes', 'scopes', 'client_id', CLIENT), OAUTH_SCOPES);
-    await expectGrant(await column('oauth_authorization_codes', 'requested_scopes', 'client_id', CLIENT), OAUTH_SCOPES);
-    await expectGrant(await column('oauth_refresh_tokens', 'scopes', 'client_id', CLIENT), OAUTH_SCOPES);
-    await expectGrant(await column('oauth_access_tokens', 'scopes', 'client_id', CLIENT), OAUTH_SCOPES);
+    // OAuth credentials keep the gated names without their targets; everything else is converted as for grants.
+    const oauthGrants = [
+      await column('oauth_authorization_codes', 'scopes', 'client_id', CLIENT),
+      await column('oauth_authorization_codes', 'requested_scopes', 'client_id', CLIENT),
+      await column('oauth_refresh_tokens', 'scopes', 'client_id', CLIENT),
+      await column('oauth_access_tokens', 'scopes', 'client_id', CLIENT),
+    ];
+    for (const scopes of oauthGrants) {
+      expect(sorted(scopes)).toEqual(sorted(withDelegatedRetiredScopeReplacements(OAUTH_SCOPES)));
+      expect(scopes).toEqual(expect.arrayContaining([...OAUTH_SCOPES, 'integrations:git:view', 'proxy:advanced']));
+      expect(scopes.filter((scope) => CONSENT_TARGETS.includes(baseOf(scope) ?? ''))).toEqual([]);
+    }
+    // Groups and users still gain the same targets.
+    expect(await column('permission_groups', 'scopes', 'id', GROUP)).toEqual(
+      expect.arrayContaining([`nodes:manage:${NODE}`, 'admin:users'])
+    );
+    expect(await column('users', 'additional_scopes', 'id', USER)).toEqual(
+      expect.arrayContaining([`logs:tokens:manage:folder/${FOLDER}`])
+    );
     // The built-in group v2.13 wrote is converted the same way before this release rewrites it.
     const builtin = await column('permission_groups', 'scopes', 'name', 'system-admin');
     await expectGrant(builtin, v213.allScopes);
@@ -302,8 +340,42 @@ describe.skipIf(!url)('migration 0294 scope catalog merge on disposable PostgreS
     expect(await column('permission_groups', 'scopes', 'id', GROUP)).toEqual(expect.arrayContaining(GROUP_SCOPES));
   });
 
+  const SAVED_ON_V214 = [
+    `domains:edit:${id('901')}`,
+    'nodes:manage',
+    `integrations:git:repo:read:${GITLAB}`,
+    'housekeeping:manage',
+  ];
+  /** What v2.13 must still grant from the group saved on v2.14. */
+  const V213_OF_SAVED = [
+    `domains:delete:${id('901')}`,
+    `domains:edit:${id('901')}`,
+    'nodes:rename',
+    'nodes:lock',
+    'nodes:firewall:manage',
+    'nodes:manage',
+    `integrations:gitlab:repo:read:${GITLAB}`,
+    `integrations:github:repo:read:${GITLAB}`,
+    'housekeeping:run',
+    'housekeeping:configure',
+  ];
+
+  it('stores a group saved on v2.14 with the v2.13 names merged into its scopes and shows only the current ones', async () => {
+    await q(`insert into permission_groups (id, name, scopes) values ($1, 'saved-on-v214', '[]')`, [id('104')]);
+    const groups = new GroupService(db, {} as never, {} as never);
+    const updated = await groups.updateGroup(id('104'), { scopes: SAVED_ON_V214 });
+    expect([...updated.scopes].sort()).toEqual(canonicalizeScopes(SAVED_ON_V214));
+    const stored = await column('permission_groups', 'scopes', 'id', id('104'));
+    expect(canonicalizeScopes(stored)).toEqual(canonicalizeScopes(SAVED_ON_V214));
+    expect(v213Canonicalize(stored)).toEqual(expect.arrayContaining(V213_OF_SAVED));
+  });
+
   it('keeps every grant after a rollback to v2.13 and converts what v2.13 writes on the next start', async () => {
     await startV213();
+    // A group changed on v2.14 keeps on v2.13 what it gives on v2.14.
+    expect(v213Canonicalize(await column('permission_groups', 'scopes', 'id', id('104')))).toEqual(
+      expect.arrayContaining(V213_OF_SAVED)
+    );
     // v2.13 still finds all of its own names. On top it sees only replacements it already knew.
     const rolledBack = await v213UserAccess();
     expect(rolledBack).toEqual(expect.arrayContaining(seededV213));
@@ -318,6 +390,12 @@ describe.skipIf(!url)('migration 0294 scope catalog merge on disposable PostgreS
       JSON.stringify([`nodes:lock:${NODE}`, 'housekeeping:configure', `integrations:gitlab:manage:${GITLAB}`]),
     ]);
     await q(`update users set additional_group_ids = array[$1::uuid] where id = $2`, [id('102'), USER]);
+    // And an MCP client authorized on v2.13.
+    await q(
+      `insert into oauth_access_tokens (token_hash, token_prefix, client_id, user_id, scopes, expires_at)
+       values ('access-v213', 'opa_v213', $1, $2, $3, now() + interval '1 hour')`,
+      [CLIENT, USER, JSON.stringify(V213_OAUTH_SCOPES)]
+    );
     // And queues work whose required scopes use its names: a pending tool call, a finished one and a sandbox job.
     const { run_id: run, conversation_id: conversation } = (
       await q('select run_id, conversation_id from ai_run_tool_calls where id = $1', [id('401')])
@@ -345,6 +423,12 @@ describe.skipIf(!url)('migration 0294 scope catalog merge on disposable PostgreS
     expect(reupgraded.filter(isRetiredScope)).toEqual([]);
     expect(await column('permission_groups', 'scopes', 'id', id('102'))).toEqual(
       expect.arrayContaining([`nodes:lock:${NODE}`, 'housekeeping:configure'])
+    );
+    // The client keeps its v2.13 names and gets the targets that need no new consent only.
+    const v213Client = (await q(`select scopes from oauth_access_tokens where token_hash = 'access-v213'`)).rows[0]
+      .scopes as string[];
+    expect(sorted(v213Client)).toEqual(
+      sorted([...V213_OAUTH_SCOPES, 'domains:edit', `integrations:git:use:${GITHUB}`])
     );
     // Work v2.13 queued is checked against the current names, so it is not cancelled; history keeps its names.
     expect(await column('ai_run_tool_calls', 'required_scopes', 'id', id('403'))).toEqual(

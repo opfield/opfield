@@ -7,9 +7,11 @@
 -- Grants keep the merged names next to their replacements (keep_retired): an updater of a v2.13 release rolls back
 -- without restoring the database, and that release drops every name it does not know, so it must still find its own.
 -- Merged names grant nothing in v2.14, and its startup converts grants again when such a release wrote them.
+-- OAuth/MCP credentials (delegated) do not gain a target the client must get explicit consent for when the merged
+-- name did not need it (OAUTH_CONSENT_GATED_MERGES): the name stays and grants nothing, and the client asks again.
 -- Required-scope lists of pending work are replaced. The mapping mirrors MIGRATION_0294_MERGED_SCOPES in
 -- packages/backend/src/lib/scopes-aliases.ts. Re-running is a no-op.
-CREATE OR REPLACE FUNCTION opfield_scope_catalog_merge_0294(scopes jsonb, keep_retired boolean)
+CREATE OR REPLACE FUNCTION opfield_scope_catalog_merge_0294(scopes jsonb, keep_retired boolean, delegated boolean)
 RETURNS jsonb
 LANGUAGE sql
 IMMUTABLE
@@ -88,6 +90,21 @@ AS $$
       ('integrations:github:repo:read', 'integrations:git:repo:read'),
       ('integrations:github:repo:write', 'integrations:git:repo:write')
   ),
+  consent_gated(old_scope) AS (
+    VALUES
+      ('nodes:rename'),
+      ('nodes:lock'),
+      ('nodes:firewall:manage'),
+      ('nodes:folders:manage'),
+      ('admin:users:folders:manage'),
+      ('admin:groups:folders:manage'),
+      ('proxy:folders:manage'),
+      ('proxy:templates:folders:manage'),
+      ('pages:folders:manage'),
+      ('ssl:cert:folders:manage'),
+      ('notifications:webhooks:folders:manage'),
+      ('logs:tokens:delete')
+  ),
   entries AS (
     SELECT entry.value AS scope, entry.position
     FROM jsonb_array_elements_text(COALESCE(scopes, '[]'::jsonb)) WITH ORDINALITY AS entry(value, position)
@@ -115,6 +132,7 @@ AS $$
     FROM matched
     JOIN retired ON retired.old_scope = matched.old_scope
     WHERE retired.new_scope IS NOT NULL
+      AND NOT (delegated AND matched.old_scope IN (SELECT consent_gated.old_scope FROM consent_gated))
   )
   SELECT COALESCE(jsonb_agg(normalized.scope ORDER BY normalized.first_position, normalized.first_rank, normalized.scope), '[]'::jsonb)
   FROM (
@@ -125,42 +143,42 @@ AS $$
 $$;--> statement-breakpoint
 
 UPDATE "permission_groups"
-SET "scopes" = opfield_scope_catalog_merge_0294("scopes", true)
-WHERE "scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("scopes", true);--> statement-breakpoint
+SET "scopes" = opfield_scope_catalog_merge_0294("scopes", true, false)
+WHERE "scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("scopes", true, false);--> statement-breakpoint
 
 UPDATE "users"
-SET "additional_scopes" = opfield_scope_catalog_merge_0294("additional_scopes", true)
-WHERE "additional_scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("additional_scopes", true);--> statement-breakpoint
+SET "additional_scopes" = opfield_scope_catalog_merge_0294("additional_scopes", true, false)
+WHERE "additional_scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("additional_scopes", true, false);--> statement-breakpoint
 
 UPDATE "api_tokens"
-SET "scopes" = opfield_scope_catalog_merge_0294("scopes", true)
-WHERE "scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("scopes", true);--> statement-breakpoint
+SET "scopes" = opfield_scope_catalog_merge_0294("scopes", true, false)
+WHERE "scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("scopes", true, false);--> statement-breakpoint
 
 UPDATE "oauth_authorization_codes"
 SET
-  "requested_scopes" = opfield_scope_catalog_merge_0294("requested_scopes", true),
-  "scopes" = opfield_scope_catalog_merge_0294("scopes", true)
+  "requested_scopes" = opfield_scope_catalog_merge_0294("requested_scopes", true, true),
+  "scopes" = opfield_scope_catalog_merge_0294("scopes", true, true)
 WHERE
-  "requested_scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("requested_scopes", true)
-  OR "scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("scopes", true);--> statement-breakpoint
+  "requested_scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("requested_scopes", true, true)
+  OR "scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("scopes", true, true);--> statement-breakpoint
 
 UPDATE "oauth_refresh_tokens"
-SET "scopes" = opfield_scope_catalog_merge_0294("scopes", true)
-WHERE "scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("scopes", true);--> statement-breakpoint
+SET "scopes" = opfield_scope_catalog_merge_0294("scopes", true, true)
+WHERE "scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("scopes", true, true);--> statement-breakpoint
 
 UPDATE "oauth_access_tokens"
-SET "scopes" = opfield_scope_catalog_merge_0294("scopes", true)
-WHERE "scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("scopes", true);--> statement-breakpoint
+SET "scopes" = opfield_scope_catalog_merge_0294("scopes", true, true)
+WHERE "scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("scopes", true, true);--> statement-breakpoint
 
 -- Only calls that can still run are checked against their required scopes; finished history keeps the names it ran
 -- with.
 UPDATE "ai_run_tool_calls"
-SET "required_scopes" = opfield_scope_catalog_merge_0294("required_scopes", false)
+SET "required_scopes" = opfield_scope_catalog_merge_0294("required_scopes", false, false)
 WHERE "status" IN ('created', 'pending_approval', 'approved', 'running')
-  AND "required_scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("required_scopes", false);--> statement-breakpoint
+  AND "required_scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("required_scopes", false, false);--> statement-breakpoint
 
 UPDATE "sandbox_jobs"
-SET "required_scopes" = opfield_scope_catalog_merge_0294("required_scopes", false)
-WHERE "required_scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("required_scopes", false);--> statement-breakpoint
+SET "required_scopes" = opfield_scope_catalog_merge_0294("required_scopes", false, false)
+WHERE "required_scopes" IS DISTINCT FROM opfield_scope_catalog_merge_0294("required_scopes", false, false);--> statement-breakpoint
 
-DROP FUNCTION opfield_scope_catalog_merge_0294(jsonb, boolean);
+DROP FUNCTION opfield_scope_catalog_merge_0294(jsonb, boolean, boolean);

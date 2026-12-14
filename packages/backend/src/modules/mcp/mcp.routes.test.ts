@@ -531,6 +531,21 @@ describe('MCP tools', () => {
     );
   });
 
+  it('tells an OAuth client refused a tool it was not given that authorizing again can grant it', async () => {
+    registerToken(['nodes:details']);
+    container.registerInstance(AuditService, { log: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService);
+    const call = async (name: string) =>
+      (await mcpRequest('tools/call', { name, arguments: { nodeId: 'node-1', displayName: 'edge' } })).body.result;
+
+    const hidden = await call('rename_node');
+    expect(hidden.isError).toBe(true);
+    expect(hidden.content[0].text).toBe(
+      'Tool "rename_node" is unavailable for this MCP token. If your account has the permission it needs, authorize this MCP client again to grant it.'
+    );
+    // A name that is no tool gets no such hint.
+    expect((await call('no_such_tool')).content[0].text).toBe('Tool "no_such_tool" is unavailable for this MCP token');
+  });
+
   it('redacts S3 upload bytes from denied MCP audit records', async () => {
     registerToken(['storage:objects:read']);
     const executeTool = vi.fn();

@@ -7,7 +7,13 @@ import { apiTokens } from '@/db/schema/index.js';
 import { expandFolderScopes } from '@/lib/folder-scopes.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { boundScopes, hasScope as permissionHasScope } from '@/lib/permissions.js';
-import { canonicalizeInboundScopes, canonicalizeScopes, isApiTokenScope } from '@/lib/scopes.js';
+import {
+  canonicalizeInboundScopes,
+  canonicalizeScopes,
+  isApiTokenScope,
+  withoutRetiredScopes,
+  withV213ScopeNames,
+} from '@/lib/scopes.js';
 import {
   isClientIpAllowed,
   isTokenExpired,
@@ -157,7 +163,8 @@ export class TokensService {
         name: input.name,
         tokenHash,
         tokenPrefix,
-        scopes,
+        // With the v2.13 names merged into them, so a rollback to 2.13 keeps what the token gives.
+        scopes: withV213ScopeNames(scopes),
         registryAccess,
         expiresAt,
         allowedIps,
@@ -172,7 +179,7 @@ export class TokensService {
       resourceId: token.id,
       details: {
         name: token.name,
-        scopes: token.scopes,
+        scopes,
         registryAccess,
         expiresAt: expiresAt?.toISOString() ?? null,
         allowedIps,
@@ -256,7 +263,10 @@ export class TokensService {
       (patch.scopes ?? token.scopes ?? []).filter((scope) => !isLegacyRegistryScope(scope)),
       patch.registryAccess ?? tokenRegistryAccess(token)
     );
-    await this.db.update(apiTokens).set(patch).where(eq(apiTokens.id, tokenId));
+    await this.db
+      .update(apiTokens)
+      .set(patch.scopes === undefined ? patch : { ...patch, scopes: withV213ScopeNames(patch.scopes) })
+      .where(eq(apiTokens.id, tokenId));
     const changed =
       input.scopes !== undefined ||
       input.registryAccess !== undefined ||
@@ -269,7 +279,9 @@ export class TokensService {
       resourceId: tokenId,
       details: {
         name: input.name ?? token.name,
-        ...(patch.scopes !== undefined ? { previousScopes: token.scopes, scopes: patch.scopes } : {}),
+        ...(patch.scopes !== undefined
+          ? { previousScopes: withoutRetiredScopes(token.scopes), scopes: patch.scopes }
+          : {}),
         ...(patch.registryAccess !== undefined
           ? { previousRegistryAccess: tokenRegistryAccess(token), registryAccess: patch.registryAccess }
           : {}),
@@ -303,7 +315,7 @@ export class TokensService {
       action: 'api_token.revoke',
       resourceType: 'api-token',
       resourceId: tokenId,
-      details: { name: token.name, scopes: token.scopes },
+      details: { name: token.name, scopes: withoutRetiredScopes(token.scopes) },
     });
     this.eventBus?.publish(apiTokenChangedChannel(userId), { action: 'revoke', id: tokenId, userId });
   }

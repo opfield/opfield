@@ -6,7 +6,12 @@
  * Resource-scopable scopes support suffixes: e.g. docker:containers:view:node-uuid
  */
 
-import { RETIRED_SCOPE_REPLACEMENTS, replaceRetiredScopes, retiredScopeBase } from './scopes-aliases.js';
+import {
+  MIGRATION_0294_MERGED_SCOPES,
+  RETIRED_SCOPE_REPLACEMENTS,
+  replaceRetiredScopes,
+  retiredScopeBase,
+} from './scopes-aliases.js';
 import { ALL_SCOPES, PROGRAMMATIC_DENIED_SCOPE_SET } from './scopes-base.js';
 import { gitScopeQualifierIssue, isGitScopeBase } from './scopes-git.js';
 import { RESOURCE_SCOPABLE } from './scopes-resource.js';
@@ -199,6 +204,32 @@ export function isRetiredScope(scope: string): boolean {
 /** Stored scopes without the retired names kept there for older releases; they grant nothing in this one. */
 export function withoutRetiredScopes(scopes: readonly string[]): string[] {
   return scopes.filter((scope) => !isRetiredScope(scope));
+}
+
+/** The v2.13 names migration 0294 merged into each current scope: the merge table read backwards. */
+const V213_NAMES_BY_SCOPE: ReadonlyMap<string, readonly string[]> = (() => {
+  const names = new Map<string, string[]>();
+  for (const [retired, targets] of Object.entries(MIGRATION_0294_MERGED_SCOPES)) {
+    for (const target of targets) names.set(target, [...(names.get(target) ?? []), retired]);
+  }
+  return names;
+})();
+
+/**
+ * A grant list as this release stores it: the scopes plus, next to each, the v2.13 names merged into it with the same
+ * qualifier, the way migration 0294 keeps them. A rollback to 2.13 then still finds everything a grant saved here
+ * gives. This release ignores those names (they are no valid bases) and leaves them out of responses
+ * (withoutRetiredScopes).
+ */
+export function withV213ScopeNames(scopes: readonly string[]): string[] {
+  const result = [...scopes];
+  for (const scope of scopes) {
+    if (isRetiredScope(scope) || !isValidBaseScope(scope)) continue;
+    const base = extractBaseScope(scope);
+    const qualifier = scope.slice(base.length);
+    for (const name of V213_NAMES_BY_SCOPE.get(base) ?? []) result.push(`${name}${qualifier}`);
+  }
+  return [...new Set(result)];
 }
 
 /**

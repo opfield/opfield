@@ -8,15 +8,20 @@ import {
   isMigration0200RetiredScope,
   isValidBaseScope,
   isValidInboundScope,
+  MANUAL_APPROVAL_SCOPE_SET,
   MIGRATION_0200_KEPT_ADDITIONS,
   MIGRATION_0200_RETIRED_SCOPES,
   MIGRATION_0294_MERGED_SCOPES,
+  OAUTH_CONSENT_GATED_MERGES,
   RETIRED_SCOPE_REPLACEMENTS,
   replaceRetiredScopes,
   retiredScopeBase,
+  withDelegatedMigration0200Conversion,
+  withDelegatedRetiredScopeReplacements,
   withMigration0200Conversion,
   withoutRetiredScopes,
   withRetiredScopeReplacements,
+  withV213ScopeNames,
 } from './scopes.js';
 import { delegatedScopeIssue } from './scopes-schemas.js';
 
@@ -146,6 +151,40 @@ describe('retired scope aliases', () => {
     expect(withRetiredScopeReplacements(stored)).toEqual(stored);
   });
 
+  it('gives OAuth credentials no merged target that needs consent the old name did not', () => {
+    const merged = OAUTH_CONSENT_GATED_MERGES.map((name) => [name, MIGRATION_0294_MERGED_SCOPES[name]] as const);
+    expect(merged.map(([, targets]) => targets.length)).toEqual(OAUTH_CONSENT_GATED_MERGES.map(() => 1));
+    for (const [name, [target]] of merged) {
+      expect(MANUAL_APPROVAL_SCOPE_SET.has(target!), target).toBe(true);
+      expect(MANUAL_APPROVAL_SCOPE_SET.has(name), name).toBe(false);
+    }
+    const stored = [
+      'nodes:rename',
+      `nodes:lock:${NODE_ID}`,
+      `admin:users:folders:manage:${FOLDER}`,
+      'logs:tokens:delete',
+      'domains:folders:manage',
+      'integrations:gitlab:repo:read',
+    ];
+    // Users, groups and API tokens gain every target.
+    expect(withRetiredScopeReplacements(stored)).toEqual([
+      ...stored,
+      'nodes:manage',
+      `nodes:manage:${NODE_ID}`,
+      `admin:users:${FOLDER}`,
+      'logs:tokens:manage',
+      'domains:edit',
+      'integrations:git:repo:read',
+    ]);
+    // OAuth credentials keep the gated names, which grant nothing, and gain only the other targets.
+    const delegated = withDelegatedRetiredScopeReplacements(stored);
+    expect(delegated).toEqual([...stored, 'domains:edit', 'integrations:git:repo:read']);
+    expect(hasScope(canonicalizeScopes(delegated), 'nodes:manage')).toBe(false);
+    expect(hasScope(canonicalizeScopes(delegated), 'logs:tokens:manage')).toBe(false);
+    // After a rollback before v2.11 as well.
+    expect(withDelegatedMigration0200Conversion(stored)).toEqual(delegated);
+  });
+
   it('gives the non-Git 0200 additions again after a rollback before v2.11, never the Git ones', () => {
     expect(
       withMigration0200Conversion([
@@ -178,6 +217,33 @@ describe('retired scope aliases', () => {
     ).toBe(false);
     expect(isMigration0200RetiredScope('notifications:manage')).toBe(true);
     expect(isMigration0200RetiredScope('nodes:lock')).toBe(false);
+  });
+
+  it('stores the v2.13 names next to the scopes a grant saved on v2.14 holds', () => {
+    const saved = [
+      'admin:users',
+      'admin:users:impersonate',
+      `domains:edit:folder/${FOLDER}`,
+      'integrations:git:view:c1',
+    ];
+    const stored = withV213ScopeNames(saved);
+    expect(stored).toEqual(
+      expect.arrayContaining([
+        ...saved,
+        'admin:users:folders:manage',
+        `domains:folders:manage:folder/${FOLDER}`,
+        `domains:delete:folder/${FOLDER}`,
+        'integrations:gitlab:view:c1',
+        'integrations:github:view:c1',
+      ])
+    );
+    // admin:users:impersonate is its own scope, not admin:users with a qualifier.
+    expect(stored.filter((scope) => scope.includes('impersonate'))).toEqual(['admin:users:impersonate']);
+    // This release reads the same grants from it, and shows none of the added names.
+    expect(canonicalizeScopes(stored)).toEqual(canonicalizeScopes(saved));
+    expect(withoutRetiredScopes(stored).sort()).toEqual([...saved].sort());
+    // The GitLab sandbox clone gets no Git name back.
+    expect(withV213ScopeNames(['integrations:gitlab:sandbox:clone'])).toEqual(['integrations:gitlab:sandbox:clone']);
   });
 
   it('reads admin:users:folders:manage as the retired name, never as admin:users with a qualifier', () => {

@@ -13,6 +13,8 @@ import {
   MIGRATION_0200_KEPT_ADDITIONS,
   RETIRED_SCOPE_REPLACEMENTS,
   replaceRetiredScopes,
+  withDelegatedMigration0200Conversion,
+  withDelegatedRetiredScopeReplacements,
   withMigration0200Conversion,
   withRetiredScopeReplacements,
 } from './scopes.js';
@@ -77,7 +79,8 @@ export async function syncPermissionGroupsAtStartup(
         writtenBeforeV211
           ? [...Object.keys(RETIRED_SCOPE_REPLACEMENTS), ...Object.keys(MIGRATION_0200_KEPT_ADDITIONS)]
           : Object.keys(RETIRED_SCOPE_REPLACEMENTS),
-        writtenBeforeV211 ? withMigration0200Conversion : withRetiredScopeReplacements
+        writtenBeforeV211 ? withMigration0200Conversion : withRetiredScopeReplacements,
+        writtenBeforeV211 ? withDelegatedMigration0200Conversion : withDelegatedRetiredScopeReplacements
       );
       const work = await rewritePendingRequiredScopes(tx);
       logger.info('Converted permissions written by an older release', {
