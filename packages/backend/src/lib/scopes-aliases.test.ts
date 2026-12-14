@@ -12,6 +12,7 @@ import {
   MIGRATION_0200_KEPT_ADDITIONS,
   MIGRATION_0200_RETIRED_SCOPES,
   MIGRATION_0294_MERGED_SCOPES,
+  OAUTH_CONSENT_GATED_BARE_MERGES,
   OAUTH_CONSENT_GATED_MERGES,
   RETIRED_SCOPE_REPLACEMENTS,
   replaceRetiredScopes,
@@ -183,6 +184,36 @@ describe('retired scope aliases', () => {
     expect(hasScope(canonicalizeScopes(delegated), 'logs:tokens:manage')).toBe(false);
     // After a rollback before v2.11 as well.
     expect(withDelegatedMigration0200Conversion(stored)).toEqual(delegated);
+  });
+
+  it('gives OAuth credentials the Git manage target only for a grant with a qualifier', () => {
+    expect(OAUTH_CONSENT_GATED_BARE_MERGES.map((name) => MIGRATION_0294_MERGED_SCOPES[name])).toEqual([
+      ['integrations:git:manage'],
+      ['integrations:git:manage'],
+    ]);
+    const stored = [
+      'integrations:gitlab:manage',
+      'integrations:github:manage',
+      'integrations:gitlab:manage:c1/group/7',
+      'integrations:github:manage:c2/owner/9',
+      'integrations:github:manage:c2/repo/1011',
+      'integrations:gitlab:manage:c1',
+      // A v2.10 name that became integrations:gitlab:manage stops there too.
+      'integrations:gitlab:sync',
+      'integrations:gitlab:sync:c1/project/42',
+    ];
+    const delegated = withDelegatedRetiredScopeReplacements(stored);
+    expect(delegated).toEqual([
+      ...stored,
+      'integrations:git:manage:c1/group/7',
+      'integrations:git:manage:c2/owner/9',
+      'integrations:git:manage:c2/repo/1011',
+      'integrations:git:manage:c1',
+      'integrations:git:manage:c1/project/42',
+    ]);
+    expect(withDelegatedMigration0200Conversion(stored)).toEqual(delegated);
+    // Users, groups and API tokens gain the unqualified target as before.
+    expect(withRetiredScopeReplacements(stored)).toContain('integrations:git:manage');
   });
 
   it('gives the non-Git 0200 additions again after a rollback before v2.11, never the Git ones', () => {

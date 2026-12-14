@@ -104,6 +104,9 @@ const OAUTH_SCOPES = [
   `nodes:rename:${NODE}`,
   'admin:users:folders:manage',
   `logs:tokens:delete:${ENV}`,
+  // Git manage: gated without a qualifier, converted with one.
+  'integrations:gitlab:manage',
+  `integrations:github:manage:${GITHUB}/owner/9`,
 ];
 /** Scopes an OAuth client must be given by consent again; groups, users and API tokens keep getting them. */
 const CONSENT_TARGETS = ['nodes:manage', 'admin:users', 'logs:tokens:manage'];
@@ -121,6 +124,8 @@ const V213_OAUTH_SCOPES = [
   'notifications:webhooks:folders:manage',
   'domains:folders:manage',
   `integrations:github:use:${GITHUB}`,
+  'integrations:github:manage',
+  `integrations:gitlab:manage:${GITLAB}/project/42`,
 ];
 
 const GROUP = id('101');
@@ -264,6 +269,9 @@ describe.skipIf(!url)('migration 0294 scope catalog merge on disposable PostgreS
       expect(sorted(scopes)).toEqual(sorted(withDelegatedRetiredScopeReplacements(OAUTH_SCOPES)));
       expect(scopes).toEqual(expect.arrayContaining([...OAUTH_SCOPES, 'integrations:git:view', 'proxy:advanced']));
       expect(scopes.filter((scope) => CONSENT_TARGETS.includes(baseOf(scope) ?? ''))).toEqual([]);
+      expect(scopes.filter((scope) => baseOf(scope) === 'integrations:git:manage')).toEqual([
+        `integrations:git:manage:${GITHUB}/owner/9`,
+      ]);
     }
     // Groups and users still gain the same targets.
     expect(await column('permission_groups', 'scopes', 'id', GROUP)).toEqual(
@@ -428,7 +436,12 @@ describe.skipIf(!url)('migration 0294 scope catalog merge on disposable PostgreS
     const v213Client = (await q(`select scopes from oauth_access_tokens where token_hash = 'access-v213'`)).rows[0]
       .scopes as string[];
     expect(sorted(v213Client)).toEqual(
-      sorted([...V213_OAUTH_SCOPES, 'domains:edit', `integrations:git:use:${GITHUB}`])
+      sorted([
+        ...V213_OAUTH_SCOPES,
+        'domains:edit',
+        `integrations:git:use:${GITHUB}`,
+        `integrations:git:manage:${GITLAB}/project/42`,
+      ])
     );
     // Work v2.13 queued is checked against the current names, so it is not cancelled; history keeps its names.
     expect(await column('ai_run_tool_calls', 'required_scopes', 'id', id('403'))).toEqual(

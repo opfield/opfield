@@ -5,6 +5,7 @@ import { LEGACY_INSTALL_DIR_NAME } from '@/lib/legacy-compat.js';
 import {
   MIGRATION_0200_RETIRED_SCOPES,
   MIGRATION_0294_MERGED_SCOPES,
+  OAUTH_CONSENT_GATED_BARE_MERGES,
   OAUTH_CONSENT_GATED_MERGES,
   withDelegatedRetiredScopeReplacements,
   withRetiredScopeReplacements,
@@ -189,6 +190,15 @@ describe('0294 scope catalog merge migration', () => {
     expect(migration).toContain(
       'AND NOT (delegated AND matched.old_scope IN (SELECT consent_gated.old_scope FROM consent_gated))'
     );
+    const bare = migration.slice(
+      migration.indexOf('consent_gated_bare(old_scope) AS ('),
+      migration.indexOf('consent_gated(old_scope) AS (')
+    );
+    expect([...bare.matchAll(/\('([^']+)'\)/g)].map(([, name]) => name)).toEqual([...OAUTH_CONSENT_GATED_BARE_MERGES]);
+    // Only the unqualified grant: matched.scope, not matched.old_scope.
+    expect(migration).toContain(
+      'AND NOT (delegated AND matched.scope IN (SELECT consent_gated_bare.old_scope FROM consent_gated_bare))'
+    );
   });
 
   it('matches the TypeScript conversion used at startup', () => {
@@ -200,5 +210,7 @@ describe('0294 scope catalog merge migration', () => {
     ]);
     // OAuth credentials (delegated: true in the migration) keep the gated name without its target.
     expect(withDelegatedRetiredScopeReplacements(stored)).toEqual([...stored, 'integrations:git:use:c1/project/7']);
+    const git = ['integrations:gitlab:manage', 'integrations:github:manage:c2/repo/5'];
+    expect(withDelegatedRetiredScopeReplacements(git)).toEqual([...git, 'integrations:git:manage:c2/repo/5']);
   });
 });

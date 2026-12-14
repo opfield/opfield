@@ -209,6 +209,20 @@ export const OAUTH_CONSENT_GATED_MERGES: readonly string[] = [
 const OAUTH_CONSENT_GATED_MERGE_SET = new Set<string>(OAUTH_CONSENT_GATED_MERGES);
 
 /**
+ * Merged names gated like OAUTH_CONSENT_GATED_MERGES only when granted without a qualifier: a delegated credential
+ * holding one on a Git connector, group, owner or repository gains the target with the same qualifier. Mirrors the
+ * consent_gated_bare list of migration 0294.
+ */
+export const OAUTH_CONSENT_GATED_BARE_MERGES: readonly string[] = [
+  'integrations:gitlab:manage',
+  'integrations:github:manage',
+];
+const OAUTH_CONSENT_GATED_BARE_SET = new Set<string>([
+  ...OAUTH_CONSENT_GATED_MERGES,
+  ...OAUTH_CONSENT_GATED_BARE_MERGES,
+]);
+
+/**
  * Rewrite one name through every table until it is current (a v2.11 target merged again in v2.14). A name in `stop`
  * is not rewritten: on its own it has no replacements, and reached from an older name it stays as it is.
  */
@@ -237,15 +251,18 @@ export const RETIRED_SCOPE_REPLACEMENTS: Readonly<Record<string, readonly string
   )
 );
 
-/** RETIRED_SCOPE_REPLACEMENTS for a delegated credential: the OAUTH_CONSENT_GATED_MERGES names are not rewritten. */
-const DELEGATED_RETIRED_SCOPE_REPLACEMENTS: Readonly<Record<string, readonly string[]>> = Object.freeze(
-  Object.fromEntries(
-    Object.keys(RETIRED_SCOPE_REPLACEMENTS).map((scope) => [
-      scope,
-      resolveReplacements(scope, new Set(), OAUTH_CONSENT_GATED_MERGE_SET),
-    ])
-  )
-);
+/**
+ * RETIRED_SCOPE_REPLACEMENTS for a delegated credential: the OAUTH_CONSENT_GATED_MERGES names are not rewritten, and
+ * for a scope without a qualifier the OAUTH_CONSENT_GATED_BARE_MERGES names neither.
+ */
+const delegatedReplacements = (stop: ReadonlySet<string>): Readonly<Record<string, readonly string[]>> =>
+  Object.freeze(
+    Object.fromEntries(
+      Object.keys(RETIRED_SCOPE_REPLACEMENTS).map((scope) => [scope, resolveReplacements(scope, new Set(), stop)])
+    )
+  );
+const DELEGATED_RETIRED_SCOPE_REPLACEMENTS = delegatedReplacements(OAUTH_CONSENT_GATED_MERGE_SET);
+const DELEGATED_BARE_RETIRED_SCOPE_REPLACEMENTS = delegatedReplacements(OAUTH_CONSENT_GATED_BARE_SET);
 
 const RETIRED_SCOPES_BY_LENGTH = Object.keys(RETIRED_SCOPE_REPLACEMENTS).sort((a, b) => b.length - a.length);
 
@@ -264,7 +281,8 @@ export function replaceRetiredScopes(scopes: readonly string[]): string[] {
 
 function replaceRetiredScopesWith(
   scopes: readonly string[],
-  replacements: Readonly<Record<string, readonly string[]>>
+  replacements: Readonly<Record<string, readonly string[]>>,
+  bareReplacements: Readonly<Record<string, readonly string[]>> = replacements
 ): string[] {
   const result: string[] = [];
   for (const rawScope of scopes) {
@@ -275,7 +293,9 @@ function replaceRetiredScopesWith(
       continue;
     }
     const suffix = scope.slice(retired.length);
-    for (const replacement of replacements[retired]) result.push(`${replacement}${suffix}`);
+    for (const replacement of (suffix ? replacements : bareReplacements)[retired]) {
+      result.push(`${replacement}${suffix}`);
+    }
   }
   return [...new Set(result)];
 }
@@ -289,12 +309,21 @@ export function withRetiredScopeReplacements(scopes: readonly string[]): string[
   return [...new Set([...scopes, ...replaceRetiredScopes(scopes)])];
 }
 
+function replaceDelegatedRetiredScopes(scopes: readonly string[]): string[] {
+  return replaceRetiredScopesWith(
+    scopes,
+    DELEGATED_RETIRED_SCOPE_REPLACEMENTS,
+    DELEGATED_BARE_RETIRED_SCOPE_REPLACEMENTS
+  );
+}
+
 /**
  * withRetiredScopeReplacements for a delegated credential (an OAuth authorization code, access or refresh token):
- * the OAUTH_CONSENT_GATED_MERGES names stay without their targets, like migration 0294 leaves them there.
+ * the OAUTH_CONSENT_GATED_MERGES names, and the OAUTH_CONSENT_GATED_BARE_MERGES names without a qualifier, stay
+ * without their targets, like migration 0294 leaves them there.
  */
 export function withDelegatedRetiredScopeReplacements(scopes: readonly string[]): string[] {
-  return [...new Set([...scopes, ...replaceRetiredScopesWith(scopes, DELEGATED_RETIRED_SCOPE_REPLACEMENTS)])];
+  return [...new Set([...scopes, ...replaceDelegatedRetiredScopes(scopes)])];
 }
 
 /**
@@ -335,7 +364,7 @@ export function withMigration0200Conversion(scopes: readonly string[]): string[]
 /** withMigration0200Conversion for a delegated credential: no OAUTH_CONSENT_GATED_MERGES targets. */
 export function withDelegatedMigration0200Conversion(scopes: readonly string[]): string[] {
   const converted = withDelegatedRetiredScopeReplacements(scopes);
-  const replaced = replaceRetiredScopesWith(scopes, DELEGATED_RETIRED_SCOPE_REPLACEMENTS);
+  const replaced = replaceDelegatedRetiredScopes(scopes);
   return [...new Set([...converted, ...replaced.flatMap(migration0200Additions)])];
 }
 
