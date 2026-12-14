@@ -6,8 +6,13 @@ const logger = createChildLogger('GrpcReceiveLimit');
 
 /** What a client without a verified certificate may send in one message (the relay front allows the same). */
 export const ANONYMOUS_MAX_MESSAGE_BYTES = 1024 * 1024;
-/** What a daemon's command stream may carry in one message until its registration succeeded. */
-export const REGISTRATION_MAX_MESSAGE_BYTES = 1024 * 1024;
+/**
+ * What a daemon's command stream may carry in one message until its registration succeeded: the reports a daemon
+ * sends unprompted right after its Register (a relay's runtime status with thousands of lease keys, the health report
+ * of a node with many containers) fit, so a large one does not end the stream while the registration is checked. What
+ * the stream holds meanwhile is bounded by weight (control.ts).
+ */
+export const REGISTRATION_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 /** Every other stream of an enrolled daemon: migration chunks of 1 MiB with their fields, log entries. */
 export const STREAM_MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
 

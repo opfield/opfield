@@ -1,5 +1,6 @@
 import * as grpc from '@grpc/grpc-js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { HEALTH_REPORT_MAX_WEIGHT } from '../services/daemon-message-bounds.js';
 import {
   ANONYMOUS_MAX_MESSAGE_BYTES,
   REGISTRATION_MAX_MESSAGE_BYTES,
@@ -148,13 +149,18 @@ describe('receive limit of a call with a client certificate', () => {
     return limitOf(call);
   };
 
-  it('holds a command stream to 1 MiB until its registration succeeded, then takes the large limit', () => {
+  it('holds a command stream to the registration limit until its registration succeeded, then takes the large limit', () => {
     const call = callOf(true);
     const intercepted = intercept({ requestStream: true, path: COMMAND_STREAM }, call);
     expect(limitOf(call)).toBe(REGISTRATION_MAX_MESSAGE_BYTES);
     // The handler's stream holds the call the interceptor returned.
     expect(raiseReceiveLimit({ call: intercepted })).toBe(true);
     expect(limitOf(call)).toBe(BIG);
+  });
+
+  it('lets a command stream carry the largest report a daemon sends unprompted before its registration succeeded', () => {
+    expect(REGISTRATION_MAX_MESSAGE_BYTES).toBeGreaterThanOrEqual(HEALTH_REPORT_MAX_WEIGHT);
+    expect(REGISTRATION_MAX_MESSAGE_BYTES).toBeLessThan(BIG);
   });
 
   it('holds the command stream of the legacy package name to the same limits', () => {

@@ -37,7 +37,7 @@ import { extractDaemonCertificateIdentity, normalizeCertificateSerial } from '..
 import { raiseReceiveLimit } from '../interceptors/receive-limit.js';
 import { matchEnrolledNodeCertificate, promotePendingNodeCertificate } from '../node-certificate.js';
 import type { GrpcServerDeps } from '../server.js';
-import { createDaemonMessageGate } from './daemon-message-bounds.js';
+import { createDaemonMessageGate, weightLeft } from './daemon-message-bounds.js';
 import {
   decodeHealthDiskMounts,
   dockerEngineHealth,
@@ -64,6 +64,8 @@ export function isRelayWorkerRestarting(message: string): boolean {
 export const REGISTRATION_REJECTED_COMMAND_ID = '__registration_rejected__';
 // Bound for messages buffered while a Register is being validated.
 const MAX_MESSAGES_DURING_REGISTRATION = 1000;
+/** What the messages queued while a registration is checked may weigh together (daemon-message-bounds.ts). */
+const MAX_WEIGHT_DURING_REGISTRATION = 32 * 1024 * 1024;
 const pendingCommandRegistrations = new Map<string, { token: symbol; sequence: number }>();
 let commandRegistrationSequence = 0;
 
@@ -411,6 +413,7 @@ export function createControlHandlers(deps: GrpcServerDeps) {
       // made every Opfield restart flap the node and fail running builds.
       const messagesDuringRegistration: DaemonMessage[] = [];
       let droppedDuringRegistration = 0;
+      let weightLeftDuringRegistration = MAX_WEIGHT_DURING_REGISTRATION;
       const rejectRegistration = (reason: string) => {
         // Terminal causes: tell the daemon to stop reconnecting in a tight loop.
         try {
@@ -472,10 +475,15 @@ export function createControlHandlers(deps: GrpcServerDeps) {
           // snapshot is dropped instead, the next periodic one supersedes it.
           if (registering && !msg.register) {
             if (msg.relayRuntimeStatus) return;
-            if (messagesDuringRegistration.length >= MAX_MESSAGES_DURING_REGISTRATION) {
+            const left =
+              messagesDuringRegistration.length < MAX_MESSAGES_DURING_REGISTRATION
+                ? weightLeft(msg, weightLeftDuringRegistration)
+                : -1;
+            if (left < 0) {
               droppedDuringRegistration += 1;
               return;
             }
+            weightLeftDuringRegistration = left;
             messagesDuringRegistration.push(msg);
             return;
           }

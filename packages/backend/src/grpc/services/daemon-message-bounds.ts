@@ -94,6 +94,11 @@ function weigh(value: unknown, remaining: number): number {
   return remaining - 8;
 }
 
+/** Weight left of `remaining` after a decoded message; negative once it is spent. */
+export function weightLeft(value: unknown, remaining: number): number {
+  return weigh(value, remaining);
+}
+
 /** Whether a decoded message weighs at most `maxWeight`. */
 export function weighsAtMost(value: unknown, maxWeight: number): boolean {
   return weigh(value, maxWeight) >= 0;
