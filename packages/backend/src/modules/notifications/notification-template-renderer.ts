@@ -9,7 +9,9 @@ import { type TemplateRenderOutcome, toTemplateWireContext } from './notificatio
  */
 export const TEMPLATE_RENDER_TIME_LIMIT_MS = 250;
 const WORKER_START_TIMEOUT_MS = 20_000;
-const MAX_WAITING_RENDERS = 256;
+// An alert storm (a node with hundreds of containers going away) queues a render per delivery; renders take
+// milliseconds, so the queue drains quickly, and a delivery past the cap goes out as the event's JSON.
+const MAX_WAITING_RENDERS = 1024;
 const WORKER_RESOURCE_LIMITS = { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 };
 
 export type { TemplateRenderOutcome } from './notification-template-engine.js';
@@ -70,8 +72,16 @@ class TemplateRenderWorker {
     }
     if (!this.ready) return;
     const job = this.waiting.shift() as RenderJob;
+    // The budget timer runs on this thread's event loop. When the loop was busy past the budget, the timer fires as
+    // soon as it is free, possibly before the reply the worker already sent is read: decide one turn later, after the
+    // replies waiting on the loop were handled, so a render that finished in time is not taken for a runaway one.
     const timer = setTimeout(
-      () => this.stopWorker(`The template did not finish rendering within ${this.timeLimitMs} ms`),
+      () =>
+        setImmediate(() => {
+          if (this.current?.job === job) {
+            this.stopWorker(`The template did not finish rendering within ${this.timeLimitMs} ms`);
+          }
+        }),
       this.timeLimitMs
     );
     this.current = { job, timer };

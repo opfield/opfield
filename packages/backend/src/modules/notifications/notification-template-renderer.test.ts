@@ -81,6 +81,18 @@ describe('notification templates in the template worker', () => {
     expect(await renderTemplate('{{alert.name}}', context)).toBe('CPU High');
   });
 
+  it('keeps a render that finished in time while this thread was busy past the budget', async () => {
+    const context = sampleContext();
+    expect(await renderTemplate('{{alert.name}}', context)).toBe('CPU High');
+    const pending = renderNotificationTemplate('{{alert.name}}', context);
+    const busyUntil = performance.now() + TEMPLATE_RENDER_TIME_LIMIT_MS * 2;
+    while (performance.now() < busyUntil) {
+      /* the main loop is blocked; the worker renders meanwhile */
+    }
+
+    await expect(pending).resolves.toEqual({ ok: true, rendered: 'CPU High' });
+  });
+
   it('stops an alert rule message template past its time budget', async () => {
     await expect(assertNotificationTemplateAccepted(NESTED_EACH)).rejects.toMatchObject({
       code: 'TEMPLATE_RENDER_LIMIT',
