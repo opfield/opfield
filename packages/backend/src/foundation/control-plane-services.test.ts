@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseDocument } from 'yaml';
-import { assertRedisPasswordDefined } from './control-plane-services.js';
+import { assertRedisPasswordDefined, redisPasswordToKeep } from './control-plane-services.js';
 import { patchCompose, runFoundationMigrations } from './foundation-migrator.js';
 
 const DOLLAR = '$';
@@ -165,6 +165,36 @@ describe('control-plane services in docker-compose.yml', () => {
     await runFoundationMigrations({ hostDir: tempDir, sandboxWorkspaceDir: path.join(tempDir, 'sandbox') });
 
     expect(await readFile(path.join(tempDir, '.env'), 'utf8')).toMatch(/^REDIS_PASSWORD=from-installer$/m);
+  });
+
+  it('replaces a Redis password the URL cannot carry as it is, before the Compose file uses it', async () => {
+    tempDir = await mkdtemp(path.join(os.tmpdir(), 'opfield-control-plane-services-test-'));
+    await writeFile(
+      path.join(tempDir, '.env'),
+      'DB_PASSWORD=db\nOPFIELD_RELAY_IMAGE_REF=relay@sha256:abc\nREDIS_PASSWORD=x@127.0.0.1:1/0\n'
+    );
+    await writeFile(path.join(tempDir, 'docker-compose.yml'), INSTALLED_COMPOSE);
+
+    await runFoundationMigrations({ hostDir: tempDir, sandboxWorkspaceDir: path.join(tempDir, 'sandbox') });
+
+    const env = await readFile(path.join(tempDir, '.env'), 'utf8');
+    expect(env).toMatch(/^REDIS_PASSWORD=[0-9a-f]{64}$/m);
+    expect(env).not.toContain('x@127.0.0.1');
+    const compose = await readFile(path.join(tempDir, 'docker-compose.yml'), 'utf8');
+    expect(service(compose, 'app').environment.REDIS_URL).toBe(`redis://:${DOLLAR}{REDIS_PASSWORD}@redis:6379`);
+  });
+
+  it('keeps a Redis password the Compose file already uses, and one a URL carries as it is', () => {
+    const used = `command: redis-server --appendonly yes --requirepass ${DOLLAR}{REDIS_PASSWORD}`;
+    for (const value of ['p@ss/word', 'a#b', 'has space', '50%', 'user:pass', 'q?x']) {
+      expect(redisPasswordToKeep(value, INSTALLED_COMPOSE)).toBeNull();
+      expect(redisPasswordToKeep(value, used)).toBe(value);
+    }
+    for (const value of ['abc123', 'from-installer', 'a.b_c~d']) {
+      expect(redisPasswordToKeep(value, INSTALLED_COMPOSE)).toBe(value);
+    }
+    expect(redisPasswordToKeep('  ', INSTALLED_COMPOSE)).toBeNull();
+    expect(redisPasswordToKeep(undefined, used)).toBeNull();
   });
 
   it('refuses a file that starts Redis with an empty password', () => {

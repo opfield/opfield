@@ -174,6 +174,20 @@ export function patchManagedServiceLabels(lines: string[]): string[] {
   return next;
 }
 
+/**
+ * The REDIS_PASSWORD of .env the migration keeps; null to generate one. Compose puts it into the app's REDIS_URL as
+ * it is and into the Redis command line, so a value with a character a URL does not carry as it is (`@`, `/`, `#`,
+ * `%`, `:`, a space and the like; letters, digits and `-._~` are fine) would break the URL or the command. Such a
+ * value is replaced while docker-compose.yml does not use it yet: Opfield did not read it before, so nothing depends
+ * on it. Once the file uses it, Redis may already ask for it, and it is kept.
+ */
+export function redisPasswordToKeep(value: string | undefined, composeContent: string): string | null {
+  const password = value?.trim();
+  if (!password) return null;
+  if (/^[A-Za-z0-9._~-]+$/.test(password)) return password;
+  return composeContent.includes(`\${${REDIS_PASSWORD_KEY}}`) ? password : null;
+}
+
 /** docker-compose.yml must not start Redis or the app with an empty REDIS_PASSWORD. */
 export function assertRedisPasswordDefined(envValues: Map<string, string>, composeContent: string): void {
   if (!composeContent.includes(`\${${REDIS_PASSWORD_KEY}}`)) return;
