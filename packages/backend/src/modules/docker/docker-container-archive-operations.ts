@@ -25,7 +25,7 @@ import { dockerGpuAttachmentFromInspect } from './docker-gpu-attachment.js';
 import { inspectUserContainer } from './docker-internal-containers.js';
 import { isReservedOpfieldNetworkName } from './docker-internal-networks.js';
 import { labelValue } from './docker-managed-labels.js';
-import { DockerMigrationDispatchAdapter } from './docker-migration-dispatch.js';
+import { type ArchiveImportPlan, DockerMigrationDispatchAdapter } from './docker-migration-dispatch.js';
 import { DockerRegistryService } from './docker-registry.service.js';
 import { DockerSecretService } from './docker-secret.service.js';
 import { assertDockerMountChangeAllowed } from './docker-socket-mount.guard.js';
@@ -184,7 +184,28 @@ export async function planDockerContainerArchiveImport(
     (await container.resolve(DockerManagementService).listManagedVolumeOptions(nodeId)).map((row) => row.name)
   );
   data.volumes = data.volumes.filter((volume) => managedNames.has(volume.name));
-  return data;
+  return withoutOpfieldNetworks(data);
+}
+
+/**
+ * An import never joins or creates an Opfield-managed network (assertArchiveNetworksAllowed). A source container's
+ * link, Secure Links or managed database network maps to `bridge`: the import releases the links left on the name
+ * (registerImportedContainer), and a link made again attaches its own network.
+ */
+function withoutOpfieldNetworks(plan: ArchiveImportPlan): ArchiveImportPlan {
+  const managed = isReservedOpfieldNetworkName;
+  for (const [source, target] of Object.entries(plan.resolution.networks)) {
+    if (managed(source) || managed(target)) plan.resolution.networks[source] = 'bridge';
+  }
+  plan.resolution.createNetworks = plan.resolution.createNetworks.filter((source) => !managed(source));
+  plan.networks = plan.networks.filter((network) => !managed(network.name));
+  if (
+    Object.values(plan.resolution.networks).includes('bridge') &&
+    !plan.networks.some((network) => network.name === 'bridge')
+  ) {
+    plan.networks.push({ id: 'bridge', name: 'bridge', driver: 'bridge', scope: 'local' });
+  }
+  return plan;
 }
 
 /**

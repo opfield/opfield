@@ -21,6 +21,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { isOpfieldManagedDockerNetwork } from "@/lib/docker-networks";
 import {
   normalizeOfcaPortMappings,
   type OfcaImportMetadata,
@@ -552,7 +553,11 @@ export function OfcaImportDialog({
                         <div className="border-l border-border px-3 py-2">Target</div>
                       </div>
                       {metadata.networks.map((source) => {
-                        const mapped = networkMappings[source.name] ?? source.name;
+                        // An Opfield-managed network of the source (a link, Secure Links) is never joined or
+                        // created by an import: it maps to an existing network, bridge unless chosen otherwise.
+                        const managedSource = isOpfieldManagedDockerNetwork(source.name);
+                        const mapped =
+                          networkMappings[source.name] ?? (managedSource ? "bridge" : source.name);
                         const mappedExists =
                           mapped !== CREATE_NEW_VALUE &&
                           targetNetworks.some((network) => network.name === mapped);
@@ -577,12 +582,13 @@ export function OfcaImportDialog({
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
-                                {canCreateNetworks && (
+                                {canCreateNetworks && !managedSource && (
                                   <SelectItem value={CREATE_NEW_VALUE}>Create new</SelectItem>
                                 )}
                                 {mapped !== CREATE_NEW_VALUE &&
                                   !mappedExists &&
-                                  canCreateNetworks && (
+                                  canCreateNetworks &&
+                                  !managedSource && (
                                     <SelectItem value={mapped}>Create {mapped}</SelectItem>
                                   )}
                                 {targetNetworks.map((network) => (
