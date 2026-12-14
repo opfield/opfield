@@ -13,12 +13,16 @@
 # It takes nothing from its caller but the mode. The installer (scripts/setup-node.sh) carries this text and writes it
 # to /usr/local/libexec/opfield-nginx-upgrade; the nginx daemon embeds the same text
 # (packages/daemons/nginx/internal/nginxupgrade/nginx-upgrade.sh, a test keeps both identical).
+#
+# When the nginx configuration belongs to another user than root (a daemon installed with --user owns /etc/nginx), root
+# neither runs nginx on it nor reads or writes in it: those steps run as that user, and links in it are not followed.
 
 ONU_MIN_VERSION=1.30.6
 ONU_STATE_DIR=/var/lib/opfield-nginx-upgrade
 ONU_STATUS_FILE=$ONU_STATE_DIR/status
 ONU_REQUEST_FILE=$ONU_STATE_DIR/request/upgrade
 ONU_LOCK_DIR=/run/opfield-nginx-upgrade.lock
+ONU_NGINX_DIR=/etc/nginx
 # The keys of https://nginx.org/keys/nginx_signing.key, as https://nginx.org/en/linux_packages.html lists them.
 ONU_PGP_FINGERPRINTS="573BFD6B3D8FBC641079A6ABABF5BD827BD9BF62 8540A6F18833A80E9C1653A42FD21310B49F6B46 9E9BE90EACBCDE69FE9B204CBCDCD8A38D88A2B3"
 ONU_PGP_KEY_URL=https://nginx.org/keys/nginx_signing.key
@@ -30,6 +34,64 @@ ONU_RSA_PUB_URL=https://nginx.org/keys/nginx_signing.rsa.pub
 ONU_RPM_FEDORA_EL=9
 
 onu_err() { printf 'opfield-nginx-upgrade: %s\n' "$*" >&2; }
+
+# The uid of the user the nginx configuration belongs to: the owner of the configuration directory or of nginx.conf
+# when that is not root, else 0.
+onu_tree_uid() {
+    local path uid
+    for path in "$ONU_NGINX_DIR" "$ONU_NGINX_DIR/nginx.conf"; do
+        uid=$(stat -c %u "$path" 2>/dev/null) || continue
+        [ "$uid" = 0 ] || { printf '%s\n' "$uid"; return 0; }
+    done
+    echo 0
+}
+
+# The uid that owns a path's place: the configuration's user for a path in the nginx configuration, else 0.
+onu_path_uid() {
+    case "$1" in
+        "$ONU_NGINX_DIR" | "$ONU_NGINX_DIR"/*) onu_tree_uid ;;
+        *) echo 0 ;;
+    esac
+}
+
+# Runs a command as the user with uid $1 (with that user's groups and only the capability to bind the ports below 1024,
+# which its nginx service gives it), when root runs this helper and $1 is not root; as it is otherwise.
+onu_as_uid() {
+    local uid gid
+    uid=$1
+    shift
+    if [ "$uid" = 0 ] || [ "$(id -u)" != 0 ]; then
+        "$@"
+        return
+    fi
+    gid=$(awk -F: -v uid="$uid" '$3 == uid { print $4; exit }' /etc/passwd)
+    [ -n "$gid" ] || { onu_err "no user has uid $uid"; return 1; }
+    if ! setpriv --help 2>&1 | grep -q -- '--ambient-caps'; then
+        onu_err "util-linux setpriv is needed to work on the nginx configuration of uid $uid"
+        return 1
+    fi
+    setpriv --reuid="$uid" --regid="$gid" --init-groups --inh-caps=+net_bind_service \
+        --ambient-caps=+net_bind_service -- "$@"
+}
+
+# Reads a file as the user its place belongs to.
+onu_read_file() { onu_as_uid "$(onu_path_uid "$1")" cat "$1"; }
+
+# Replaces the content of a file (a regular file, never a link) with stdin, as the user its place belongs to; a missing
+# file is created with its directory. One the package wrote as root in that user's directory is replaced by the user's.
+onu_write_file() {
+    # shellcheck disable=SC2016
+    onu_as_uid "$(onu_path_uid "$1")" sh -c '
+        if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then
+            echo "opfield-nginx-upgrade: $1 is no regular file; it is left as it is" >&2
+            exit 1
+        fi
+        if [ -e "$1" ] && [ ! -w "$1" ]; then rm -f "$1" || exit 1; fi
+        mkdir -p "${1%/*}" && cat >"$1"' sh "$1"
+}
+
+# Removes a file (or a link itself), as the user its place belongs to.
+onu_remove_file() { onu_as_uid "$(onu_path_uid "$1")" rm -f "$1"; }
 
 onu_version() { nginx -v 2>&1 | sed -n 's#.*nginx/\([0-9][0-9.]*\).*#\1#p' | head -n 1; }
 
@@ -264,8 +326,10 @@ onu_norm_run() { case "$1" in /var/run/*) printf '/run/%s\n' "${1#/var/run/}" ;;
 # The pid file nginx.conf names, empty when it names none.
 onu_explicit_pid_file() {
     local file
-    file=$(sed -nE 's/^[[:space:]]*pid[[:space:]]+([^;[:space:]]+)[[:space:]]*;.*/\1/p' /etc/nginx/nginx.conf 2>/dev/null | tail -n 1)
-    [ -n "$file" ] || file=$(nginx -T 2>/dev/null | sed -nE 's/^[[:space:]]*pid[[:space:]]+([^;[:space:]]+)[[:space:]]*;.*/\1/p' | tail -n 1)
+    file=$(onu_read_file "$ONU_NGINX_DIR/nginx.conf" 2>/dev/null |
+        sed -nE 's/^[[:space:]]*pid[[:space:]]+([^;[:space:]]+)[[:space:]]*;.*/\1/p' | tail -n 1)
+    [ -n "$file" ] || file=$(onu_as_uid "$(onu_tree_uid)" nginx -T 2>/dev/null |
+        sed -nE 's/^[[:space:]]*pid[[:space:]]+([^;[:space:]]+)[[:space:]]*;.*/\1/p' | tail -n 1)
     printf '%s\n' "$file" | tr -d "\"'"
 }
 
@@ -298,11 +362,11 @@ onu_master_uid() {
 # a package that replaces the distribution's (Debian's nginx-common) installs its own, without the host's includes.
 onu_tracked_entries() {
     local path
-    for path in /etc/nginx /etc/init.d/nginx* /etc/conf.d/nginx* /etc/logrotate.d/nginx* /etc/default/nginx* \
+    for path in "$ONU_NGINX_DIR" /etc/init.d/nginx* /etc/conf.d/nginx* /etc/logrotate.d/nginx* /etc/default/nginx* \
         /etc/sysconfig/nginx*; do
         if [ -e "$path" ] || [ -L "$path" ]; then
-            find "$path" \( -path /etc/nginx/opfield -o -path /etc/nginx/gateway -o -path /etc/nginx/certs \
-                -o -path /etc/nginx/htpasswd \) -prune -o -print
+            find "$path" \( -path "$ONU_NGINX_DIR/opfield" -o -path "$ONU_NGINX_DIR/gateway" -o -path "$ONU_NGINX_DIR/certs" \
+                -o -path "$ONU_NGINX_DIR/htpasswd" \) -prune -o -print
         fi
     done | sort
 }
@@ -310,18 +374,25 @@ onu_tracked_entries() {
 onu_tracked_sums() {
     onu_tracked_entries | while IFS= read -r path; do
         if [ -f "$path" ] && [ ! -L "$path" ]; then
-            printf '%s %s\n' "$(sha256sum "$path" | cut -d' ' -f1)" "$path"
+            printf '%s %s\n' "$(onu_read_file "$path" | sha256sum | cut -d' ' -f1)" "$path"
         fi
     done
 }
 
+# The tracked files, copied into the work directory (root's own). A file of the configuration's user is read as that
+# user; links are kept as links, not followed.
 onu_snapshot() {
     local path
     onu_tracked_entries >"$1/entries"
     onu_tracked_sums >"$1/sums"
     onu_tracked_entries | while IFS= read -r path; do
         if [ -f "$path" ] || [ -L "$path" ]; then
-            mkdir -p "$1/files${path%/*}" && cp -a "$path" "$1/files$path"
+            mkdir -p "$1/files${path%/*}" || continue
+            if [ -L "$path" ] || [ "$(onu_path_uid "$path")" = 0 ]; then
+                cp -a "$path" "$1/files$path"
+            else
+                onu_read_file "$path" >"$1/files$path"
+            fi
         fi
     done
 }
@@ -337,29 +408,43 @@ onu_restore() {
     onu_tracked_sums >"$1/sums.after"
     awk 'NR == FNR { sum[$2] = $1; next } ($2 in sum) && sum[$2] != $1 { print $2 }' "$1/sums" "$1/sums.after" |
         while IFS= read -r path; do
-            cp -a "$1/files$path" "$path" || onu_err "could not put back $path"
+            onu_put_back "$1" "$path" || onu_err "could not put back $path"
         done
     comm -23 "$1/entries" "$1/entries.after" | while IFS= read -r path; do
         if [ -f "$1/files$path" ] && [ ! -L "$1/files$path" ]; then
-            mkdir -p "${path%/*}" && cp -a "$1/files$path" "$path" || onu_err "could not put back $path"
+            onu_put_back "$1" "$path" || onu_err "could not put back $path"
         fi
     done
     comm -13 "$1/entries" "$1/entries.after" | sort -r | while IFS= read -r path; do
         case "$path" in
-            *.apk-new | *.dpkg-dist | *.dpkg-new | *.dpkg-old | *.rpmnew | *.rpmsave) rm -f "$path" ;;
-            /etc/nginx/*.conf)
+            *.apk-new | *.dpkg-dist | *.dpkg-new | *.dpkg-old | *.rpmnew | *.rpmsave) onu_remove_file "$path" ;;
+            "$ONU_NGINX_DIR"/*.conf)
                 if [ -f "$path" ] && [ ! -L "$path" ]; then
-                    printf '# Emptied by the Opfield nginx upgrade: the nginx package installed this file, which the\n# configuration of this host did not have.\n' >"$path"
+                    printf '# Emptied by the Opfield nginx upgrade: the nginx package installed this file, which the\n# configuration of this host did not have.\n' |
+                        onu_write_file "$path" || onu_err "could not empty $path"
                 fi
                 ;;
         esac
     done
 }
 
+# Puts one snapshot file back: as root with its owner and mode where root owns the place, else as the configuration's
+# user into the file there (never through a link).
+onu_put_back() {
+    if [ "$(onu_path_uid "$2")" = 0 ]; then
+        # A link in its place is replaced, not written through.
+        if [ -L "$2" ]; then rm -f "$2" || return 1; fi
+        mkdir -p "${2%/*}" && cp -a "$1/files$2" "$2"
+    else
+        onu_write_file "$2" <"$1/files$2"
+    fi
+}
+
 # nginx.org builds keep their temporary files under /var/cache/nginx, which the Alpine package does not create.
 onu_prepare_temp_paths() {
     local uid path
-    uid=$(onu_master_uid)
+    uid=$(onu_tree_uid)
+    [ "$uid" != 0 ] || uid=$(onu_master_uid)
     for path in $(nginx -V 2>&1 | tr ' ' '\n' | sed -n 's/^--http-[a-z-]*-temp-path=//p'); do
         if [ ! -d "${path%/*}" ]; then
             mkdir -p "${path%/*}" && chmod 0755 "${path%/*}"
@@ -416,9 +501,15 @@ onu_enable_service() {
 # named, unless nginx.conf names one itself.
 onu_test_config() {
     local uid user group
+    # A configuration another user owns is tested as that user, whatever the master runs as.
+    uid=$(onu_tree_uid)
+    if [ "$uid" != 0 ]; then
+        onu_as_uid "$uid" nginx -t -q
+        return
+    fi
     uid=$(onu_master_uid)
     if [ "$uid" = 0 ] || [ "$(id -u)" != 0 ] ||
-        grep -Eq '^[[:space:]]*user[[:space:]]' /etc/nginx/nginx.conf 2>/dev/null; then
+        grep -Eq '^[[:space:]]*user[[:space:]]' "$ONU_NGINX_DIR/nginx.conf" 2>/dev/null; then
         nginx -t -q
         return
     fi
@@ -478,15 +569,9 @@ onu_install() {
     # /run/nginx/nginx.pid) gets the one it has now, which the nginx service and the running master use.
     if [ "$from" != none ] && [ -z "$(onu_explicit_pid_file)" ]; then
         old_default=$(onu_norm_run "$(onu_compiled_pid_file)")
-        if [ -n "$old_default" ] && [ "$old_default" != /run/nginx.pid ]; then
-            if ! { printf '# The pid file of the nginx this host ran before the nginx.org package (Opfield nginx upgrade).\npid %s;\n\n' \
-                "$old_default" && cat /etc/nginx/nginx.conf; } >/etc/nginx/nginx.conf.opfield-new ||
-                ! cat /etc/nginx/nginx.conf.opfield-new >/etc/nginx/nginx.conf; then
-                rm -f /etc/nginx/nginx.conf.opfield-new
-                onu_fail "$from" "" "could not name the pid file ${old_default} in nginx.conf"
-                return 1
-            fi
-            rm -f /etc/nginx/nginx.conf.opfield-new
+        if [ -n "$old_default" ] && [ "$old_default" != /run/nginx.pid ] && ! onu_name_pid_file "$old_default"; then
+            onu_fail "$from" "" "could not name the pid file ${old_default} in nginx.conf"
+            return 1
         fi
     fi
     mkdir -p "$ONU_STATE_DIR/work" && chmod 0700 "$ONU_STATE_DIR/work" || return 1
@@ -528,8 +613,25 @@ onu_install() {
     echo "nginx $to is installed (was $from)"
 }
 
+# Puts `pid <file>;` at the top of nginx.conf (a regular file, never a link), as the user it belongs to. The new
+# content is put together in root's own state directory first.
+onu_name_pid_file() {
+    local conf next status=0
+    conf="$ONU_NGINX_DIR/nginx.conf"
+    if [ -L "$conf" ] || [ ! -f "$conf" ]; then
+        onu_err "$conf is no regular file"
+        return 1
+    fi
+    mkdir -p "$ONU_STATE_DIR" || return 1
+    next=$(mktemp "$ONU_STATE_DIR/nginx.conf.XXXXXX") || return 1
+    { printf '# The pid file of the nginx this host ran before the nginx.org package (Opfield nginx upgrade).\npid %s;\n\n' \
+        "$1" && onu_read_file "$conf"; } >"$next" && onu_write_file "$conf" <"$next" || status=1
+    rm -f "$next"
+    return "$status"
+}
+
 onu_swap() {
-    local pid_file old new exe out i
+    local pid_file old new exe out i tree
     pid_file=$(onu_pid_file)
     if ! old=$(onu_read_pid "$pid_file"); then
         echo "nginx is not running; it starts with the installed binary"
@@ -540,6 +642,16 @@ onu_swap() {
         *" (deleted)") ;;
         *) echo "nginx (master $old) runs the installed binary"; return 0 ;;
     esac
+    # The pid file is named by a configuration root does not own: root signals only an nginx of its user.
+    tree=$(onu_tree_uid)
+    case "${exe% (deleted)}" in
+        */nginx) ;;
+        *) onu_err "process $old is no nginx master"; return 1 ;;
+    esac
+    if [ "$tree" != 0 ] && [ "$(id -u)" = 0 ] && [ "$(stat -c %u "/proc/$old" 2>/dev/null)" != "$tree" ]; then
+        onu_err "process $old does not run as the user of the nginx configuration"
+        return 1
+    fi
     if ! out=$(onu_test_config 2>&1); then
         onu_err "the installed nginx fails the configuration test, so the running nginx keeps its binary: $out"
         return 1
