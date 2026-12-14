@@ -41,7 +41,13 @@ import {
   releaseNotes,
   releaseUrl,
 } from '@/lib/release-artifacts.js';
-import { compareSemver, isNewerVersion, isReleaseCandidateVersion, parseSemver } from '@/lib/semver.js';
+import {
+  compareSemver,
+  isNewerVersion,
+  isReleaseCandidateVersion,
+  parseSemver,
+  RELEASE_VERSION_PATTERN,
+} from '@/lib/semver.js';
 import type { TrustedDaemonUpdateArtifact } from '@/lib/update-artifact-trust.js';
 import {
   type TrustedOpfieldUpdateArtifact,
@@ -666,13 +672,20 @@ export class UpdateService {
         ? null
         : cachedLatestRelayVersion;
     const relayMinOpfieldVersion = map.get(SETTINGS_KEYS.relayMinOpfieldVersion) ?? null;
-    const relayUpdateAvailable =
+    const relayReleaseAvailable =
       currentRelayVersion !== 'dev' &&
       currentRelayVersion !== 'unknown' &&
       latestRelayVersion != null &&
       relayMinOpfieldVersion != null &&
       isOpfieldCompatibleWithRelayUpdate(currentVersion, relayMinOpfieldVersion) &&
       (isNewerVersion(latestRelayVersion, currentRelayVersion) || (await this.remoteRelayBehind(latestRelayVersion)));
+    // Without a newer relay release, relays behind the local relay are brought to the release the pool runs.
+    const relayPoolTarget =
+      !relayReleaseAvailable && (latestRelayVersion == null || !isNewerVersion(latestRelayVersion, currentRelayVersion))
+        ? await this.relayPoolCatchUpTarget(currentRelayVersion, updateChannel)
+        : null;
+    const relayUpdateAvailable = relayReleaseAvailable || relayPoolTarget !== null;
+    const relayTargetVersion = relayPoolTarget ?? latestRelayVersion;
     const updateAvailable =
       opfieldUpdateAvailable &&
       latestVersion != null &&
@@ -688,10 +701,12 @@ export class UpdateService {
       lastCheckedAt: map.get(SETTINGS_KEYS.lastCheckedAt) ?? null,
       relay: {
         currentVersion: currentRelayVersion,
-        latestVersion: latestRelayVersion,
+        latestVersion: relayTargetVersion,
         updateAvailable: relayUpdateAvailable,
-        releaseNotes: latestRelayVersion ? (map.get(SETTINGS_KEYS.relayReleaseNotes) ?? null) : null,
-        releaseUrl: latestRelayVersion ? (map.get(SETTINGS_KEYS.relayReleaseUrl) ?? null) : null,
+        // The release notes and page of a newer relay release; the pool's own release brings nothing new to read.
+        releaseNotes:
+          latestRelayVersion && !relayPoolTarget ? (map.get(SETTINGS_KEYS.relayReleaseNotes) ?? null) : null,
+        releaseUrl: latestRelayVersion && !relayPoolTarget ? (map.get(SETTINGS_KEYS.relayReleaseUrl) ?? null) : null,
         operation: durableOperation ?? this.relayUpdateOperation,
       },
       opfieldOperation: this.opfieldUpdateOperation,
@@ -2298,6 +2313,20 @@ exit 1`,
       }))
     );
     return run;
+  }
+
+  /**
+   * The release the local relay runs, when a connected remote relay runs an older one and no newer relay release is
+   * offered: a relay node installed with an older release than the local relay (a fresh installation of an older
+   * release after a newer relay was out installed the newer relay), or one a run skipped while it was offline and whose
+   * release is no longer the latest. A Relay Pool update to it updates those relays only: the local relay and members
+   * already on it are left as they are. Null otherwise, also for a local relay on a release candidate on the stable
+   * channel, which offers no release candidate.
+   */
+  private async relayPoolCatchUpTarget(localRelayVersion: string, channel: UpdateChannel): Promise<string | null> {
+    if (!RELEASE_VERSION_PATTERN.test(localRelayVersion)) return null;
+    if (channel === 'stable' && isReleaseCandidateVersion(localRelayVersion)) return null;
+    return (await this.remoteRelayBehind(localRelayVersion)) ? normalizeVersionTag(localRelayVersion) : null;
   }
 
   /**

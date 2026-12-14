@@ -340,6 +340,126 @@ describe('UpdateService release selection', () => {
   });
 });
 
+// A fresh installation of an older stable release after a newer one was out: its local relay runs the newer relay and its
+// relay node the older one, and no relay release is newer than the local relay.
+describe('UpdateService Relay Pool members behind the local relay', () => {
+  type RemoteRow = { state: string; buildVersion: string | null };
+
+  function statusService(options: {
+    remotes: RemoteRow[];
+    settingsRows?: Array<{ key: string; value: string }>;
+    localRelay?: string;
+    channel?: 'stable' | 'preview';
+  }) {
+    const settingsRows = options.settingsRows ?? [];
+    const query = (rows: unknown[]) => {
+      const result = Promise.resolve(rows) as Promise<unknown[]> & Record<string, () => unknown>;
+      for (const method of ['where', 'orderBy', 'limit']) result[method] = () => result;
+      return result;
+    };
+    const db = {
+      select: vi.fn(() => ({
+        from: vi.fn((table: unknown) =>
+          query(table === relayInstances ? options.remotes : table === relayPoolUpdateRuns ? [] : settingsRows)
+        ),
+      })),
+      insert: vi.fn(() => ({ values: vi.fn(() => ({ onConflictDoUpdate: vi.fn().mockResolvedValue(undefined) })) })),
+      delete: vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) })),
+    };
+    const service = new UpdateService(
+      db as never,
+      makeDockerService() as never,
+      {
+        APP_VERSION: 'v2.13.10',
+        RELEASES_API_URL: `${LEGACY_THESQLABS_UPDATES_BASE_URL}/releases`,
+        ARTIFACT_BASE_URL: LEGACY_THESQLABS_UPDATES_BASE_URL,
+        OPFIELD_RELAY_BUILD_VERSION: options.localRelay ?? 'v2.13.11',
+      } as never,
+      undefined,
+      { getConfig: vi.fn().mockResolvedValue({ updateChannel: options.channel ?? 'stable' }) } as never
+    );
+    return { service, db };
+  }
+
+  it('offers the Relay Pool update to the local relay release for a relay node behind it', async () => {
+    const { service } = statusService({ remotes: [{ state: 'ready', buildVersion: 'v2.13.10' }] });
+
+    await expect(service.getCachedStatus()).resolves.toMatchObject({
+      relay: {
+        currentVersion: 'v2.13.11',
+        latestVersion: 'v2.13.11',
+        updateAvailable: true,
+        releaseNotes: null,
+        releaseUrl: null,
+      },
+    });
+  });
+
+  it('keeps offering it after an update check finds no newer relay release', async () => {
+    const { service, db } = statusService({ remotes: [{ state: 'ready', buildVersion: 'v2.13.10' }] });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+    try {
+      const status = await service.checkForUpdates();
+      expect(db.delete).toHaveBeenCalled();
+      expect(status.relay).toMatchObject({ latestVersion: 'v2.13.11', updateAvailable: true });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('offers nothing while every relay runs the local relay release or is offline', async () => {
+    for (const remotes of [
+      [{ state: 'ready', buildVersion: 'v2.13.11' }],
+      [{ state: 'offline', buildVersion: 'v2.13.10' }],
+      [{ state: 'ready', buildVersion: null }],
+      [],
+    ]) {
+      const { service } = statusService({ remotes });
+      await expect(service.getCachedStatus()).resolves.toMatchObject({
+        relay: { latestVersion: null, updateAvailable: false },
+      });
+    }
+  });
+
+  it('offers a newer relay release with its notes rather than the local relay release', async () => {
+    const { service } = statusService({
+      remotes: [{ state: 'ready', buildVersion: 'v2.13.10' }],
+      settingsRows: [
+        { key: 'update:relay:latest_version', value: 'v2.13.12' },
+        { key: 'update:relay:release_notes', value: 'Relay notes' },
+        { key: 'update:relay:release_url', value: 'https://example.com/relay' },
+        { key: LEGACY_RELAY_MIN_VERSION_KEY, value: 'v2.13.10' },
+      ],
+    });
+
+    await expect(service.getCachedStatus()).resolves.toMatchObject({
+      relay: { latestVersion: 'v2.13.12', updateAvailable: true, releaseNotes: 'Relay notes' },
+    });
+  });
+
+  it('does not offer a release candidate the local relay runs on the stable channel', async () => {
+    const remotes = [{ state: 'ready', buildVersion: 'v2.13.11' }];
+    const stable = statusService({ remotes, localRelay: 'v2.14.0-rc.1', channel: 'stable' });
+    await expect(stable.service.getCachedStatus()).resolves.toMatchObject({
+      relay: { latestVersion: null, updateAvailable: false },
+    });
+    const preview = statusService({ remotes, localRelay: 'v2.14.0-rc.1', channel: 'preview' });
+    await expect(preview.service.getCachedStatus()).resolves.toMatchObject({
+      relay: { latestVersion: 'v2.14.0-rc.1', updateAvailable: true },
+    });
+  });
+
+  it('offers nothing for a local relay built from source', async () => {
+    const { service } = statusService({
+      remotes: [{ state: 'ready', buildVersion: 'v2.13.10' }],
+      localRelay: 'local-20261214000000',
+    });
+    await expect(service.getCachedStatus()).resolves.toMatchObject({
+      relay: { latestVersion: null, updateAvailable: false },
+    });
+  });
+});
+
 describe('imageRepositoryFromRef', () => {
   it('removes a mutable tag after a registry port', () => {
     expect(imageRepositoryFromRef('registry.example.com:5050/opfield/opfield:v2.3.0')).toBe(
@@ -1778,6 +1898,72 @@ describe('UpdateService interrupted updates', () => {
     expect(runtime.drainInstance).not.toHaveBeenCalled();
     expect(runtime.dispatchWorkerUpdate).not.toHaveBeenCalled();
     expect(internals.updatePoolStep).toHaveBeenCalledWith('step-1', 'ready', true);
+  });
+
+  // A fresh installation of an older release after a newer relay was out runs that newer relay locally and an older one
+  // on its relay node: the Relay Pool update to the local relay's own release updates the node only.
+  it('brings a relay node to the release of the local relay without recreating the local relay', async () => {
+    const artifact = makeRelayArtifact();
+    const local = { id: 'local', kind: 'local', nodeId: null, displayName: 'local', state: 'ready', health: {} };
+    const remote = {
+      id: 'remote-1',
+      kind: 'remote',
+      nodeId: 'node-1',
+      displayName: 'relay-1',
+      manualDrainStartedAt: null,
+      state: 'ready',
+      health: { admissionState: 'ready' },
+    };
+    const { db } = scriptedDb([
+      [
+        { id: 'step-local', relayInstanceId: 'local', state: 'pending', sequence: 1 },
+        { id: 'step-remote', relayInstanceId: 'remote-1', state: 'pending', sequence: 0 },
+      ],
+      [local],
+      [remote],
+    ]);
+    Object.assign(db, { update: vi.fn(() => chain([])) });
+    const service = new UpdateService(
+      db as never,
+      makeDockerService() as never,
+      {
+        APP_VERSION: 'v2.4.2',
+        RELEASES_API_URL: `${LEGACY_THESQLABS_UPDATES_BASE_URL}/releases`,
+        OPFIELD_RELAY_IMAGE_REF: artifact.imageRef,
+        OPFIELD_RELAY_BUILD_VERSION: artifact.buildVersion,
+      } as never
+    );
+    const runtime = {
+      drainInstance: vi.fn().mockResolvedValue(undefined),
+      forceDisconnectInstance: vi.fn().mockResolvedValue(undefined),
+      prepareWorkerUpdate: vi.fn().mockResolvedValue({}),
+      dispatchWorkerUpdate: vi.fn().mockResolvedValue(undefined),
+      prepareSupervisorUpdate: vi.fn().mockResolvedValue({}),
+      dispatchSupervisorUpdate: vi.fn().mockResolvedValue(undefined),
+    };
+    service.setRelayPoolUpdateRuntime(runtime);
+    const internals = service as unknown as Record<string, (...args: any[]) => any>;
+    vi.spyOn(internals, 'ensureRelayPoolUpdateRun').mockResolvedValue({ id: 'run-1' });
+    vi.spyOn(internals, 'updatePoolStep').mockResolvedValue(undefined);
+    vi.spyOn(internals, 'waitForRelayInstanceDrain').mockResolvedValue(true);
+    vi.spyOn(internals, 'relayInstanceArchitecture').mockReturnValue('amd64');
+    vi.spyOn(internals, 'isRelaySupervisorAt').mockResolvedValue(false);
+    vi.spyOn(internals, 'isRemoteRelayAt').mockResolvedValue(false);
+    vi.spyOn(internals, 'waitForRelaySupervisorVersion').mockResolvedValue(undefined);
+    vi.spyOn(internals, 'waitForRelayInstanceVersion').mockResolvedValue(undefined);
+    vi.spyOn(internals, 'promoteRelayConnectorImages').mockResolvedValue(undefined);
+    const localUpdate = vi.spyOn(internals, 'performLocalRelayUpdate');
+
+    await service.performRelayUpdate(artifact.buildVersion, artifact, 'admin-1');
+
+    expect(localUpdate).not.toHaveBeenCalled();
+    expect(runtime.drainInstance).not.toHaveBeenCalledWith('local', expect.anything(), expect.anything());
+    expect(internals.updatePoolStep).toHaveBeenCalledWith('step-local', 'ready', true, undefined, null);
+    expect(runtime.prepareSupervisorUpdate).toHaveBeenCalledWith('v2.4.3', 'amd64');
+    expect(runtime.dispatchSupervisorUpdate).toHaveBeenCalledWith('node-1', {});
+    expect(runtime.dispatchWorkerUpdate).toHaveBeenCalledTimes(1);
+    expect(runtime.drainInstance).toHaveBeenLastCalledWith('remote-1', 'admin-1', false);
+    expect(internals.updatePoolStep).toHaveBeenCalledWith('step-remote', 'ready', true);
   });
 
   it('still resumes the drained relay when recording the failure fails', async () => {
