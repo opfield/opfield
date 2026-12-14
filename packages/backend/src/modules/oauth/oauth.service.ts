@@ -5,7 +5,7 @@ import { getEnv } from '@/config/env.js';
 import { TOKENS } from '@/container.js';
 import type { DrizzleClient } from '@/db/client.js';
 import { oauthAuthorizationCodes, oauthClients } from '@/db/schema/index.js';
-import { expandFolderScopes, isFolderScopedScope } from '@/lib/folder-scopes.js';
+import { expandFolderScopes } from '@/lib/folder-scopes.js';
 import { boundScopes, hasScope, isScopeSubset, withDelegableCleanupAdditions } from '@/lib/permissions.js';
 import {
   canonicalizeInboundScopes,
@@ -335,12 +335,10 @@ export class OAuthService {
         ? canonicalizeScopes(withoutManualApprovalScopes(pending.grantableScopes))
         : canonicalizeInboundScopes(selectedScopes);
     assertGrantableScopes(scopes);
-    // The selection may narrow the request (a resource, a folder, a subfolder of a requested folder), never widen
-    // it: every selected scope must lie within what the request asked for and the account holds. A requested
-    // folder grant covers its subfolders and their resources, so it is resolved the way the account's own is.
-    const grantable = pending.grantableScopes.some(isFolderScopedScope)
-      ? await expandFolderScopes(this.db, pending.grantableScopes)
-      : pending.grantableScopes;
+    // The selection may narrow the request (to a resource, a folder or subfolder, a node, a hosting account), never
+    // widen it: every selected scope must lie within what the request asked for and the account holds. Folder,
+    // node and account grants cover the resources in them, so they are resolved the way the account's own are.
+    const grantable = await expandFolderScopes(this.db, pending.grantableScopes);
     if (!isScopeSubset(scopes, grantable)) {
       throw new AppError(
         403,
