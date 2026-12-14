@@ -119,6 +119,8 @@ const FILTERED_READS = [
   'manage_docker_compose:list',
   'manage_docker_source:admission',
   'manage_docker_source:connectors',
+  // Tasks are filtered to the containers and nodes the caller sees.
+  'manage_docker_task:list',
   'manage_docker_volume:managed_options',
   'manage_ingress_group:list',
   'manage_logging:environment.list',

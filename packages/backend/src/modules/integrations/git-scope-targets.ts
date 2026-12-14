@@ -4,7 +4,7 @@ import { AppError } from '@/middleware/error-handler.js';
 /**
  * Git scope picker (`GET /integrations/{provider}/{connectorId}/scope-targets[/resolve]`): the groups,
  * projects, owners and repositories a Git scope can be limited to, and labels for stored qualifiers.
- * Results only name what the caller may see through its own `integrations:<provider>:view` grants
+ * Results only name what the caller may see through its own `integrations:git:view` grants
  * (implied by any other Git scope on the same qualifier).
  */
 

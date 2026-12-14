@@ -254,7 +254,7 @@ export function LoggingEnvironmentDetail({
   activeTab: LoggingEnvironmentTab;
   /** logs:read on this environment (the Logs tab). */
   canReadLogs: boolean;
-  /** logs:tokens:view on this environment (the Tokens tab). */
+  /** logs:environments:view on this environment (the Tokens tab). */
   canViewTokens: boolean;
   canEdit: boolean;
   canDelete: boolean;

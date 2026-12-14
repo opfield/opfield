@@ -21,7 +21,7 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "pki:ca:edit",
     label: "Edit Certificate Authorities",
-    desc: "Edit CA URLs, maximum validity, and the OCSP responder",
+    desc: "Edit CA URLs, maximum validity, and the OCSP responder, and manage CA folders",
     group: "PKI: Certificate Authorities",
   },
   {
@@ -42,17 +42,11 @@ export const CORE_TOKEN_SCOPES = [
     desc: "Revoke intermediate certificate authorities",
     group: "PKI: Certificate Authorities",
   },
-  {
-    value: "pki:ca:folders:manage",
-    label: "Manage CA Folders",
-    desc: "Organize certificate authority hierarchies into folders",
-    group: "PKI: Certificate Authorities",
-  },
   // PKI: Certificates
   {
     value: "pki:cert:view",
     label: "View Certificates",
-    desc: "View issued certificates",
+    desc: "View issued certificates and deploy them to nodes",
     group: "PKI: Certificates",
   },
   {
@@ -71,12 +65,6 @@ export const CORE_TOKEN_SCOPES = [
     value: "pki:cert:export",
     label: "Export Certificates",
     desc: "Export certificates and keys",
-    group: "PKI: Certificates",
-  },
-  {
-    value: "pki:cert:deploy",
-    label: "Deploy Certificates to Routes",
-    desc: "Attach or link TLS server certificates for routes; nginx uses the key, the caller never sees it",
     group: "PKI: Certificates",
   },
   {
@@ -101,19 +89,7 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "pki:templates:edit",
     label: "Edit Templates",
-    desc: "Edit certificate templates",
-    group: "PKI: Templates",
-  },
-  {
-    value: "pki:templates:delete",
-    label: "Delete Templates",
-    desc: "Delete certificate templates",
-    group: "PKI: Templates",
-  },
-  {
-    value: "pki:templates:folders:manage",
-    label: "Manage Template Folders",
-    desc: "Organize custom certificate templates into folders",
+    desc: "Edit and delete certificate templates and manage their folders",
     group: "PKI: Templates",
   },
   // Domains
@@ -124,17 +100,10 @@ export const CORE_TOKEN_SCOPES = [
     desc: "Create managed domains",
     group: "Domains",
   },
-  { value: "domains:edit", label: "Edit Domains", desc: "Edit managed domains", group: "Domains" },
   {
-    value: "domains:delete",
-    label: "Delete Domains",
-    desc: "Delete managed domains",
-    group: "Domains",
-  },
-  {
-    value: "domains:folders:manage",
-    label: "Manage Domain Folders",
-    desc: "Organize managed domains into folders",
+    value: "domains:edit",
+    label: "Edit Domains",
+    desc: "Edit and delete managed domains and manage their folders",
     group: "Domains",
   },
   // Routes
@@ -153,7 +122,7 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "proxy:edit",
     label: "Edit Routes",
-    desc: "Edit ingress route configuration",
+    desc: "Edit ingress route configuration and manage route folders",
     group: "Routes",
   },
   {
@@ -165,7 +134,7 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "proxy:advanced",
     label: "Advanced Route Config",
-    desc: "Use advanced proxy configuration",
+    desc: "Use advanced proxy configuration, including raw nginx config",
     group: "Routes",
   },
   {
@@ -186,18 +155,6 @@ export const CORE_TOKEN_SCOPES = [
     desc: "View raw nginx configuration",
     group: "Routes",
   },
-  {
-    value: "proxy:raw:write",
-    label: "Write Raw Config",
-    desc: "Edit raw nginx configuration and switch routes between managed and raw mode",
-    group: "Routes",
-  },
-  {
-    value: "proxy:folders:manage",
-    label: "Manage Route Folders",
-    desc: "Create, reorder, and remove route folders",
-    group: "Routes",
-  },
   // Pages
   {
     value: "pages:view",
@@ -214,7 +171,7 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "pages:edit",
     label: "Edit Page Projects",
-    desc: "Rename Page Projects and edit their retention and quota settings",
+    desc: "Rename Page Projects, edit their retention and quota settings, manage deploy tokens and Page Project folders",
     group: "Pages",
   },
   {
@@ -226,31 +183,7 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "pages:deploy",
     label: "Deploy Pages",
-    desc: "Create and upload static Deployments",
-    group: "Pages",
-  },
-  {
-    value: "pages:deployments:manage",
-    label: "Manage Page Deployments",
-    desc: "Pin, unpin, clean up, and delete eligible Deployments",
-    group: "Pages",
-  },
-  {
-    value: "pages:tags:manage",
-    label: "Manage Page Tags",
-    desc: "Create, move, and delete Page Project Tags",
-    group: "Pages",
-  },
-  {
-    value: "pages:tokens:manage",
-    label: "Manage Page Deploy Tokens",
-    desc: "Create, restrict, and revoke Project deploy credentials",
-    group: "Pages",
-  },
-  {
-    value: "pages:folders:manage",
-    label: "Manage Page Folders",
-    desc: "Create, reorder, and remove Page Project folders",
+    desc: "Create and upload static Deployments and manage Deployments and Tags",
     group: "Pages",
   },
   {
@@ -275,13 +208,7 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "proxy:templates:manage",
     label: "Manage Nginx Templates",
-    desc: "Create, edit, and delete nginx templates, including template content",
-    group: "Nginx Templates",
-  },
-  {
-    value: "proxy:templates:folders:manage",
-    label: "Manage Nginx Template Folders",
-    desc: "Organize custom nginx templates into folders",
+    desc: "Create, edit, and delete nginx templates, including template content, and manage template folders",
     group: "Nginx Templates",
   },
   // SSL Certificates
@@ -294,19 +221,13 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "ssl:cert:issue",
     label: "Issue SSL Certificates",
-    desc: "Provision ACME or upload SSL certificates; also renews them",
+    desc: "Provision ACME or upload SSL certificates; also renews them and manages certificate folders",
     group: "SSL Certificates",
   },
   {
     value: "ssl:cert:renew",
     label: "Renew SSL Certificates",
     desc: "Renew existing certificates, complete their DNS verification, and set automatic renewal",
-    group: "SSL Certificates",
-  },
-  {
-    value: "ssl:cert:folders:manage",
-    label: "Manage SSL Certificate Folders",
-    desc: "Organize SSL certificates into folders",
     group: "SSL Certificates",
   },
   {
@@ -331,44 +252,18 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "acl:edit",
     label: "Edit Access Lists",
-    desc: "Edit access control lists",
-    group: "Access Control",
-  },
-  {
-    value: "acl:delete",
-    label: "Delete Access Lists",
-    desc: "Delete access control lists",
-    group: "Access Control",
-  },
-  {
-    value: "acl:folders:manage",
-    label: "Manage Access List Folders",
-    desc: "Organize access lists into folders",
+    desc: "Edit and delete access control lists and manage their folders",
     group: "Access Control",
   },
   // Nodes
-  { value: "nodes:details", label: "View Nodes", desc: "View managed nodes", group: "Nodes" },
+  {
+    value: "nodes:details",
+    label: "View Nodes",
+    desc: "View managed nodes and their firewall",
+    group: "Nodes",
+  },
   { value: "nodes:create", label: "Create Nodes", desc: "Enroll new nodes", group: "Nodes" },
-  { value: "nodes:rename", label: "Rename Nodes", desc: "Rename nodes", group: "Nodes" },
   { value: "nodes:delete", label: "Delete Nodes", desc: "Remove nodes", group: "Nodes" },
-  {
-    value: "nodes:lock",
-    label: "Lock Service Creation",
-    desc: "Prevent new routes or containers on selected nodes",
-    group: "Nodes",
-  },
-  {
-    value: "nodes:firewall:view",
-    label: "View Node Firewall",
-    desc: "View the provider firewall of hosted nodes",
-    group: "Nodes",
-  },
-  {
-    value: "nodes:firewall:manage",
-    label: "Manage Node Firewall",
-    desc: "Change the provider firewall rules of hosted nodes",
-    group: "Nodes",
-  },
   {
     value: "nodes:config:view",
     label: "View Node Config",
@@ -378,7 +273,7 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "nodes:manage",
     label: "Manage Nodes",
-    desc: "Edit node nginx config, install the Docker secure runtime, change service addresses, and control hosted VMs",
+    desc: "Rename and lock nodes, manage their firewall, edit node nginx config, install the Docker secure runtime, change service addresses, control hosted VMs, and manage node folders",
     group: "Nodes",
   },
   {
@@ -403,12 +298,6 @@ export const CORE_TOKEN_SCOPES = [
     value: "nodes:files:write",
     label: "Write Node Files",
     desc: "Create, edit, upload, move, and delete node files",
-    group: "Nodes",
-  },
-  {
-    value: "nodes:folders:manage",
-    label: "Manage Node Folders",
-    desc: "Create, reorder, and remove node folders",
     group: "Nodes",
   },
   // Ingress Groups
@@ -440,7 +329,7 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "apps:edit",
     label: "Edit Apps",
-    desc: "Rename apps, add, rename and delete environments, and move the Production marker",
+    desc: "Rename apps, add, rename and delete environments, move the Production marker, and manage app folders",
     group: "Apps",
   },
   {
@@ -467,17 +356,11 @@ export const CORE_TOKEN_SCOPES = [
     desc: "Shut down, start and isolate app environments and set app maintenance",
     group: "Apps",
   },
-  {
-    value: "apps:folders:manage",
-    label: "Manage App Folders",
-    desc: "Create, reorder, and remove folders of the Apps list",
-    group: "Apps",
-  },
   // Administration
   {
     value: "admin:users",
     label: "Manage Users",
-    desc: "Create, edit, and delete users",
+    desc: "Create, edit, and delete users and manage user folders",
     group: "Administration",
   },
   {
@@ -487,21 +370,9 @@ export const CORE_TOKEN_SCOPES = [
     group: "Administration",
   },
   {
-    value: "admin:users:folders:manage",
-    label: "Manage User Folders",
-    desc: "Create, reorder, and remove user folders",
-    group: "Administration",
-  },
-  {
     value: "admin:groups",
     label: "Manage Groups",
-    desc: "Create, edit, and delete permission groups",
-    group: "Administration",
-  },
-  {
-    value: "admin:groups:folders:manage",
-    label: "Manage Group Folders",
-    desc: "Create, reorder, and remove permission group folders",
+    desc: "Create, edit, and delete permission groups and manage group folders",
     group: "Administration",
   },
   {
@@ -561,83 +432,22 @@ export const CORE_TOKEN_SCOPES = [
   },
   // Integrations: GitLab
   {
-    value: "integrations:gitlab:view",
-    label: "View GitLab Integrations",
-    desc: "View configured GitLab connectors, sync status, and synced projects",
-    group: "Integrations: GitLab",
-  },
-  {
-    value: "integrations:gitlab:manage",
-    label: "Manage GitLab Integrations",
-    desc: "Create, edit, rotate, sync, and delete GitLab connectors",
-    group: "Integrations: GitLab",
-  },
-  {
-    value: "integrations:gitlab:use",
-    label: "Use GitLab System Credential",
-    desc: "Use the connector credential for otherwise permitted GitLab operations",
-    group: "Integrations: GitLab",
-  },
-  {
-    value: "integrations:gitlab:repo:read",
-    label: "Read GitLab Repositories",
-    desc: "Read repository files, CI pipelines and job logs, and CI/CD variable keys (never values) through GitLab connectors",
-    group: "Integrations: GitLab",
-  },
-  {
-    value: "integrations:gitlab:repo:write",
-    label: "Write GitLab Repositories",
-    desc: "Change repository files, CI configuration, CI/CD variables, webhooks, and registry records through GitLab connectors",
-    group: "Integrations: GitLab",
-  },
-  {
     value: "integrations:gitlab:sandbox:clone",
     label: "Clone GitLab Repositories",
     desc: "Clone allowed GitLab repositories into AI sandboxes",
     group: "Integrations: GitLab",
   },
-  // Integrations: GitHub
-  {
-    value: "integrations:github:view",
-    label: "View GitHub Integrations",
-    desc: "View configured GitHub token connectors",
-    group: "Integrations: GitHub",
-  },
-  {
-    value: "integrations:github:manage",
-    label: "Manage GitHub Integrations",
-    desc: "Create, edit, rotate, sync, and delete GitHub token connectors",
-    group: "Integrations: GitHub",
-  },
-  {
-    value: "integrations:github:use",
-    label: "Use GitHub System Credential",
-    desc: "Use the connector credential instead of a personal GitHub authorization",
-    group: "Integrations: GitHub",
-  },
-  {
-    value: "integrations:github:repo:read",
-    label: "Read GitHub Repositories",
-    desc: "List repositories and read files through GitHub connectors (no Actions variable values)",
-    group: "Integrations: GitHub",
-  },
-  {
-    value: "integrations:github:repo:write",
-    label: "Write GitHub Repositories",
-    desc: "Change repository files and secrets, and read or change Actions variables, through GitHub connectors",
-    group: "Integrations: GitHub",
-  },
-  // Integrations: Generic Git
+  // Integrations: Git (every provider)
   {
     value: "integrations:git:view",
     label: "View Git Integrations",
-    desc: "View configured generic Git connectors",
+    desc: "View configured Git connectors (GitLab, GitHub and generic Git)",
     group: "Integrations: Git",
   },
   {
     value: "integrations:git:manage",
     label: "Manage Git Integrations",
-    desc: "Create, edit, rotate, sync, and delete generic Git connectors",
+    desc: "Create, edit, rotate, sync, and delete Git connectors",
     group: "Integrations: Git",
   },
   {
@@ -649,13 +459,13 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "integrations:git:repo:read",
     label: "Read Git Repositories",
-    desc: "List repositories and read files through generic Git connectors",
+    desc: "List repositories and read files, CI pipelines, job logs and CI/CD variable keys (never values) through Git connectors",
     group: "Integrations: Git",
   },
   {
     value: "integrations:git:repo:write",
     label: "Write Git Repositories",
-    desc: "Change repository files through generic Git connectors",
+    desc: "Change repository files, CI configuration, CI/CD and Actions variables and secrets, webhooks and registry records through Git connectors",
     group: "Integrations: Git",
   },
   // Integrations: External SSH
@@ -703,15 +513,9 @@ export const CORE_TOKEN_SCOPES = [
     group: "Integrations: Hosting",
   },
   {
-    value: "hosting:resources:power",
-    label: "Control VM Power",
-    desc: "Start, shut down and reboot VMs; all hosted roles are affected",
-    group: "Integrations: Hosting",
-  },
-  {
-    value: "hosting:resources:resize",
-    label: "Resize Hosting VMs",
-    desc: "Change VM resources; may change provider charges",
+    value: "hosting:resources:manage",
+    label: "Manage Hosting VMs",
+    desc: "Start, shut down, reboot, resize and recover VMs; all hosted roles are affected",
     group: "Integrations: Hosting",
   },
   {
@@ -721,39 +525,21 @@ export const CORE_TOKEN_SCOPES = [
     group: "Integrations: Hosting",
   },
   {
-    value: "hosting:resources:recover",
-    label: "Recover Hosted Nodes",
-    desc: "Restart Opfield daemons or explicitly retry a failed installation",
-    group: "Integrations: Hosting",
-  },
-  {
     value: "hosting:snapshots:view",
     label: "View VM Snapshots",
     desc: "View provider snapshots and snapshot folders without changing the VM",
     group: "Integrations: Hosting",
   },
   {
-    value: "hosting:snapshots:create",
-    label: "Create VM Snapshots",
-    desc: "Create provider snapshots; storage may incur charges",
-    group: "Integrations: Hosting",
-  },
-  {
-    value: "hosting:snapshots:delete",
-    label: "Delete VM Snapshots",
-    desc: "Permanently delete provider snapshots",
+    value: "hosting:snapshots:manage",
+    label: "Manage VM Snapshots",
+    desc: "Create and delete provider snapshots and organize them in folders",
     group: "Integrations: Hosting",
   },
   {
     value: "hosting:snapshots:restore",
     label: "Restore VM Snapshots",
     desc: "Replace current VM data with a snapshot",
-    group: "Integrations: Hosting",
-  },
-  {
-    value: "hosting:snapshots:folders:manage",
-    label: "Organize VM Snapshots",
-    desc: "Create snapshot folders and move snapshots between folders",
     group: "Integrations: Hosting",
   },
   {
@@ -765,19 +551,13 @@ export const CORE_TOKEN_SCOPES = [
   {
     value: "integrations:cloudflare:view",
     label: "View Cloudflare Integrations",
-    desc: "View configured Cloudflare connectors and synchronization status",
+    desc: "View configured Cloudflare connectors and synchronization status, and request a synchronization",
     group: "Integrations: Cloudflare",
   },
   {
     value: "integrations:cloudflare:manage",
     label: "Manage Cloudflare Integrations",
     desc: "Create, edit, test, synchronize, rotate, and delete Cloudflare connectors",
-    group: "Integrations: Cloudflare",
-  },
-  {
-    value: "integrations:cloudflare:sync",
-    label: "Sync Cloudflare Integrations",
-    desc: "Refresh Cloudflare zones and token capabilities using the connector credential",
     group: "Integrations: Cloudflare",
   },
 ] as const;

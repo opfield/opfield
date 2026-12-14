@@ -4,7 +4,6 @@ import { hasScopeBase, scopeMatches } from "@/lib/scope-utils";
 const LOGGING_VIEW_SCOPE_BASES = [
   "logs:environments:view",
   "logs:schemas:view",
-  "logs:tokens:view",
   "logs:read",
 ] as const;
 

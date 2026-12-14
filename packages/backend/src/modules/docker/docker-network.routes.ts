@@ -173,7 +173,7 @@ export function registerNetworkRoutes(router: OpenAPIHono<AppEnv>) {
 
   // Remove network
   router.openapi(
-    { ...removeNetworkRoute, middleware: requireDockerNetworkScope('docker:networks:delete') },
+    { ...removeNetworkRoute, middleware: requireDockerNetworkScope('docker:networks:edit') },
     async (c) => {
       const service = container.resolve(DockerManagementService);
       const nodeId = c.req.param('nodeId')!;

@@ -7,10 +7,11 @@ import {
   isApiTokenScope,
   isValidBaseScope,
   isValidInboundScope,
+  MIGRATION_0200_RETIRED_SCOPES,
+  MIGRATION_0294_MERGED_SCOPES,
   RETIRED_SCOPE_REPLACEMENTS,
   replaceRetiredScopes,
-  SCOPE_CLEANUP_MIGRATION_ADDITIONS,
-  scopeCleanupAdditions,
+  retiredScopeBase,
   withoutRetiredScopes,
   withRetiredScopeReplacements,
 } from './scopes.js';
@@ -27,10 +28,6 @@ describe('retired scope aliases', () => {
       expect(catalog.has(retired), retired).toBe(false);
       for (const replacement of replacements)
         expect(catalog.has(replacement), `${retired} -> ${replacement}`).toBe(true);
-    }
-    for (const [trigger, additions] of Object.entries(SCOPE_CLEANUP_MIGRATION_ADDITIONS)) {
-      expect(catalog.has(trigger), trigger).toBe(true);
-      for (const addition of additions) expect(catalog.has(addition), addition).toBe(true);
     }
   });
 
@@ -63,8 +60,8 @@ describe('retired scope aliases', () => {
     ).toEqual(
       [
         'docker:folders:manage',
-        'integrations:github:use',
-        'integrations:gitlab:repo:write',
+        'integrations:git:repo:write',
+        'integrations:git:use',
         'nodes:manage:node-1',
         'pki:ca:view',
         'proxy:templates:manage:template-1',
@@ -85,7 +82,7 @@ describe('retired scope aliases', () => {
     expect(canonicalizeInboundScopes(['notifications:deliveries:view'])).toEqual(['notifications:webhooks:view']);
     const logging = canonicalizeInboundScopes(['logs:manage']);
     expect(logging).toEqual(canonicalizeScopes(ALL_SCOPES.filter((scope) => scope.startsWith('logs:'))));
-    expect(logging).toEqual(expect.arrayContaining(['logs:read', 'logs:tokens:create', 'logs:schemas:folders:manage']));
+    expect(logging).toEqual(expect.arrayContaining(['logs:read', 'logs:tokens:manage', 'logs:schemas:edit']));
   });
 
   it('keeps folder qualifiers on renamed folder-scopable scopes', () => {
@@ -111,19 +108,72 @@ describe('retired scope aliases', () => {
   });
 
   it('maps GitLab project listing to connector view and keeps variable keys in repo:read', () => {
-    expect(canonicalizeInboundScopes(['integrations:gitlab:projects:view'])).toEqual(['integrations:gitlab:view']);
-    expect(canonicalizeInboundScopes(['integrations:gitlab:variables:view'])).toEqual([
-      'integrations:gitlab:repo:read',
-    ]);
+    // v2.11 mapped these to GitLab scopes; v2.14 merged those into the provider-neutral Git scopes.
+    expect(MIGRATION_0200_RETIRED_SCOPES['integrations:gitlab:projects:view']).toEqual(['integrations:gitlab:view']);
+    expect(canonicalizeInboundScopes(['integrations:gitlab:projects:view'])).toEqual(['integrations:git:view']);
+    expect(canonicalizeInboundScopes(['integrations:gitlab:variables:view'])).toEqual(['integrations:git:repo:read']);
   });
 
-  it('passes additions on only for resource and bare node qualifiers, never destinations', () => {
-    expect(scopeCleanupAdditions('docker:volumes:create')).toEqual(['docker:volumes:edit']);
-    expect(scopeCleanupAdditions('docker:volumes:create:node-1')).toEqual(['docker:volumes:edit:node-1']);
-    expect(scopeCleanupAdditions('docker:volumes:create:node/node-1')).toEqual([]);
-    expect(scopeCleanupAdditions(`docker:volumes:create:${FOLDER}`)).toEqual([]);
-    expect(scopeCleanupAdditions('docker:volumes:delete')).toEqual([]);
-    expect(scopeCleanupAdditions('pki:ca:create:root')).toEqual(['pki:ca:edit', 'pki:ca:export']);
+  it('resolves every v2.11 name whose target merged again in v2.14 to the final name', () => {
+    const merged = new Set(Object.keys(MIGRATION_0294_MERGED_SCOPES));
+    let chains = 0;
+    for (const [retired, targets] of Object.entries(MIGRATION_0200_RETIRED_SCOPES)) {
+      if (!targets.some((target) => merged.has(target))) continue;
+      chains += 1;
+      const expected = [
+        ...new Set(targets.flatMap((target) => (merged.has(target) ? MIGRATION_0294_MERGED_SCOPES[target] : [target]))),
+      ];
+      expect(RETIRED_SCOPE_REPLACEMENTS[retired], retired).toEqual(expected);
+      expect(canonicalizeInboundScopes([`${retired}:${RESOURCE_ID}`]), retired).toEqual(
+        canonicalizeScopes(expected.map((target) => `${target}:${RESOURCE_ID}`))
+      );
+    }
+    expect(chains).toBeGreaterThan(0);
+    expect(RETIRED_SCOPE_REPLACEMENTS['integrations:github:system']).toEqual(['integrations:git:use']);
+    expect(RETIRED_SCOPE_REPLACEMENTS['integrations:gitlab:ci:edit']).toEqual(['integrations:git:repo:write']);
+  });
+
+  it('no longer adds the v2.11 companion grants', () => {
+    const stored = [
+      'pki:ca:create:root',
+      'integrations:git:view',
+      'integrations:git:manage:c1',
+      'docker:volumes:create:node-1',
+    ];
+    expect(withRetiredScopeReplacements(stored)).toEqual(stored);
+  });
+
+  it('reads admin:users:folders:manage as the retired name, never as admin:users with a qualifier', () => {
+    expect(retiredScopeBase('admin:users:folders:manage')).toBe('admin:users:folders:manage');
+    expect(retiredScopeBase(`admin:users:folders:manage:${FOLDER}`)).toBe('admin:users:folders:manage');
+    expect(retiredScopeBase(`admin:users:${FOLDER}`)).toBeNull();
+    expect(canonicalizeInboundScopes(['admin:users:folders:manage'])).toEqual(['admin:users']);
+    expect(canonicalizeInboundScopes([`admin:users:folders:manage:${FOLDER}`])).toEqual([`admin:users:${FOLDER}`]);
+    expect(canonicalizeInboundScopes([`admin:groups:folders:manage:${FOLDER}`])).toEqual([`admin:groups:${FOLDER}`]);
+    expect(isValidBaseScope('admin:users:folders:manage')).toBe(false);
+    // A stored retired name grants nothing by itself; the migration stored admin:users next to it.
+    expect(hasScope(['admin:users:folders:manage'], 'admin:users')).toBe(false);
+    expect(hasScope([`admin:users:folders:manage:${FOLDER}`], `admin:users:${FOLDER}`)).toBe(false);
+    expect(canonicalizeScopes(['admin:users:folders:manage', `admin:users:folders:manage:${FOLDER}`])).toEqual([]);
+  });
+
+  it('keeps the GitLab sandbox clone scope and its qualifiers out of the Git merge', () => {
+    for (const scope of [
+      'integrations:gitlab:sandbox:clone',
+      'integrations:gitlab:sandbox:clone:c1',
+      'integrations:gitlab:sandbox:clone:c1/group/12',
+      'integrations:gitlab:sandbox:clone:c1/project/7',
+    ]) {
+      expect(retiredScopeBase(scope), scope).toBeNull();
+      expect(replaceRetiredScopes([scope]), scope).toEqual([scope]);
+      expect(canonicalizeInboundScopes([scope]), scope).toEqual([scope]);
+      expect(withRetiredScopeReplacements([scope]), scope).toEqual([scope]);
+      expect(hasScope([scope], scope.replace('integrations:gitlab:sandbox:clone', 'integrations:git:use'))).toBe(false);
+    }
+    expect(isValidBaseScope('integrations:gitlab:sandbox:clone')).toBe(true);
+    expect(
+      Object.keys(RETIRED_SCOPE_REPLACEMENTS).filter((scope) => scope.startsWith('integrations:gitlab:sandbox'))
+    ).toEqual([]);
   });
 
   it('does not alias inside permission checks', () => {
@@ -151,18 +201,24 @@ describe('retired scope aliases', () => {
   });
 
   it('adds replacements next to the retired names stored grants keep for older releases', () => {
-    const legacy = ['notifications:manage', 'proxy:raw:bypass:h1', 'integrations:github:sync', 'pki:ca:create:root'];
+    const legacy = [
+      'notifications:manage',
+      'proxy:raw:bypass:h1',
+      'integrations:github:sync',
+      'pki:ca:create:root',
+      'nodes:rename:n1',
+      'integrations:gitlab:use:c1/project/7',
+    ];
     const converted = withRetiredScopeReplacements(legacy);
+    // Older releases (v2.10 and v2.13) still find every name they wrote.
     expect(converted).toEqual([
       ...legacy,
       'notifications:alerts:manage',
       'notifications:webhooks:manage',
       'proxy:unrestricted:h1',
-      'integrations:github:manage',
-      'integrations:github:repo:read',
-      'integrations:github:repo:write',
-      'pki:ca:edit',
-      'pki:ca:export',
+      'integrations:git:manage',
+      'nodes:manage:n1',
+      'integrations:git:use:c1/project/7',
     ]);
     expect(withRetiredScopeReplacements(converted)).toEqual(converted);
   });
@@ -183,7 +239,7 @@ describe('delegated scope targets', () => {
       `docker:volumes:view:${NODE_ID}/postgres-data`,
       `docker:availability:manage:${FOLDER}`,
       'hosting:snapshots:view:node/node-1',
-      'hosting:resources:power:account/account-1',
+      'hosting:resources:manage:account/account-1',
       'docker:registries:internal:push:group/project/app',
       'pki:cert:issue:ca-1',
       `admin:users:${FOLDER}`,

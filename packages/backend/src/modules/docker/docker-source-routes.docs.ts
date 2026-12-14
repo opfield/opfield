@@ -92,7 +92,7 @@ function targetRoutes(target: Target) {
       path: source,
       tags,
       summary: `Connect or change the Git source of a ${target.noun}`,
-      description: `Saves the Git source: connector, repository (projectId), branch, Dockerfile or Compose file and context, build arguments, Build Secret names, automatic build and deploy, and the security policy (vulnerabilityThreshold, vulnerabilityScope all | application | fixable_application | fixable_all). Connecting a source or changing its connector, repository or branch also needs integrations:<provider>:use on the repository. Requires ${target.edit}.`,
+      description: `Saves the Git source: connector, repository (projectId), branch, Dockerfile or Compose file and context, build arguments, Build Secret names, automatic build and deploy, and the security policy (vulnerabilityThreshold, vulnerabilityScope all | application | fixable_application | fixable_all). Connecting a source or changing its connector, repository or branch also needs integrations:git:use on the repository. Requires ${target.edit}.`,
       request: { params, ...jsonBody(DockerSourceBindingConfigSchema) },
       responses: okJson(UnknownDataResponseSchema),
     }),
@@ -181,7 +181,7 @@ export const dockerSourceRouteDocs = [
     tags,
     summary: 'List the Git connectors a source can come from',
     description:
-      'The connectors (id, name, provider) the caller may pick a source from: those its integrations:<provider>:use grants cover. Needs a create or edit scope of a workload (containers, Compose Projects or Pages).',
+      'The connectors (id, name, provider) the caller may pick a source from: those its integrations:git:use grants cover. Needs a create or edit scope of a workload (containers, Compose Projects or Pages).',
     responses: okJson(UnknownListResponseSchema),
   }),
   appRoute({

@@ -212,7 +212,7 @@ export function withAppsApi<TBase extends ApiClientBaseConstructor>(Base: TBase)
       );
     }
 
-    /** A recreate task of a container of the environment (apps:env:manage, no docker:tasks). */
+    /** A recreate task of a container of the environment (apps:env:manage, no docker:containers:view). */
     async getAppWorkloadTask(
       appId: string,
       envId: string,

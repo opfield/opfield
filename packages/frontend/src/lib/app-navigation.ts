@@ -337,20 +337,20 @@ export function canAccessNavigationItem(
         context.pagesEnabled === true &&
         (hasScopeBase(scopes, "pages:view") ||
           hasScopeBase(scopes, "pages:create") ||
-          scopeMatches(scopes, "pages:folders:manage"))
+          scopeMatches(scopes, "pages:edit"))
       );
     // Create-only (for example folder-scoped) grants open the page so the user can create.
     case "storage":
       return (
         hasScopeBase(scopes, "storage:view") ||
         hasScopeBase(scopes, "storage:create") ||
-        scopeMatches(scopes, "storage:folders:manage")
+        scopeMatches(scopes, "storage:edit")
       );
     case "databases":
       return (
         hasScopeBase(scopes, "databases:view") ||
         hasScopeBase(scopes, "databases:create") ||
-        scopeMatches(scopes, "databases:folders:manage")
+        scopeMatches(scopes, "databases:edit")
       );
     case "logging":
       return (
@@ -362,7 +362,7 @@ export function canAccessNavigationItem(
           hasScopeBase(scopes, "logs:schemas:create"))
       );
     case "nodes":
-      return hasScopeBase(scopes, "nodes:details") || scopeMatches(scopes, "nodes:folders:manage");
+      return hasScopeBase(scopes, "nodes:details") || scopeMatches(scopes, "nodes:manage");
     case "notifications":
       // Rules and webhooks can be granted broadly, one by one, or by folder.
       return (

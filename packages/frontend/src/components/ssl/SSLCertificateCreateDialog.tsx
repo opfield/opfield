@@ -126,13 +126,13 @@ export function SSLCertificateCreateDialog({
   const [internalName, setInternalName] = useState("");
   const [isLinking, setIsLinking] = useState(false);
   // Linking puts the PKI private key into service on nginx (never back to a user), so the backend
-  // requires pki:cert:deploy on the certificate or its issuing CA; pki:cert:export implies it.
+  // requires pki:cert:view on the certificate or its issuing CA; pki:cert:export implies it.
   const hasScope = useAuthStore((state) => state.hasScope);
   const hasScopedAccess = useAuthStore((state) => state.hasScopedAccess);
-  const canDeployAnyPkiCert = hasScopedAccess("pki:cert:deploy");
+  const canDeployAnyPkiCert = hasScopedAccess("pki:cert:view");
   const canDeployPkiCert = (certId: string) => {
     const caId = pkiCerts?.find((cert) => cert.id === certId)?.caId;
-    return hasScope(`pki:cert:deploy:${certId}`) || (!!caId && hasScope(`pki:cert:deploy:${caId}`));
+    return hasScope(`pki:cert:view:${certId}`) || (!!caId && hasScope(`pki:cert:view:${caId}`));
   };
   const canLinkSelectedPkiCert = !!selectedPkiCertId && canDeployPkiCert(selectedPkiCertId);
   const scopes = useAuthStore((state) => state.user?.scopes ?? NO_SCOPES);
@@ -708,7 +708,7 @@ export function SSLCertificateCreateDialog({
                     </p>
                     {!canDeployAnyPkiCert && (
                       <p className="text-xs text-muted-foreground">
-                        Linking requires the PKI certificate deploy permission (pki:cert:deploy)
+                        Linking requires the PKI certificate deploy permission (pki:cert:view)
                         because the certificate's private key is deployed to nginx.
                       </p>
                     )}

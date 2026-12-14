@@ -24,7 +24,7 @@ export const CreateTokenSchema = z
       .boolean()
       .optional()
       .describe(
-        'Store exactly the requested scopes. Without it a new token also gets the grants older scripts expect from the scopes they name (for example repository reads with integrations:github:view), where the owner holds them.'
+        'Accepted for older clients. Tokens always store the requested scopes (retired names rewritten), with or without it.'
       ),
   })
   .refine(

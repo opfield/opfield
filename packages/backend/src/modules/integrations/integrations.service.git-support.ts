@@ -72,7 +72,7 @@ export interface GitHubAccountAccess {
   connector: ConnectorRow;
   token: string;
   /**
-   * Set when the connector credential is used through a narrower integrations:github:use grant: the caller
+   * Set when the connector credential is used through a narrower integrations:git:use grant: the caller
    * may only see the owners and repositories that grant covers.
    */
   systemCredentialLimit: GitConnectorGrant[] | null;
@@ -95,10 +95,10 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
   ): Promise<{ id: string }>;
 
   /**
-   * Credential for listing a GitHub connector's repositories. Listing needs integrations:github:repo:read on
+   * Credential for listing a GitHub connector's repositories. Listing needs integrations:git:repo:read on
    * the connector or anything in it (the result is filtered per repository). The connector credential is
-   * used with integrations:github:use on the connector; a personal credential otherwise; and the connector
-   * credential limited to what a narrower integrations:github:use grant covers as a last resort.
+   * used with integrations:git:use on the connector; a personal credential otherwise; and the connector
+   * credential limited to what a narrower integrations:git:use grant covers as a last resort.
    */
   protected async resolveGitHubAccount(user: User, connectorId: string): Promise<GitHubAccountAccess> {
     const connector = await this.getConnectorRow(connectorId, 'github');
@@ -108,15 +108,15 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
       connectorId: connector.id,
       connectorName: connector.name,
       operation: 'repository.list',
-      requiredScope: 'integrations:github:repo:read',
+      requiredScope: 'integrations:git:repo:read',
       scopeTarget: 'within-connector',
     });
     if (!connector.enabled) throw new AppError(409, 'CONNECTOR_DISABLED', `${connector.name} is disabled`);
-    const useGrants = principalGitConnectorGrants(user, 'integrations:github:use', connector.id);
+    const useGrants = principalGitConnectorGrants(user, 'integrations:git:use', connector.id, 'github');
     if (gitGrantsConnectorWide(useGrants)) {
       return { connector, token: await this.connectorGitHubToken(connector), systemCredentialLimit: null };
     }
-    // Without integrations:github:use the caller acts with its owner's personal credential (set up in
+    // Without integrations:git:use the caller acts with its owner's personal credential (set up in
     // AI Workspace). A token may use it too: its owner's AI Workspace access is not required.
     const personal = await this.gitLabUserCredentials.resolveAuth(user.id, connector.id, connector.baseUrl);
     if (personal) return { connector, token: personal.auth.token, systemCredentialLimit: null };
@@ -140,7 +140,7 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
   }
 
   /**
-   * No credential for a repository operation: without integrations:<provider>:use covering it and without a
+   * No credential for a repository operation: without integrations:git:use covering it and without a
    * personal credential. A caller that can store a personal credential right now (an AI Workspace user) gets
    * the 428 the assistant turns into its authorization dialog; everyone else a 403 naming the missing scope
    * and the repository.
@@ -153,7 +153,7 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
     personalRequired: AppError
   ): AppError {
     if (hasScope(user.scopes, 'ai:workspace:use')) return personalRequired;
-    const requiredScope = `integrations:${provider}:use`;
+    const requiredScope = 'integrations:git:use';
     const subject = repository ? `Repository ${repository}` : connector.name;
     return new AppError(
       403,
@@ -181,8 +181,10 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
     repositoryUrl: string,
     requiredScopes: readonly string[]
   ): Promise<GitRepositoryScopeTarget> {
-    const target: GitRepositoryScopeTarget = { connectorId: connector.id };
-    if (provider !== 'github' || !principalGitGrantNeedsLookup(user, requiredScopes, connector.id)) return target;
+    const target: GitRepositoryScopeTarget = { connectorId: connector.id, provider };
+    if (provider !== 'github' || !principalGitGrantNeedsLookup(user, requiredScopes, connector.id, provider)) {
+      return target;
+    }
     const token = connector.encryptedToken
       ? await this.resolveGitHubConnectorToken(connector)
       : (await this.gitLabUserCredentials.resolveAuth(user.id, connector.id, connector.baseUrl))?.auth.token;
@@ -206,13 +208,19 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`
     );
     const body = (await response.json().catch(() => null)) as unknown;
-    if (response.status === 404) return { connectorId: connector.id };
+    if (response.status === 404) return { connectorId: connector.id, provider: 'github' };
     if (!response.ok) throw this.githubRepositoryRequestError(response.status, body);
     const record = isPlainRecord(body) ? body : {};
     const ownerRecord = isPlainRecord(record.owner) ? record.owner : {};
-    if (typeof record.id !== 'number' || typeof ownerRecord.id !== 'number') return { connectorId: connector.id };
+    if (typeof record.id !== 'number' || typeof ownerRecord.id !== 'number')
+      return { connectorId: connector.id, provider: 'github' };
     githubRepositoryOwners.set(`${connector.id}:${record.id}`, String(ownerRecord.id));
-    return { connectorId: connector.id, repositoryId: String(record.id), containerIds: [String(ownerRecord.id)] };
+    return {
+      connectorId: connector.id,
+      provider: 'github',
+      repositoryId: String(record.id),
+      containerIds: [String(ownerRecord.id)],
+    };
   }
 
   /**
@@ -245,7 +253,7 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
     );
     // A repository this credential cannot see: do not let the miss hide it from later lookups.
     if (!ownerId) githubRepositoryOwners.delete(key);
-    return { connectorId: connector.id, repositoryId, containerIds: ownerId ? [ownerId] : [] };
+    return { connectorId: connector.id, provider: 'github', repositoryId, containerIds: ownerId ? [ownerId] : [] };
   }
 
   protected async resolveGitHubConnectorToken(connector: ConnectorRow): Promise<string> {
@@ -547,11 +555,11 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
   }
 
   /**
-   * Repository reads need `integrations:<provider>:repo:read`; file, secret and variable writes, and
-   * reading CI/CD variables (their values are secrets), need `integrations:<provider>:repo:write`
+   * Repository reads need `integrations:git:repo:read`; file, secret and variable writes, and
+   * reading CI/CD variables (their values are secrets), need `integrations:git:repo:write`
    * (the same verbs as GitLab). Connector admin (`:manage`) is not involved. The scope must cover the
    * repository: unqualified, the connector, the GitHub owner, or the exact repository. The connector
-   * credential is used when integrations:<provider>:use covers the repository the same way.
+   * credential is used when integrations:git:use covers the repository the same way.
    */
   protected async resolveGitRepository(
     user: User,
@@ -561,7 +569,7 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
     access: 'read' | 'write' = 'read'
   ): Promise<{ connector: ConnectorRow; repositoryUrl: string; username: string; token: string }> {
     const connector = await this.getConnectorRow(connectorId, provider);
-    const requiredScope = `integrations:${provider}:repo:${access}`;
+    const requiredScope = `integrations:git:repo:${access}`;
     const operation = access === 'write' ? 'repository.write' : 'repository.read';
     // Nothing on this connector grants the scope: refuse before any provider call.
     assertConnectorOperationAccess({
@@ -587,7 +595,7 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
     if (!allowed) {
       throw new AppError(403, 'REPOSITORY_NOT_ALLOWED', 'Repository is not included in this connector');
     }
-    const useScope = `integrations:${provider}:use`;
+    const useScope = 'integrations:git:use';
     const repository = await this.gitRepositoryScopeTarget(user, provider, connector, repositoryUrl, [
       requiredScope,
       useScope,

@@ -2059,6 +2059,13 @@
       "when": 1794850742000,
       "tag": "0293_availability_lease_signer_alerts",
       "breakpoints": true
+    },
+    {
+      "idx": 294,
+      "version": "7",
+      "when": 1794850802000,
+      "tag": "0294_scope_catalog_merge",
+      "breakpoints": true
     }
   ]
 }

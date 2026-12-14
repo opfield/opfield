@@ -36,7 +36,7 @@ nginxTemplateRoutes.use('*', authMiddleware);
 registerResourceFolderRoutes(nginxTemplateRoutes, {
   docs: nginxTemplateFolderRouteDocs,
   service: () => container.resolve(NginxTemplateFolderService),
-  manageScope: 'proxy:templates:folders:manage',
+  manageScope: 'proxy:templates:manage',
   viewScope: 'proxy:templates:view',
   listScopes: ['proxy:templates:manage'],
   folderGrantScopes: ['proxy:templates:view', 'proxy:templates:manage'],

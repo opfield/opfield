@@ -1,6 +1,11 @@
 export const INFRASTRUCTURE_TOKEN_SCOPES = [
   { value: "storage:view", label: "View Storage", desc: "storage:view", group: "Storage" },
-  { value: "storage:edit", label: "Edit Storage", desc: "storage:edit", group: "Storage" },
+  {
+    value: "storage:edit",
+    label: "Edit Storage",
+    desc: "Edit storage connections and manage storage folders",
+    group: "Storage",
+  },
   { value: "storage:delete", label: "Delete Storage", desc: "storage:delete", group: "Storage" },
   {
     value: "storage:iam",
@@ -21,12 +26,6 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
     group: "Storage",
   },
   {
-    value: "storage:credentials:use",
-    label: "Use Storage Credentials for Backups",
-    desc: "Back up to this storage without revealing its credentials",
-    group: "Storage",
-  },
-  {
     value: "storage:objects:read",
     label: "Read Storage",
     desc: "storage:objects:read",
@@ -35,7 +34,7 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
   {
     value: "storage:objects:write",
     label: "Write Storage",
-    desc: "storage:objects:write",
+    desc: "storage:objects:write; also lets backups use the saved credentials",
     group: "Storage",
   },
   {
@@ -68,19 +67,7 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
     desc: "databases:backups:restore",
     group: "Database Backups",
   },
-  {
-    value: "nodes:backups:execute",
-    label: "Execute Backups",
-    desc: "nodes:backups:execute",
-    group: "Database Backups",
-  },
   { value: "storage:create", label: "Create Storage", desc: "storage:create", group: "Storage" },
-  {
-    value: "storage:folders:manage",
-    label: "Manage Storage",
-    desc: "storage:folders:manage",
-    group: "Storage",
-  },
 
   // Docker: Containers
   {
@@ -104,13 +91,7 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
   {
     value: "docker:containers:manage",
     label: "Manage Containers",
-    desc: "Start, stop, restart, kill, and recreate containers",
-    group: "Docker: Containers",
-  },
-  {
-    value: "docker:containers:migrate",
-    label: "Migrate Containers",
-    desc: "Migrate containers and deployments between Docker nodes",
+    desc: "Start, stop, restart, kill, recreate, and migrate containers",
     group: "Docker: Containers",
   },
   {
@@ -146,19 +127,13 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
   {
     value: "docker:containers:files:read",
     label: "Read Container Files",
-    desc: "Browse and read files in containers",
+    desc: "Browse, read, and export files in containers",
     group: "Docker: Containers",
   },
   {
     value: "docker:containers:files:write",
     label: "Write Container Files",
     desc: "Create, edit, move, and delete files in containers",
-    group: "Docker: Containers",
-  },
-  {
-    value: "docker:containers:export",
-    label: "Export Containers",
-    desc: "Export portable container archives",
     group: "Docker: Containers",
   },
   {
@@ -255,15 +230,9 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
     group: "Docker: Volumes",
   },
   {
-    value: "docker:volumes:export",
-    label: "Export Volumes",
-    desc: "Export portable Docker volume archives",
-    group: "Docker: Volumes",
-  },
-  {
     value: "docker:volumes:files:read",
     label: "Read Volume Files",
-    desc: "Browse, open, and download Docker volume files",
+    desc: "Browse, open, download, and export Docker volume files",
     group: "Docker: Volumes",
   },
   {
@@ -288,13 +257,7 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
   {
     value: "docker:networks:edit",
     label: "Edit Networks",
-    desc: "Connect and disconnect containers",
-    group: "Docker: Networks",
-  },
-  {
-    value: "docker:networks:delete",
-    label: "Delete Networks",
-    desc: "Remove Docker networks",
+    desc: "Connect and disconnect containers, and delete networks",
     group: "Docker: Networks",
   },
   // Docker: Registries
@@ -313,13 +276,7 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
   {
     value: "docker:registries:edit",
     label: "Edit Registries",
-    desc: "Edit Docker registry settings",
-    group: "Docker: Registries",
-  },
-  {
-    value: "docker:registries:delete",
-    label: "Delete Registries",
-    desc: "Remove Docker registries",
+    desc: "Edit and delete Docker registry settings",
     group: "Docker: Registries",
   },
   {
@@ -335,18 +292,6 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
     group: "Docker: Registries",
   },
   // Docker: Tasks
-  {
-    value: "docker:tasks",
-    label: "View Tasks",
-    desc: "View Docker task progress",
-    group: "Docker: Tasks",
-  },
-  {
-    value: "docker:tasks:manage",
-    label: "Manage Tasks",
-    desc: "Force-cancel active Docker tasks",
-    group: "Docker: Tasks",
-  },
   // Databases
   {
     value: "databases:view",
@@ -363,7 +308,7 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
   {
     value: "databases:edit",
     label: "Edit Databases",
-    desc: "Edit saved database connections",
+    desc: "Edit saved database connections and manage database folders",
     group: "Databases",
   },
   {
@@ -403,15 +348,9 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
     group: "Databases",
   },
   {
-    value: "databases:folders:manage",
-    label: "Manage Database Folders",
-    desc: "Create, reorder, and remove database folders",
-    group: "Databases",
-  },
-  {
     value: "logs:environments:view",
     label: "View Logging Environments",
-    desc: "View external logging environments",
+    desc: "View external logging environments and their ingest tokens",
     group: "Logging",
   },
   {
@@ -423,37 +362,13 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
   {
     value: "logs:environments:edit",
     label: "Edit Logging Environments",
-    desc: "Edit logging environments and schemas",
+    desc: "Edit and delete logging environments and manage their folders",
     group: "Logging",
   },
   {
-    value: "logs:environments:delete",
-    label: "Delete Logging Environments",
-    desc: "Delete logging environments",
-    group: "Logging",
-  },
-  {
-    value: "logs:environments:folders:manage",
-    label: "Manage Logging Environment Folders",
-    desc: "Create, reorder, and remove logging environment folders",
-    group: "Logging",
-  },
-  {
-    value: "logs:tokens:view",
-    label: "View Logging Tokens",
-    desc: "View logging ingest tokens",
-    group: "Logging",
-  },
-  {
-    value: "logs:tokens:create",
-    label: "Create Logging Tokens",
-    desc: "Create logging ingest tokens",
-    group: "Logging",
-  },
-  {
-    value: "logs:tokens:delete",
-    label: "Delete Logging Tokens",
-    desc: "Revoke logging ingest tokens",
+    value: "logs:tokens:manage",
+    label: "Manage Logging Tokens",
+    desc: "Issue and revoke logging ingest tokens",
     group: "Logging",
   },
   {
@@ -471,19 +386,7 @@ export const INFRASTRUCTURE_TOKEN_SCOPES = [
   {
     value: "logs:schemas:edit",
     label: "Edit Logging Schemas",
-    desc: "Edit reusable logging schemas",
-    group: "Logging",
-  },
-  {
-    value: "logs:schemas:delete",
-    label: "Delete Logging Schemas",
-    desc: "Delete reusable logging schemas",
-    group: "Logging",
-  },
-  {
-    value: "logs:schemas:folders:manage",
-    label: "Manage Logging Schema Folders",
-    desc: "Create, reorder, and remove logging schema folders",
+    desc: "Edit and delete reusable logging schemas and manage their folders",
     group: "Logging",
   },
   {

@@ -79,11 +79,11 @@ export class HostingFirewallService {
       .where(eq(hostingNodeBindings.resourceId, resourceId));
     if (!bound.length) fail('The VM is no longer bound to an Opfield node');
     for (const node of bound) {
-      assertHostingScope(user.scopes, 'nodes:details', node.id);
-      assertHostingScope(user.scopes, edit ? 'nodes:firewall:manage' : 'nodes:firewall:view', node.id);
+      assertHostingScope(user.scopes, edit ? 'nodes:manage' : 'nodes:details', node.id);
       if (edit && node.status === 'pending') fail('Wait for node provisioning to finish');
     }
-    const connector = await this.connectors.get(resource.connectorId, user, true);
+    // The node scopes decide; the hosting account itself (integrations:hosting:view) is not needed.
+    const connector = await this.connectors.get(resource.connectorId, undefined, true);
     const settings = this.connectors.settings(connector);
     if (settings.resourceIds.length && !settings.resourceIds.includes(resource.remoteId))
       fail('VM is outside the connector resource scope');
@@ -117,7 +117,7 @@ export class HostingFirewallService {
       resource.id
     );
     const canEdit = bound.every(
-      (node) => node.status !== 'pending' && hasScope(user.scopes, `nodes:firewall:manage:${node.id}`)
+      (node) => node.status !== 'pending' && hasScope(user.scopes, `nodes:manage:${node.id}`)
     );
     if (cached?.data.connectorRevision === connector.updatedAt.toISOString()) {
       const { connectorRevision: _, ...view } = cached.data;

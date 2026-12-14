@@ -111,7 +111,7 @@ export function ProxyHostDetail({
   );
   const canViewAdvancedConfig = !!id && hasScope(`proxy:advanced:${id}`);
   const canViewRawConfig = !!id && hasScope(`proxy:raw:read:${id}`);
-  const canWriteRawConfig = !!id && hasScope(`proxy:raw:write:${id}`);
+  const canWriteRawConfig = !!id && hasScope(`proxy:advanced:${id}`);
   const canEditProxyHost = !!id && (hasScope("proxy:edit") || hasScope(`proxy:edit:${id}`));
   const canDeleteProxyHost = !!id && (hasScope("proxy:delete") || hasScope(`proxy:delete:${id}`));
   const [host, setHost] = useState<ProxyHost | null>(null);

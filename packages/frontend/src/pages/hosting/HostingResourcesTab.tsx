@@ -101,8 +101,9 @@ function latest(
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ?? null
   );
 }
-function scopeAction(action: HostingAction): "power" | "resize" | "delete" | "recover" {
-  return action === "start" || action === "shutdown" || action === "reboot" ? "power" : action;
+/** Deleting a VM has its own scope; power, resize and recovery are VM management. */
+function scopeAction(action: HostingAction): "manage" | "delete" {
+  return action === "delete" ? "delete" : "manage";
 }
 function menuItem(
   action: string,
@@ -195,7 +196,7 @@ export function HostingResourcesTab({
   onInstall,
   onChanged,
 }: HostingResourcesTabProps) {
-  const { hasScope, hasScopedAccess } = useAuthStore();
+  const { hasScope } = useAuthStore();
   const [localOperations, setLocalOperations] = useState<Record<string, HostingOperation>>({});
   const [pending, setPending] = useState<string | null>(null);
   // A 202 only queued the operation: its outcome is shown when the refreshed list says it ended.
@@ -401,8 +402,6 @@ export function HostingResourcesTab({
           resource.nodes.length === 0 &&
           connector.enabled &&
           hasScope(`hosting:resources:create:${connector.id}`) &&
-          hasScopedAccess("nodes:create") &&
-          hasScope(`hosting:resources:recover:${resource.id}`) &&
           (resource.capabilities.bootstrap?.available === true || hasScope("integrations:ssh:use"));
         const canReconcile = currentOperation?.phase === "unknown";
         const canRetry =
@@ -411,7 +410,7 @@ export function HostingResourcesTab({
           currentOperation?.phase === "failed" &&
           !!currentOperation.nodeId &&
           ["create", "install"].includes(currentOperation.action) &&
-          hasScope(`hosting:resources:recover:${resource.id}`) &&
+          hasScope(`hosting:resources:create:${connector.id}`) &&
           hasScope(`nodes:manage:${currentOperation.nodeId}`) &&
           (resource.capabilities.bootstrap.available ||
             currentOperation.result?.installKeyRetained === true ||

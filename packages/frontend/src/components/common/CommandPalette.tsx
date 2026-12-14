@@ -715,8 +715,8 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         visible: hasAnyScope(
           "status-page:view",
           "housekeeping:view",
-          "housekeeping:run",
-          "housekeeping:configure"
+          "housekeeping:manage",
+          "housekeeping:manage"
         ),
       },
       {
@@ -728,8 +728,8 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         visible: hasAnyScope(
           "integrations:hosting:view",
           "integrations:hosting:manage",
-          "integrations:gitlab:view",
-          "integrations:gitlab:manage",
+          "integrations:git:view",
+          "integrations:git:manage",
           "integrations:cloudflare:view",
           "integrations:cloudflare:manage"
         ),
@@ -745,7 +745,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           hasAnyScope(
             "inference:providers:view",
             "inference:providers:manage",
-            "inference:models:manage",
+            "inference:providers:manage",
             "inference:limits:manage",
             "inference:usage:view"
           ),

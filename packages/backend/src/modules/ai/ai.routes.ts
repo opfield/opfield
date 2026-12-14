@@ -433,7 +433,7 @@ aiRoutes.get('/skills', requireScope('feat:ai:configure'), async (c) => {
   return c.json({ data: await skills.listAllForSettings() });
 });
 
-aiRoutes.post('/skills', requireScope('ai:skills:manage'), async (c) => {
+aiRoutes.post('/skills', requireScope('feat:ai:configure'), async (c) => {
   const body = AIUserSkillCreateSchema.safeParse(await c.req.json());
   if (!body.success) return c.json({ code: 'VALIDATION_ERROR', message: body.error.message }, 400);
   const skill = await new AISkillService(container.resolve(AISettingsService)).create(body.data);
@@ -448,7 +448,7 @@ aiRoutes.post('/skills', requireScope('ai:skills:manage'), async (c) => {
   return c.json({ data: skill }, 201);
 });
 
-aiRoutes.patch('/skills/:id', requireScope('ai:skills:manage'), async (c) => {
+aiRoutes.patch('/skills/:id', requireScope('feat:ai:configure'), async (c) => {
   const body = AIUserSkillUpdateSchema.safeParse(await c.req.json());
   if (!body.success) return c.json({ code: 'VALIDATION_ERROR', message: body.error.message }, 400);
   const skill = await new AISkillService(container.resolve(AISettingsService)).update(c.req.param('id'), body.data);
@@ -463,7 +463,7 @@ aiRoutes.patch('/skills/:id', requireScope('ai:skills:manage'), async (c) => {
   return c.json({ data: skill });
 });
 
-aiRoutes.delete('/skills/:id', requireScope('ai:skills:manage'), async (c) => {
+aiRoutes.delete('/skills/:id', requireScope('feat:ai:configure'), async (c) => {
   const skill = await new AISkillService(container.resolve(AISettingsService)).delete(c.req.param('id'));
   const user = c.get('user')!;
   await container.resolve(AuditService).log({

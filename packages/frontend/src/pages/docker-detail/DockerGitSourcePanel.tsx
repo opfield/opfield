@@ -1143,7 +1143,11 @@ export function DockerGitSourcePanel({
             description="Credentials used for unattended checkout."
             help="The saved Git provider connection Opfield uses to read the repository, resolve commits, receive webhooks, and download source code without an interactive login."
           >
-            <Badge variant="secondary">{source.provider} integration</Badge>
+            <Badge variant="secondary">
+              {source.connectorName
+                ? `${source.connectorName} (${source.provider})`
+                : `${source.provider} integration`}
+            </Badge>
           </SettingsControlRow>
           <SettingsControlRow
             title="Branch"

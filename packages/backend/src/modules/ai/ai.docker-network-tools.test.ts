@@ -19,7 +19,7 @@ describe('manage_docker_network', () => {
       getList: vi.fn().mockResolvedValue({ revision: 1, refreshStatus: 'ok', data: [COMPOSE_NETWORK] }),
     } as never);
     const docker = { removeNetwork: vi.fn() };
-    const user = { id: 'user-1', scopes: [`docker:networks:delete:${NODE}`] };
+    const user = { id: 'user-1', scopes: [`docker:networks:edit:${NODE}`] };
 
     await expect(
       manageDockerNetworkForAgent(docker as never, user as never, {

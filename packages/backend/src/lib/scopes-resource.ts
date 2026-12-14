@@ -20,32 +20,44 @@ export const FOLDER_CREATION_SCOPES = [
 ] as const;
 
 /**
- * Folder-tree management scopes that take a folder qualifier: `<scope>:folder/<id>` manages the folder's
- * subfolders and the placement of items in them, never the folder itself or the top level. A Docker folder grant
- * covers the subtree in that folder's own Docker list. Hosting snapshot folders are not listed: they are qualified
- * by their hosting resource.
+ * The scope that manages each section's folder tree, taking a folder qualifier: `<scope>:folder/<id>` manages the
+ * folder's subfolders and the placement of items in them, never the folder itself or the top level. Most sections
+ * have no scope of their own for this: whoever edits the section manages its folders. A Docker folder grant covers
+ * the subtree in that folder's own Docker list. Hosting snapshot folders are not listed: they are qualified by their
+ * hosting resource.
  */
 export const FOLDER_MANAGE_SCOPES = [
-  'domains:folders:manage',
-  'proxy:folders:manage',
-  'ssl:cert:folders:manage',
-  'pki:ca:folders:manage',
+  'domains:edit',
+  'proxy:edit',
+  'ssl:cert:issue',
+  'pki:ca:edit',
   'pki:cert:folders:manage',
-  'pki:templates:folders:manage',
-  'proxy:templates:folders:manage',
-  'nodes:folders:manage',
-  'admin:users:folders:manage',
-  'admin:groups:folders:manage',
+  'pki:templates:edit',
+  'proxy:templates:manage',
+  'nodes:manage',
+  'admin:users',
+  'admin:groups',
   'docker:folders:manage',
-  'storage:folders:manage',
-  'databases:folders:manage',
-  'pages:folders:manage',
-  'logs:environments:folders:manage',
-  'logs:schemas:folders:manage',
-  'apps:folders:manage',
-  'notifications:alerts:folders:manage',
-  'notifications:webhooks:folders:manage',
-  'acl:folders:manage',
+  'storage:edit',
+  'databases:edit',
+  'pages:edit',
+  'logs:environments:edit',
+  'logs:schemas:edit',
+  'apps:edit',
+  'notifications:alerts:manage',
+  'notifications:webhooks:manage',
+  'acl:edit',
+] as const;
+
+/**
+ * Folder management scopes that manage nothing but folders: their folder grants cover subfolders only and never
+ * expand to the resources inside. `pki:templates:edit` takes a folder for folder management only; template edits
+ * themselves are not limited to a folder.
+ */
+export const FOLDER_TREE_ONLY_SCOPES = [
+  'pki:cert:folders:manage',
+  'pki:templates:edit',
+  'docker:folders:manage',
 ] as const;
 
 export const RESOURCE_SCOPABLE: readonly string[] = [
@@ -61,15 +73,11 @@ export const RESOURCE_SCOPABLE: readonly string[] = [
   ...GIT_SCOPABLE,
   'hosting:resources:view',
   'hosting:resources:create',
-  'hosting:resources:power',
-  'hosting:resources:resize',
+  'hosting:resources:manage',
   'hosting:snapshots:view',
-  'hosting:snapshots:create',
-  'hosting:snapshots:delete',
+  'hosting:snapshots:manage',
   'hosting:snapshots:restore',
-  'hosting:snapshots:folders:manage',
   'hosting:resources:delete',
-  'hosting:resources:recover',
   'hosting:billing:view',
   // PKI (CA qualifiers are CA IDs; certificate qualifiers are issuing CA IDs)
   'pki:ca:view',
@@ -80,7 +88,6 @@ export const RESOURCE_SCOPABLE: readonly string[] = [
   'pki:cert:issue',
   'pki:cert:revoke',
   'pki:cert:export',
-  'pki:cert:deploy',
   // Proxy
   'proxy:view',
   'proxy:edit',
@@ -89,7 +96,6 @@ export const RESOURCE_SCOPABLE: readonly string[] = [
   'proxy:unrestricted',
   'proxy:maintenance:bypass',
   'proxy:raw:read',
-  'proxy:raw:write',
   'proxy:templates:view',
   'proxy:templates:manage',
   // Pages (all qualifiers are Page Project IDs)
@@ -97,13 +103,9 @@ export const RESOURCE_SCOPABLE: readonly string[] = [
   'pages:edit',
   'pages:delete',
   'pages:deploy',
-  'pages:deployments:manage',
-  'pages:tags:manage',
-  'pages:tokens:manage',
   // Domains
   'domains:view',
   'domains:edit',
-  'domains:delete',
   // SSL
   'ssl:cert:view',
   'ssl:cert:renew',
@@ -111,7 +113,6 @@ export const RESOURCE_SCOPABLE: readonly string[] = [
   // ACL
   'acl:view',
   'acl:edit',
-  'acl:delete',
   // Nodes
   'nodes:details',
   'nodes:manage',
@@ -120,11 +121,7 @@ export const RESOURCE_SCOPABLE: readonly string[] = [
   'nodes:console',
   'nodes:files:read',
   'nodes:files:write',
-  'nodes:rename',
   'nodes:delete',
-  'nodes:lock',
-  'nodes:firewall:view',
-  'nodes:firewall:manage',
   // Ingress groups (node folders only)
   'ingress:groups:view',
   'ingress:groups:manage',
@@ -145,11 +142,9 @@ export const RESOURCE_SCOPABLE: readonly string[] = [
   'docker:containers:console',
   'docker:containers:files:read',
   'docker:containers:files:write',
-  'docker:containers:export',
   'docker:containers:secrets',
   'docker:containers:webhooks',
   'docker:containers:mounts',
-  'docker:containers:migrate',
   'docker:availability:manage',
   // Docker Compose Projects
   'docker:compose:view',
@@ -164,23 +159,17 @@ export const RESOURCE_SCOPABLE: readonly string[] = [
   'docker:volumes:view',
   'docker:volumes:edit',
   'docker:volumes:delete',
-  'docker:volumes:export',
   'docker:volumes:files:read',
   'docker:volumes:files:write',
   // Docker networks
   'docker:networks:view',
   'docker:networks:edit',
-  'docker:networks:delete',
-  // Docker tasks
-  'docker:tasks',
-  'docker:tasks:manage',
   // Databases
   'databases:view',
   'storage:view',
   'storage:edit',
   'storage:delete',
   'storage:credentials:reveal',
-  'storage:credentials:use',
   'storage:iam',
   'storage:objects:read',
   'storage:objects:write',
@@ -189,7 +178,6 @@ export const RESOURCE_SCOPABLE: readonly string[] = [
   'databases:backups:manage',
   'databases:backups:run',
   'databases:backups:restore',
-  'nodes:backups:execute',
 
   'databases:edit',
   'databases:delete',
@@ -202,26 +190,22 @@ export const RESOURCE_SCOPABLE: readonly string[] = [
   // Logging
   'logs:environments:view',
   'logs:environments:edit',
-  'logs:environments:delete',
-  'logs:tokens:view',
-  'logs:tokens:create',
-  'logs:tokens:delete',
+  'logs:tokens:manage',
   'logs:schemas:view',
   'logs:schemas:edit',
-  'logs:schemas:delete',
   'logs:read',
   // Notifications: qualifiers are alert rule or webhook IDs (or their folders). Manage on a folder also creates there.
   'notifications:alerts:view',
   'notifications:alerts:manage',
   'notifications:webhooks:view',
   'notifications:webhooks:manage',
-  ...FOLDER_MANAGE_SCOPES,
+  ...FOLDER_TREE_ONLY_SCOPES,
 ];
 
 /**
  * Resource-scopable permissions that may target a resource folder.
  * Creation targets the destination folder; other actions target its contents.
- * Folder-management permissions remain separate from resource actions: their folder grants cover subfolders only.
+ * Folder-tree-only permissions (FOLDER_TREE_ONLY_SCOPES) never cover resources: their folder grants cover subfolders only.
  */
 export const FOLDER_SCOPABLE: readonly string[] = [
   'admin:users',
@@ -230,11 +214,9 @@ export const FOLDER_SCOPABLE: readonly string[] = [
   ...FOLDER_CREATION_SCOPES,
   'docker:networks:view',
   'docker:networks:edit',
-  'docker:networks:delete',
   'docker:volumes:view',
   'docker:volumes:edit',
   'docker:volumes:delete',
-  'docker:volumes:export',
   'docker:volumes:files:read',
   'docker:volumes:files:write',
   'docker:images:view',
@@ -250,18 +232,15 @@ export const FOLDER_SCOPABLE: readonly string[] = [
   'pki:cert:view',
   'pki:cert:revoke',
   'pki:cert:export',
-  'pki:cert:deploy',
   // Nginx templates
   'proxy:templates:view',
   'proxy:templates:manage',
   // Access lists
   'acl:view',
   'acl:edit',
-  'acl:delete',
   // Domains
   'domains:view',
   'domains:edit',
-  'domains:delete',
   // Ingress routes
   'proxy:view',
   'proxy:edit',
@@ -270,15 +249,11 @@ export const FOLDER_SCOPABLE: readonly string[] = [
   'proxy:unrestricted',
   'proxy:maintenance:bypass',
   'proxy:raw:read',
-  'proxy:raw:write',
   // Pages
   'pages:view',
   'pages:edit',
   'pages:delete',
   'pages:deploy',
-  'pages:deployments:manage',
-  'pages:tags:manage',
-  'pages:tokens:manage',
   // Nodes
   'nodes:details',
   'nodes:manage',
@@ -287,11 +262,7 @@ export const FOLDER_SCOPABLE: readonly string[] = [
   'nodes:console',
   'nodes:files:read',
   'nodes:files:write',
-  'nodes:rename',
   'nodes:delete',
-  'nodes:lock',
-  'nodes:firewall:view',
-  'nodes:firewall:manage',
   // Ingress groups live in node folders; a folder grant covers the groups in it and its subfolders.
   'ingress:groups:view',
   'ingress:groups:manage',
@@ -312,11 +283,9 @@ export const FOLDER_SCOPABLE: readonly string[] = [
   'docker:containers:console',
   'docker:containers:files:read',
   'docker:containers:files:write',
-  'docker:containers:export',
   'docker:containers:secrets',
   'docker:containers:webhooks',
   'docker:containers:mounts',
-  'docker:containers:migrate',
   'docker:availability:manage',
   // Docker Compose Projects
   'docker:compose:view',
@@ -328,7 +297,6 @@ export const FOLDER_SCOPABLE: readonly string[] = [
   'storage:edit',
   'storage:delete',
   'storage:credentials:reveal',
-  'storage:credentials:use',
   'storage:iam',
   'storage:objects:read',
   'storage:objects:write',
@@ -337,7 +305,6 @@ export const FOLDER_SCOPABLE: readonly string[] = [
   'databases:backups:manage',
   'databases:backups:run',
   'databases:backups:restore',
-  'nodes:backups:execute',
 
   'databases:edit',
   'databases:delete',
@@ -351,25 +318,21 @@ export const FOLDER_SCOPABLE: readonly string[] = [
   // environment ID, so their folder grants resolve through logging environment folders.
   'logs:environments:view',
   'logs:environments:edit',
-  'logs:environments:delete',
-  'logs:tokens:view',
-  'logs:tokens:create',
-  'logs:tokens:delete',
+  'logs:tokens:manage',
   'logs:schemas:view',
   'logs:schemas:edit',
-  'logs:schemas:delete',
   'logs:read',
   // Notifications: qualifiers are alert rule or webhook IDs (or their folders). Manage on a folder also creates there.
   'notifications:alerts:view',
   'notifications:alerts:manage',
   'notifications:webhooks:view',
   'notifications:webhooks:manage',
-  ...FOLDER_MANAGE_SCOPES,
+  ...FOLDER_TREE_ONLY_SCOPES,
 ];
 
 /** Folder-scopable permissions that accept only a folder qualifier (`folder/<id>`), never one resource or node. */
 export const FOLDER_ONLY_SCOPABLE: readonly string[] = [
   'ingress:groups:view',
   'ingress:groups:manage',
-  ...FOLDER_MANAGE_SCOPES,
+  ...FOLDER_TREE_ONLY_SCOPES,
 ];

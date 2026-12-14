@@ -35,7 +35,7 @@ const EMPTY_FORM: AIUserSkillInput = {
 
 export function AgentSkillsPanel() {
   const hasScope = useAuthStore((state) => state.hasScope);
-  const canManage = hasScope("ai:skills:manage");
+  const canManage = hasScope("feat:ai:configure");
   const [skills, setSkills] = useState<AIAgentSkill[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);

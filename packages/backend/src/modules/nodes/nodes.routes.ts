@@ -58,7 +58,7 @@ import { createNodeForActor, regenerateNodeEnrollmentTokenForActor, updateNodeFo
 import { NodeFolderService } from './node-folders.service.js';
 import { globalConfigWriteErrors } from './node-global-config.js';
 import { browserHostOpfield, enrollmentInstallation, managedConsoleHostOpfield } from './node-installer.js';
-import { DOCKER_LIST_FOLDER_BASES, NODE_LIST_FOLDER_BASES } from './node-list-access.js';
+import { BACKUP_EXECUTOR_SCOPES, DOCKER_LIST_FOLDER_BASES, NODE_LIST_FOLDER_BASES } from './node-list-access.js';
 import { daemonLogMatcher, nginxLogEntryKey, nginxLogMatcher, splitLogFilterList } from './node-log-filters.js';
 import { compactMonitoringHistorySnapshot, NodeMonitoringService } from './node-monitoring.service.js';
 import {
@@ -144,7 +144,6 @@ const RESOURCE_SCOPED_DOCKER_NODE_SCOPES = [
   'docker:containers:create',
   'docker:containers:manage',
   'docker:containers:console',
-  'docker:containers:migrate',
   'docker:containers:delete',
   'docker:containers:edit',
   'docker:containers:environment',
@@ -152,7 +151,6 @@ const RESOURCE_SCOPED_DOCKER_NODE_SCOPES = [
   'docker:containers:secrets',
   'docker:containers:files:read',
   'docker:containers:files:write',
-  'docker:containers:export',
   'docker:containers:webhooks',
   'docker:containers:mounts',
   'docker:images:view',
@@ -165,7 +163,6 @@ const RESOURCE_SCOPED_DOCKER_NODE_SCOPES = [
   'docker:volumes:files:write',
   'docker:networks:view',
   'docker:networks:create',
-  'docker:networks:delete',
   'docker:networks:edit',
 ] as const;
 
@@ -250,7 +247,7 @@ nodesRoutes.openapi(listNodesRoute, async (c) => {
   const query = NodeListQuerySchema.parse(c.req.query());
   const scopes = c.get('effectiveScopes') || [];
   const hasNodeDetails = hasScope(scopes, 'nodes:details');
-  const canManageFolders = hasScope(scopes, 'nodes:folders:manage');
+  const canManageFolders = hasScope(scopes, 'nodes:manage');
   const allowedNodeIds = getResourceScopedIds(scopes, 'nodes:details');
   const hasNodeFolderGrant = getFolderScopedIds(scopes, NODE_LIST_FOLDER_BASES).length > 0;
   const hasDockerFolderGrant =
@@ -266,9 +263,9 @@ nodesRoutes.openapi(listNodesRoute, async (c) => {
         ? ['databases:create', 'storage:create']
         : [];
   const isStatefulNodeQuery = query.type === 'databases' || query.type === 'storage';
-  const allowedBackupExecutorNodeIds = isStatefulNodeQuery ? getResourceScopedIds(scopes, 'nodes:backups:execute') : [];
-  const canListAllBackupExecutorNodes = isStatefulNodeQuery && hasScope(scopes, 'nodes:backups:execute');
-  const canListBackupExecutorNodes = canListAllBackupExecutorNodes || allowedBackupExecutorNodeIds.length > 0;
+  // Whoever schedules, runs or restores database backups picks the Storage node that runs them, among all of them.
+  const canListBackupExecutorNodes =
+    isStatefulNodeQuery && BACKUP_EXECUTOR_SCOPES.some((base) => hasScopeBase(scopes, base));
   const allowedIngressNodeIds = [
     ...new Set(
       creationBases.flatMap((base) =>
@@ -300,9 +297,9 @@ nodesRoutes.openapi(listNodesRoute, async (c) => {
     throw new AppError(403, 'FORBIDDEN', 'Missing permission for the requested node inventory', {
       requiredScopes: [
         'nodes:details',
-        'nodes:folders:manage',
+        'nodes:manage',
         ...creationBases,
-        ...(isStatefulNodeQuery ? ['nodes:backups:execute'] : []),
+        ...(isStatefulNodeQuery ? BACKUP_EXECUTOR_SCOPES : []),
         ...(query.type === 'docker' ? RESOURCE_SCOPED_DOCKER_NODE_SCOPES : []),
       ],
       scopeMatch: 'any',
@@ -311,16 +308,12 @@ nodesRoutes.openapi(listNodesRoute, async (c) => {
   const scopedNodeIds =
     query.type === 'docker' && !canListAllDockerNodes
       ? [...new Set([...allowedNodeIds, ...allowedDockerNodeIds])]
-      : creationBases.length > 0 && !canListAllIngressNodes && !canListAllBackupExecutorNodes
-        ? [...new Set([...allowedNodeIds, ...allowedIngressNodeIds, ...allowedBackupExecutorNodeIds])]
+      : creationBases.length > 0 && !canListAllIngressNodes && !canListBackupExecutorNodes
+        ? [...new Set([...allowedNodeIds, ...allowedIngressNodeIds])]
         : allowedNodeIds;
   const result = await service.list(
     query,
-    hasNodeDetails ||
-      canManageFolders ||
-      canListAllDockerNodes ||
-      canListAllIngressNodes ||
-      canListAllBackupExecutorNodes
+    hasNodeDetails || canManageFolders || canListAllDockerNodes || canListAllIngressNodes || canListBackupExecutorNodes
       ? undefined
       : { allowedIds: scopedNodeIds }
   );
@@ -341,23 +334,18 @@ nodesRoutes.openapi(listNodesRoute, async (c) => {
 nodesRoutes.openapi(listNodeFoldersRoute, async (c) => {
   const service = container.resolve(NodeFolderService);
   const scopes = c.get('effectiveScopes') || [];
-  const canManageFolders = hasScope(scopes, 'nodes:folders:manage');
+  const canManageFolders = hasScope(scopes, 'nodes:manage');
   const hasNodeDetails = hasScope(scopes, 'nodes:details');
   const hasGlobalCreate = hasScope(scopes, 'nodes:create');
   const allowedNodeIds = getResourceScopedIds(scopes, 'nodes:details');
-  const allowedFolderIds = getFolderScopedIds(scopes, [
-    'nodes:details',
-    'nodes:rename',
-    'nodes:create',
-    'nodes:folders:manage',
-  ]);
+  const allowedFolderIds = getFolderScopedIds(scopes, ['nodes:details', 'nodes:manage', 'nodes:create']);
   if (
-    !hasScopeBase(scopes, 'nodes:folders:manage') &&
+    !hasScopeBase(scopes, 'nodes:manage') &&
     !hasScopeBase(scopes, 'nodes:details') &&
     !hasScopeBase(scopes, 'nodes:create')
   ) {
     throw new AppError(403, 'FORBIDDEN', 'Missing required node details, create, or folder scope', {
-      requiredScopes: ['nodes:details', 'nodes:create', 'nodes:folders:manage'],
+      requiredScopes: ['nodes:details', 'nodes:create', 'nodes:manage'],
       scopeMatch: 'any',
     });
   }
@@ -369,51 +357,51 @@ nodesRoutes.openapi(listNodeFoldersRoute, async (c) => {
   return c.json({ data });
 });
 
-nodesRoutes.openapi({ ...createNodeFolderRoute, middleware: requireScopeBase('nodes:folders:manage') }, async (c) => {
+nodesRoutes.openapi({ ...createNodeFolderRoute, middleware: requireScopeBase('nodes:manage') }, async (c) => {
   const service = container.resolve(NodeFolderService);
   const user = c.get('user')!;
   const input = CreateResourceFolderSchema.parse(await c.req.json());
-  assertFolderManage(c.get('effectiveScopes') ?? [], 'nodes:folders:manage', input.parentId ?? null);
+  assertFolderManage(c.get('effectiveScopes') ?? [], 'nodes:manage', input.parentId ?? null);
   const data = await service.createFolder(input, user.id);
   return c.json({ data }, 201);
 });
 
-nodesRoutes.openapi({ ...reorderNodeFoldersRoute, middleware: requireScopeBase('nodes:folders:manage') }, async (c) => {
+nodesRoutes.openapi({ ...reorderNodeFoldersRoute, middleware: requireScopeBase('nodes:manage') }, async (c) => {
   const service = container.resolve(NodeFolderService);
   const input = ReorderResourceFoldersSchema.parse(await c.req.json());
   await assertFolderManageForFolders(
     service,
     c.get('effectiveScopes') ?? [],
-    'nodes:folders:manage',
+    'nodes:manage',
     input.items.map((item) => item.id)
   );
   await service.reorderFolders(input);
   return c.json({ success: true });
 });
 
-nodesRoutes.openapi({ ...moveNodesToFolderRoute, middleware: requireScopeBase('nodes:folders:manage') }, async (c) => {
+nodesRoutes.openapi({ ...moveNodesToFolderRoute, middleware: requireScopeBase('nodes:manage') }, async (c) => {
   const service = container.resolve(NodeFolderService);
   const user = c.get('user')!;
   const input = MoveResourcesToFolderSchema.parse(await c.req.json());
   const scopes = c.get('effectiveScopes') ?? [];
-  await assertFolderManageForResources(service, scopes, 'nodes:folders:manage', input.ids, input.folderId);
-  if (!input.ids.every((id) => hasScopeForResource(scopes, 'nodes:rename', id))) {
+  await assertFolderManageForResources(service, scopes, 'nodes:manage', input.ids, input.folderId);
+  if (!input.ids.every((id) => hasScopeForResource(scopes, 'nodes:manage', id))) {
     throw new AppError(403, 'FORBIDDEN', 'Missing node rename access for one or more move sources');
   }
-  if (!hasScopeForCreation(scopes, 'nodes:rename', input.folderId)) {
+  if (!hasScopeForCreation(scopes, 'nodes:manage', input.folderId)) {
     throw new AppError(403, 'FORBIDDEN', 'Missing node rename access for the move destination');
   }
   await service.moveResourcesToFolder(input, user.id);
   return c.json({ success: true });
 });
 
-nodesRoutes.openapi({ ...reorderNodesRoute, middleware: requireScopeBase('nodes:folders:manage') }, async (c) => {
+nodesRoutes.openapi({ ...reorderNodesRoute, middleware: requireScopeBase('nodes:manage') }, async (c) => {
   const service = container.resolve(NodeFolderService);
   const input = ReorderResourcesSchema.parse(await c.req.json());
   await assertFolderManageForResources(
     service,
     c.get('effectiveScopes') ?? [],
-    'nodes:folders:manage',
+    'nodes:manage',
     input.items.map((item) => item.id),
     undefined
   );
@@ -421,21 +409,16 @@ nodesRoutes.openapi({ ...reorderNodesRoute, middleware: requireScopeBase('nodes:
   return c.json({ success: true });
 });
 
-nodesRoutes.openapi({ ...updateNodeFolderRoute, middleware: requireScopeBase('nodes:folders:manage') }, async (c) => {
+nodesRoutes.openapi({ ...updateNodeFolderRoute, middleware: requireScopeBase('nodes:manage') }, async (c) => {
   const service = container.resolve(NodeFolderService);
   const user = c.get('user')!;
   const input = UpdateResourceFolderSchema.parse(await c.req.json());
-  await assertFolderManageForFolder(
-    service,
-    c.get('effectiveScopes') ?? [],
-    'nodes:folders:manage',
-    c.req.param('id')!
-  );
+  await assertFolderManageForFolder(service, c.get('effectiveScopes') ?? [], 'nodes:manage', c.req.param('id')!);
   const data = await service.updateFolder(c.req.param('id')!, input, user.id);
   return c.json({ data });
 });
 
-nodesRoutes.openapi({ ...moveNodeFolderRoute, middleware: requireScopeBase('nodes:folders:manage') }, async (c) => {
+nodesRoutes.openapi({ ...moveNodeFolderRoute, middleware: requireScopeBase('nodes:manage') }, async (c) => {
   const service = container.resolve(NodeFolderService);
   const user = c.get('user')!;
   const input = MoveResourceFolderSchema.parse(await c.req.json());
@@ -444,21 +427,16 @@ nodesRoutes.openapi({ ...moveNodeFolderRoute, middleware: requireScopeBase('node
     c.req.param('id')!,
     input,
     user.id,
-    { scopes, editScope: 'nodes:rename' },
-    { scopes, manageScope: 'nodes:folders:manage' }
+    { scopes, editScope: 'nodes:manage' },
+    { scopes, manageScope: 'nodes:manage' }
   );
   return c.json({ data });
 });
 
-nodesRoutes.openapi({ ...deleteNodeFolderRoute, middleware: requireScopeBase('nodes:folders:manage') }, async (c) => {
+nodesRoutes.openapi({ ...deleteNodeFolderRoute, middleware: requireScopeBase('nodes:manage') }, async (c) => {
   const service = container.resolve(NodeFolderService);
   const user = c.get('user')!;
-  await assertFolderManageForFolder(
-    service,
-    c.get('effectiveScopes') ?? [],
-    'nodes:folders:manage',
-    c.req.param('id')!
-  );
+  await assertFolderManageForFolder(service, c.get('effectiveScopes') ?? [], 'nodes:manage', c.req.param('id')!);
   await service.deleteFolder(c.req.param('id')!, user.id);
   return c.json({ success: true });
 });
@@ -675,7 +653,7 @@ nodesRoutes.openapi(updateNodeRoute, async (c) => {
 });
 
 nodesRoutes.openapi(
-  { ...updateNodeServiceCreationLockRoute, middleware: requireScopeForResource('nodes:lock', 'id') },
+  { ...updateNodeServiceCreationLockRoute, middleware: requireScopeForResource('nodes:manage', 'id') },
   async (c) => {
     const service = container.resolve(NodesService);
     const user = c.get('user')!;

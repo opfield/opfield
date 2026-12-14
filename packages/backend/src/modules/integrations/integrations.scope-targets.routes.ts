@@ -31,7 +31,7 @@ export function requestActor(c: RequestContext) {
 }
 
 /**
- * Scope picker access: `integrations:<provider>:view` on the connector or anything in it (results are filtered),
+ * Scope picker access: `integrations:git:view` on the connector or anything in it (results are filtered),
  * and a per-account request limit.
  */
 const requireScopeTargetAccess: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -45,7 +45,7 @@ const requireScopeTargetAccess: MiddlewareHandler<AppEnv> = async (c, next) => {
     provider,
     connectorId,
     operation: 'connector.scope_targets',
-    requiredScope: `integrations:${provider}:view`,
+    requiredScope: 'integrations:git:view',
     scopeTarget: 'within-connector',
   });
   // Searches and label lookups spend the connector's provider API budget: limit them per account.

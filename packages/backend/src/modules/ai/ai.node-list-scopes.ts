@@ -1,7 +1,11 @@
 import { getFolderScopedIds } from '@/lib/folder-scopes.js';
-import { getResourceScopedIds, hasScope } from '@/lib/permissions.js';
+import { getResourceScopedIds, hasScope, hasScopeBase } from '@/lib/permissions.js';
 import { dockerScopedNodeIds } from '@/modules/docker/docker-access-resource.service.js';
-import { DOCKER_LIST_FOLDER_BASES, NODE_LIST_FOLDER_BASES } from '@/modules/nodes/node-list-access.js';
+import {
+  BACKUP_EXECUTOR_SCOPES,
+  DOCKER_LIST_FOLDER_BASES,
+  NODE_LIST_FOLDER_BASES,
+} from '@/modules/nodes/node-list-access.js';
 
 /** Broad Docker view scopes that list every Docker node, like GET /nodes?type=docker. */
 const BROAD_DOCKER_VIEW_SCOPES = [
@@ -31,7 +35,6 @@ const DOCKER_NODE_DISCOVERY_SCOPES = [
   'docker:containers:create',
   'docker:containers:manage',
   'docker:containers:console',
-  'docker:containers:migrate',
   'docker:containers:delete',
   'docker:containers:edit',
   'docker:containers:environment',
@@ -39,7 +42,6 @@ const DOCKER_NODE_DISCOVERY_SCOPES = [
   'docker:containers:secrets',
   'docker:containers:files:read',
   'docker:containers:files:write',
-  'docker:containers:export',
   'docker:containers:webhooks',
   'docker:containers:mounts',
   'docker:images:view',
@@ -52,7 +54,6 @@ const DOCKER_NODE_DISCOVERY_SCOPES = [
   'docker:volumes:files:write',
   'docker:networks:view',
   'docker:networks:create',
-  'docker:networks:delete',
   'docker:networks:edit',
 ] as const;
 
@@ -71,12 +72,12 @@ function creationBasesForNodeType(type: NodeListType | undefined): readonly stri
  */
 export const NODE_LIST_TOOL_SCOPES: readonly string[] = [
   'nodes:details',
-  'nodes:folders:manage',
+  'nodes:manage',
   'proxy:create',
   'pages:create',
   'databases:create',
   'storage:create',
-  'nodes:backups:execute',
+  ...BACKUP_EXECUTOR_SCOPES,
   ...DOCKER_NODE_DISCOVERY_SCOPES,
 ];
 
@@ -101,7 +102,7 @@ function hasFolderTargetGrant(scopes: readonly string[], base: string): boolean 
  */
 export function resolveNodeListAccess(scopes: string[], type: NodeListType | undefined): NodeListAccess {
   const hasNodeDetails = hasScope(scopes, 'nodes:details');
-  const canManageFolders = hasScope(scopes, 'nodes:folders:manage');
+  const canManageFolders = hasScope(scopes, 'nodes:manage');
   const allowedNodeIds = getResourceScopedIds(scopes, 'nodes:details');
   const hasNodeFolderGrant = getFolderScopedIds(scopes, NODE_LIST_FOLDER_BASES).length > 0;
   const hasDockerFolderGrant = type === 'docker' && getFolderScopedIds(scopes, DOCKER_LIST_FOLDER_BASES).length > 0;
@@ -115,9 +116,9 @@ export function resolveNodeListAccess(scopes: string[], type: NodeListType | und
 
   const creationBases = creationBasesForNodeType(type);
   const isStatefulNodeQuery = type === 'databases' || type === 'storage';
-  const allowedBackupExecutorNodeIds = isStatefulNodeQuery ? getResourceScopedIds(scopes, 'nodes:backups:execute') : [];
-  const canListAllBackupExecutorNodes = isStatefulNodeQuery && hasScope(scopes, 'nodes:backups:execute');
-  const canListBackupExecutorNodes = canListAllBackupExecutorNodes || allowedBackupExecutorNodeIds.length > 0;
+  // Whoever schedules, runs or restores database backups picks the Storage node that runs them, among all of them.
+  const canListBackupExecutorNodes =
+    isStatefulNodeQuery && BACKUP_EXECUTOR_SCOPES.some((base) => hasScopeBase(scopes, base));
   const allowedCreationNodeIds = [
     ...new Set(
       creationBases.flatMap((base) =>
@@ -151,9 +152,9 @@ export function resolveNodeListAccess(scopes: string[], type: NodeListType | und
       allowed: false,
       requiredScopes: [
         'nodes:details',
-        'nodes:folders:manage',
+        'nodes:manage',
         ...creationBases,
-        ...(isStatefulNodeQuery ? ['nodes:backups:execute'] : []),
+        ...(isStatefulNodeQuery ? BACKUP_EXECUTOR_SCOPES : []),
         ...(type === 'docker' ? DOCKER_NODE_DISCOVERY_SCOPES : []),
       ],
     };
@@ -164,12 +165,12 @@ export function resolveNodeListAccess(scopes: string[], type: NodeListType | und
     canManageFolders ||
     canListAllDockerNodes ||
     canListAllCreationNodes ||
-    canListAllBackupExecutorNodes;
+    canListBackupExecutorNodes;
   const scopedNodeIds =
     type === 'docker'
       ? [...new Set([...allowedNodeIds, ...allowedDockerNodeIds])]
       : creationBases.length > 0
-        ? [...new Set([...allowedNodeIds, ...allowedCreationNodeIds, ...allowedBackupExecutorNodeIds])]
+        ? [...new Set([...allowedNodeIds, ...allowedCreationNodeIds])]
         : allowedNodeIds;
   const compact =
     !hasNodeDetails &&

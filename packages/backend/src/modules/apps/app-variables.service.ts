@@ -208,7 +208,7 @@ export class AppVariablesService {
 
   /**
    * A Docker task of a container of this environment (the recreate "Save and recreate" started), so a manager follows
-   * it to its end without docker:tasks: { id, status (pending, running, succeeded, failed), progress, error,
+   * it to its end without docker:containers:view: { id, status (pending, running, succeeded, failed), progress, error,
    * completedAt }. 404 for a task of anything else.
    */
   async workloadTask(actor: AppActor, appId: string, environmentId: string, taskId: string) {

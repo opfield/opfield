@@ -118,7 +118,7 @@ export function AppsList() {
   const navigate = useNavigate();
   const canCreate = useAuthStore((state) => state.hasScopedAccess("apps:create"));
   const canEdit = useAuthStore((state) => state.hasScopedAccess("apps:edit"));
-  const canManageFolders = useCanManageSomeFolders("apps:folders:manage");
+  const canManageFolders = useCanManageSomeFolders("apps:edit");
   const [createFolderAction, setCreateFolderAction] = useState<(() => void) | null>(null);
   const [apps, setApps] = useState<AppSummary[]>(
     () => api.getCached<AppSummary[]>(APPS_LIST_CACHE_KEY) ?? []

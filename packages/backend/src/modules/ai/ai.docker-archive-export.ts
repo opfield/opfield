@@ -48,9 +48,9 @@ export async function prepareDockerArchiveExport(
   const nodeId = requiredToolString(args.nodeId, 'nodeId');
   if (kind === 'volume') {
     const volumeName = requiredToolString(args.volumeName, 'volumeName');
-    // GET /volumes/:name/export holds docker:volumes:export and requires a user-visible volume.
-    if (!hasDockerResourceScope(user.scopes, 'docker:volumes:export', nodeId, volumeName)) {
-      throw new AppError(403, 'FORBIDDEN', `Missing required scope: docker:volumes:export:${nodeId}/${volumeName}`);
+    // GET /volumes/:name/export holds docker:volumes:files:read and requires a user-visible volume.
+    if (!hasDockerResourceScope(user.scopes, 'docker:volumes:files:read', nodeId, volumeName)) {
+      throw new AppError(403, 'FORBIDDEN', `Missing required scope: docker:volumes:files:read:${nodeId}/${volumeName}`);
     }
     await dockerService.assertUserVolumeVisible(nodeId, volumeName);
     const filename = `${sanitizeFilename(volumeName)}.tar.gz`;
@@ -63,11 +63,11 @@ export async function prepareDockerArchiveExport(
   }
 
   const containerId = requiredToolString(args.containerId, 'containerId');
-  // GET /containers/:id/archive holds docker:containers:export for the container.
+  // GET /containers/:id/archive holds docker:containers:files:read for the container.
   const inspected = await ensureDockerContainerScopes(
     dockerService,
     user,
-    ['docker:containers:export'],
+    ['docker:containers:files:read'],
     nodeId,
     containerId
   );
@@ -88,7 +88,7 @@ export async function prepareDockerArchiveExport(
       nodeId,
       resourceId: String(inspected?.scopeResourceId ?? ''),
       scopes: [
-        'docker:containers:export',
+        'docker:containers:files:read',
         ...(query.imageMode === 'portable' ? ['docker:containers:files:read'] : []),
         ...(query.includeEnvironment ? ['docker:containers:environment'] : []),
         ...(query.includeSecrets ? ['docker:containers:secrets'] : []),
@@ -113,5 +113,5 @@ export async function prepareDockerArchiveExport(
 export function holdsDockerArchiveExportAccess(user: User, access: DockerArchiveExportAccess): boolean {
   return access.kind === 'container'
     ? access.scopes.every((scope) => hasDockerResourceScope(user.scopes, scope, access.nodeId, access.resourceId))
-    : hasDockerResourceScope(user.scopes, 'docker:volumes:export', access.nodeId, access.volumeName);
+    : hasDockerResourceScope(user.scopes, 'docker:volumes:files:read', access.nodeId, access.volumeName);
 }

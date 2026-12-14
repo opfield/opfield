@@ -43,7 +43,7 @@ webhookRoutes.use('*', authMiddleware);
 registerResourceFolderRoutes(webhookRoutes, {
   docs: notificationWebhookFolderRouteDocs,
   service: () => container.resolve(NotificationWebhookFolderService),
-  manageScope: 'notifications:webhooks:folders:manage',
+  manageScope: 'notifications:webhooks:manage',
   viewScope: 'notifications:webhooks:view',
   listScopes: ['notifications:webhooks:manage'],
   folderGrantScopes: ['notifications:webhooks:view', 'notifications:webhooks:manage'],

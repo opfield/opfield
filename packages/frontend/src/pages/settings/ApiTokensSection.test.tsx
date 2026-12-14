@@ -166,19 +166,15 @@ describe("token internal registry access", () => {
 });
 
 describe("token scopes", () => {
-  it("asks Opfield to store exactly the counted scopes, so a Git Use line reopens as Use", async () => {
+  it("reopens a stored Git Use line as Use", async () => {
     const connector = "0b8f2a8e-6f1c-4a57-9a51-3f9d7f1b2c01";
     const use = [
-      `integrations:github:use:${connector}/repo/7`,
-      `integrations:github:view:${connector}/repo/7`,
+      `integrations:git:use:${connector}/repo/7`,
+      `integrations:git:view:${connector}/repo/7`,
     ];
     const owner = {
       id: "user-1",
-      scopes: [
-        "integrations:github:view",
-        "integrations:github:use",
-        "integrations:github:repo:read",
-      ],
+      scopes: ["integrations:git:view", "integrations:git:use", "integrations:git:repo:read"],
     } as User;
     api.listTokens.mockResolvedValue([{ ...pullToken, scopes: use, registryAccess: {} }]);
     render(

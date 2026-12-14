@@ -61,20 +61,22 @@ describe('proxy route reference access', () => {
     expect(db.select).not.toHaveBeenCalled();
   });
 
-  it('requires pki:cert:deploy on the certificate or its issuing CA, not key export', async () => {
+  it('requires pki:cert:view on the certificate or its issuing CA, not key export', async () => {
     const attach = (scopes: string[], rows: unknown[] = [activeServerCert]) =>
       assertProxyReferenceAccess(dbReturning(rows), scopes, { internalCertificateId: CERT_ID });
-    const denied = { statusCode: 403, details: { requiredScope: `pki:cert:deploy:${CERT_ID}` } };
-    await expect(attach(['pki:cert:view'])).rejects.toMatchObject(denied);
-    await expect(attach([`pki:cert:deploy:${OTHER_CA_ID}`])).rejects.toMatchObject(denied);
-    await expect(attach([`pki:cert:deploy:${CERT_ID}`])).resolves.toBeUndefined();
-    await expect(attach([`pki:cert:deploy:${CA_ID}`])).resolves.toBeUndefined();
-    await expect(attach(['pki:cert:deploy'])).resolves.toBeUndefined();
-    // Export covers deployment, so existing grants keep working.
+    const denied = { statusCode: 403, details: { requiredScope: `pki:cert:view:${CERT_ID}` } };
+    await expect(attach(['pki:cert:issue'])).rejects.toMatchObject(denied);
+    await expect(attach([`pki:cert:view:${OTHER_CA_ID}`])).rejects.toMatchObject(denied);
+    // The retired deploy name grants nothing by itself; migration 0294 stored pki:cert:view next to it.
+    await expect(attach([`pki:cert:deploy:${CERT_ID}`])).rejects.toMatchObject(denied);
+    await expect(attach([`pki:cert:view:${CERT_ID}`])).resolves.toBeUndefined();
+    await expect(attach([`pki:cert:view:${CA_ID}`])).resolves.toBeUndefined();
+    await expect(attach(['pki:cert:view'])).resolves.toBeUndefined();
+    // Export implies view, so existing grants keep working.
     await expect(attach([`pki:cert:export:${CERT_ID}`])).resolves.toBeUndefined();
     // A caller without the scope cannot tell a missing certificate from a forbidden one.
-    await expect(attach(['pki:cert:view'], [])).rejects.toMatchObject(denied);
-    await expect(attach(['pki:cert:deploy'], [])).rejects.toMatchObject({
+    await expect(attach(['pki:cert:issue'], [])).rejects.toMatchObject(denied);
+    await expect(attach(['pki:cert:view'], [])).rejects.toMatchObject({
       statusCode: 400,
       code: 'INTERNAL_CERTIFICATE_NOT_FOUND',
     });

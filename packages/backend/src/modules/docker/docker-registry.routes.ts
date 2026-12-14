@@ -100,7 +100,7 @@ export function registerRegistryRoutes(router: OpenAPIHono<AppEnv>) {
   });
 
   // Delete registry
-  router.openapi({ ...deleteRegistryRoute, middleware: requireScope('docker:registries:delete') }, async (c) => {
+  router.openapi({ ...deleteRegistryRoute, middleware: requireScope('docker:registries:edit') }, async (c) => {
     const service = container.resolve(DockerRegistryService);
     const id = c.req.param('id')!;
     const user = c.get('user')!;

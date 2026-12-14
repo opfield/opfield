@@ -20,21 +20,17 @@ export type SettingsTab = (typeof SETTINGS_TABS)[number];
 const INTEGRATION_SCOPES = [
   "integrations:hosting:view",
   "integrations:hosting:manage",
-  "integrations:gitlab:view",
-  "integrations:gitlab:manage",
-  "integrations:cloudflare:view",
-  "integrations:cloudflare:manage",
-  "integrations:github:view",
-  "integrations:github:manage",
   "integrations:git:view",
   "integrations:git:manage",
+  "integrations:cloudflare:view",
+  "integrations:cloudflare:manage",
   "integrations:ssh:view",
   "integrations:ssh:manage",
 ] as const;
 
 const INFERENCE_SCOPES = [
   "inference:providers:view",
-  "inference:models:manage",
+  "inference:providers:manage",
   "inference:limits:manage",
   "inference:usage:view",
 ] as const;
@@ -54,8 +50,8 @@ export function settingsAccess(scopes: readonly string[], inferenceEnabled: bool
     canViewOpfieldSettings,
     canEditOpfieldSettings: has("settings:opfield:edit"),
     canViewHousekeeping,
-    canRunHousekeeping: has("housekeeping:run"),
-    canConfigureHousekeeping: has("housekeeping:configure"),
+    canRunHousekeeping: has("housekeeping:manage"),
+    canConfigureHousekeeping: has("housekeeping:manage"),
     canConfigAI: has("feat:ai:configure"),
     canConfigInference: inferenceEnabled && INFERENCE_SCOPES.some(has),
     canManageRegistries,

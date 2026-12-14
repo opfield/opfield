@@ -23,6 +23,7 @@ import {
 } from "@/types";
 import {
   FOLDER_CREATION_SCOPES,
+  FOLDER_MANAGE_SCOPES,
   GIT_CONNECTOR_SCOPES,
   GIT_TARGET_SCOPES,
 } from "@/types/scope-resource-restrictions";
@@ -876,7 +877,7 @@ export async function loadFolderFamily(family: FolderFamily): Promise<FolderOpti
   );
   const managePermission = family.startsWith("docker")
     ? "docker:folders:manage"
-    : permission?.replace(/:(view|details)$/, ":folders:manage");
+    : FOLDER_MANAGE_SCOPES.find((scope) => folderFamilyForScope(scope) === family);
   if (
     permission &&
     ![permission, createPermission, managePermission].some(

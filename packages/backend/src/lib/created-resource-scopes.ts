@@ -54,16 +54,9 @@ export function createdResourceScopes(family: CreatedResourceFamily, resourceId:
   if (family === 'admin:users' || family === 'admin:groups') return [`${family}:${resourceId}`];
   if (family === 'docker:containers') bases.push('docker:availability:manage');
   if (family === 'ssl:cert') bases.push('ssl:cert:issue');
-  if (family === 'logs:environments')
-    bases.push('logs:read', 'logs:tokens:view', 'logs:tokens:create', 'logs:tokens:delete');
+  if (family === 'logs:environments') bases.push('logs:read', 'logs:environments:view', 'logs:tokens:manage');
   if (family === 'hosting:resources')
-    bases.push(
-      'hosting:snapshots:view',
-      'hosting:snapshots:create',
-      'hosting:snapshots:delete',
-      'hosting:snapshots:restore',
-      'hosting:snapshots:folders:manage'
-    );
+    bases.push('hosting:snapshots:view', 'hosting:snapshots:manage', 'hosting:snapshots:restore');
   return [...new Set(bases)].map((base) => `${base}:${resourceId}`);
 }
 

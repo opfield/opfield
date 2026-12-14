@@ -49,10 +49,10 @@ function requireFolderListAccess(scopes: string[]) {
   if (
     !hasScopeBase(scopes, 'proxy:view') &&
     !hasScopeBase(scopes, 'proxy:create') &&
-    !hasScopeBase(scopes, 'proxy:folders:manage')
+    !hasScopeBase(scopes, 'proxy:edit')
   ) {
     throw new AppError(403, 'FORBIDDEN', 'Missing required route view, create, or folder scope', {
-      requiredScopes: ['proxy:view', 'proxy:create', 'proxy:folders:manage'],
+      requiredScopes: ['proxy:view', 'proxy:create', 'proxy:edit'],
       scopeMatch: 'any',
     });
   }
@@ -65,7 +65,7 @@ folderRoutes.openapi(listProxyFoldersRoute, async (c) => {
   const folderService = container.resolve(FolderService);
   const scopes = c.get('effectiveScopes') || [];
   requireFolderListAccess(scopes);
-  const canManageFolders = hasScope(scopes, 'proxy:folders:manage');
+  const canManageFolders = hasScope(scopes, 'proxy:edit');
   const hasGlobalView = hasScope(scopes, 'proxy:view');
   const hasGlobalCreate = hasScope(scopes, 'proxy:create');
   const tree = await folderService.getFolderTree(
@@ -73,12 +73,7 @@ folderRoutes.openapi(listProxyFoldersRoute, async (c) => {
       ? { includeAllFolders: true }
       : {
           allowedHostIds: getResourceScopedIds(scopes, 'proxy:view'),
-          allowedFolderIds: getFolderScopedIds(scopes, [
-            'proxy:view',
-            'proxy:edit',
-            'proxy:create',
-            'proxy:folders:manage',
-          ]),
+          allowedFolderIds: getFolderScopedIds(scopes, ['proxy:view', 'proxy:edit', 'proxy:create']),
         }
   );
   return c.json({
@@ -99,7 +94,7 @@ folderRoutes.openapi(groupedProxyHostsRoute, async (c) => {
   const query = GroupedHostsQuerySchema.parse(rawQuery);
   const scopes = c.get('effectiveScopes') || [];
   requireFolderListAccess(scopes);
-  const canManageFolders = hasScope(scopes, 'proxy:folders:manage');
+  const canManageFolders = hasScope(scopes, 'proxy:edit');
   // Folder-scoped grants keep their folders visible while they are still empty,
   // so a folder-only user sees where they can create or move routes.
   const result = await folderService.getGroupedHosts(
@@ -108,12 +103,7 @@ folderRoutes.openapi(groupedProxyHostsRoute, async (c) => {
       ? { includeAllFolders: canManageFolders }
       : {
           allowedHostIds: getResourceScopedIds(scopes, 'proxy:view'),
-          allowedFolderIds: getFolderScopedIds(scopes, [
-            'proxy:view',
-            'proxy:edit',
-            'proxy:create',
-            'proxy:folders:manage',
-          ]),
+          allowedFolderIds: getFolderScopedIds(scopes, ['proxy:view', 'proxy:edit', 'proxy:create']),
           includeAllFolders: canManageFolders,
         }
   );
@@ -131,24 +121,24 @@ folderRoutes.openapi(groupedProxyHostsRoute, async (c) => {
 // --- Static POST routes ---
 
 // Create folder
-folderRoutes.openapi({ ...createProxyFolderRoute, middleware: requireScopeBase('proxy:folders:manage') }, async (c) => {
+folderRoutes.openapi({ ...createProxyFolderRoute, middleware: requireScopeBase('proxy:edit') }, async (c) => {
   const folderService = container.resolve(FolderService);
   const user = c.get('user')!;
   const body = await c.req.json();
   const input = CreateFolderSchema.parse(body);
-  assertFolderManage(c.get('effectiveScopes') || [], 'proxy:folders:manage', input.parentId ?? null);
+  assertFolderManage(c.get('effectiveScopes') || [], 'proxy:edit', input.parentId ?? null);
   const folder = await folderService.createFolder(input, user.id);
   return c.json({ data: folder }, 201);
 });
 
 // Move hosts to folder
-folderRoutes.openapi({ ...moveProxyHostsRoute, middleware: requireScopeBase('proxy:folders:manage') }, async (c) => {
+folderRoutes.openapi({ ...moveProxyHostsRoute, middleware: requireScopeBase('proxy:edit') }, async (c) => {
   const folderService = container.resolve(FolderService);
   const user = c.get('user')!;
   const body = await c.req.json();
   const input = MoveHostsToFolderSchema.parse(body);
   const scopes = c.get('effectiveScopes') || [];
-  await assertFolderManageForResources(folderService, scopes, 'proxy:folders:manage', input.hostIds, input.folderId);
+  await assertFolderManageForResources(folderService, scopes, 'proxy:edit', input.hostIds, input.folderId);
   for (const hostId of input.hostIds) {
     if (!hasScope(scopes, `proxy:edit:${hostId}`)) {
       throw new AppError(403, 'FORBIDDEN', `Missing required scope: proxy:edit:${hostId}`);
@@ -164,25 +154,22 @@ folderRoutes.openapi({ ...moveProxyHostsRoute, middleware: requireScopeBase('pro
 // --- Static PUT routes (before /:id) ---
 
 // Reorder folders
-folderRoutes.openapi(
-  { ...reorderProxyFoldersRoute, middleware: requireScopeBase('proxy:folders:manage') },
-  async (c) => {
-    const folderService = container.resolve(FolderService);
-    const body = await c.req.json();
-    const input = ReorderFoldersSchema.parse(body);
-    await assertFolderManageForFolders(
-      folderService,
-      c.get('effectiveScopes') || [],
-      'proxy:folders:manage',
-      input.items.map((item) => item.id)
-    );
-    await folderService.reorderFolders(input);
-    return c.json({ success: true });
-  }
-);
+folderRoutes.openapi({ ...reorderProxyFoldersRoute, middleware: requireScopeBase('proxy:edit') }, async (c) => {
+  const folderService = container.resolve(FolderService);
+  const body = await c.req.json();
+  const input = ReorderFoldersSchema.parse(body);
+  await assertFolderManageForFolders(
+    folderService,
+    c.get('effectiveScopes') || [],
+    'proxy:edit',
+    input.items.map((item) => item.id)
+  );
+  await folderService.reorderFolders(input);
+  return c.json({ success: true });
+});
 
 // Reorder hosts within a folder
-folderRoutes.openapi({ ...reorderProxyHostsRoute, middleware: requireScopeBase('proxy:folders:manage') }, async (c) => {
+folderRoutes.openapi({ ...reorderProxyHostsRoute, middleware: requireScopeBase('proxy:edit') }, async (c) => {
   const folderService = container.resolve(FolderService);
   const body = await c.req.json();
   const input = ReorderHostsSchema.parse(body);
@@ -190,7 +177,7 @@ folderRoutes.openapi({ ...reorderProxyHostsRoute, middleware: requireScopeBase('
   await assertFolderManageForResources(
     folderService,
     scopes,
-    'proxy:folders:manage',
+    'proxy:edit',
     input.items.map((item) => item.id),
     undefined
   );
@@ -206,19 +193,19 @@ folderRoutes.openapi({ ...reorderProxyHostsRoute, middleware: requireScopeBase('
 // --- Parameterised routes last ---
 
 // Update folder / rename
-folderRoutes.openapi({ ...updateProxyFolderRoute, middleware: requireScopeBase('proxy:folders:manage') }, async (c) => {
+folderRoutes.openapi({ ...updateProxyFolderRoute, middleware: requireScopeBase('proxy:edit') }, async (c) => {
   const folderService = container.resolve(FolderService);
   const user = c.get('user')!;
   const id = c.req.param('id')!;
   const body = await c.req.json();
   const input = UpdateFolderSchema.parse(body);
-  await assertFolderManageForFolder(folderService, c.get('effectiveScopes') || [], 'proxy:folders:manage', id);
+  await assertFolderManageForFolder(folderService, c.get('effectiveScopes') || [], 'proxy:edit', id);
   const folder = await folderService.updateFolder(id, input, user.id);
   return c.json({ data: folder });
 });
 
 // Move folder to new parent
-folderRoutes.openapi({ ...moveProxyFolderRoute, middleware: requireScopeBase('proxy:folders:manage') }, async (c) => {
+folderRoutes.openapi({ ...moveProxyFolderRoute, middleware: requireScopeBase('proxy:edit') }, async (c) => {
   const folderService = container.resolve(FolderService);
   const user = c.get('user')!;
   const id = c.req.param('id')!;
@@ -230,17 +217,17 @@ folderRoutes.openapi({ ...moveProxyFolderRoute, middleware: requireScopeBase('pr
     input,
     user.id,
     { scopes, editScope: 'proxy:edit' },
-    { scopes, manageScope: 'proxy:folders:manage' }
+    { scopes, manageScope: 'proxy:edit' }
   );
   return c.json({ data: folder });
 });
 
 // Delete folder
-folderRoutes.openapi({ ...deleteProxyFolderRoute, middleware: requireScopeBase('proxy:folders:manage') }, async (c) => {
+folderRoutes.openapi({ ...deleteProxyFolderRoute, middleware: requireScopeBase('proxy:edit') }, async (c) => {
   const folderService = container.resolve(FolderService);
   const user = c.get('user')!;
   const id = c.req.param('id')!;
-  await assertFolderManageForFolder(folderService, c.get('effectiveScopes') || [], 'proxy:folders:manage', id);
+  await assertFolderManageForFolder(folderService, c.get('effectiveScopes') || [], 'proxy:edit', id);
   await folderService.deleteFolder(id, user.id);
   return c.body(null, 204);
 });

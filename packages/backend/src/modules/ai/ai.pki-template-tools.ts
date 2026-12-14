@@ -67,7 +67,7 @@ export async function executePkiTemplateTool(
       return context.templatesService.createTemplate(input, user.id);
     }
     case 'delete_template':
-      context.ensureToolScope(user, 'pki:templates:delete');
+      context.ensureToolScope(user, 'pki:templates:edit');
       await context.templatesService.deleteTemplate(a.templateId);
       return { success: true };
     case 'manage_template':

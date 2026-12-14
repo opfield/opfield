@@ -469,9 +469,9 @@ export function preparePkiLists() {
       ...state.user,
       scopes: [
         ...state.user.scopes,
-        "pki:ca:folders:manage",
+        "pki:ca:edit",
         "pki:cert:folders:manage",
-        "pki:templates:folders:manage",
+        "pki:templates:edit",
       ],
     },
   }));

@@ -75,16 +75,16 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(NodeFolderService),
         viewScope: 'nodes:details',
-        manageScope: 'nodes:folders:manage',
-        moveEditScope: 'nodes:rename',
-        resourceMoveScope: 'nodes:rename',
+        manageScope: 'nodes:manage',
+        moveEditScope: 'nodes:manage',
+        resourceMoveScope: 'nodes:manage',
         createScope: 'nodes:create',
       };
     case 'databases':
       return {
         service: container.resolve(DatabaseFolderService),
         viewScope: 'databases:view',
-        manageScope: 'databases:folders:manage',
+        manageScope: 'databases:edit',
         moveEditScope: 'databases:edit',
         resourceMoveScope: 'databases:edit',
         createScope: 'databases:create',
@@ -93,7 +93,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(ObjectStorageFolderService),
         viewScope: 'storage:view',
-        manageScope: 'storage:folders:manage',
+        manageScope: 'storage:edit',
         moveEditScope: 'storage:edit',
         resourceMoveScope: 'storage:edit',
         createScope: 'storage:create',
@@ -102,7 +102,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(DomainFolderService),
         viewScope: 'domains:view',
-        manageScope: 'domains:folders:manage',
+        manageScope: 'domains:edit',
         moveEditScope: 'domains:edit',
         resourceMoveScope: 'domains:edit',
         createScope: 'domains:create',
@@ -111,7 +111,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(SSLCertificateFolderService),
         viewScope: 'ssl:cert:view',
-        manageScope: 'ssl:cert:folders:manage',
+        manageScope: 'ssl:cert:issue',
         moveEditScope: 'ssl:cert:issue',
         resourceMoveScope: 'ssl:cert:issue',
         createScope: 'ssl:cert:issue',
@@ -120,7 +120,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(LoggingEnvironmentFolderService),
         viewScope: 'logs:environments:view',
-        manageScope: 'logs:environments:folders:manage',
+        manageScope: 'logs:environments:edit',
         moveEditScope: 'logs:environments:edit',
         resourceMoveScope: 'logs:environments:edit',
         createScope: 'logs:environments:create',
@@ -129,7 +129,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(LoggingSchemaFolderService),
         viewScope: 'logs:schemas:view',
-        manageScope: 'logs:schemas:folders:manage',
+        manageScope: 'logs:schemas:edit',
         moveEditScope: 'logs:schemas:edit',
         resourceMoveScope: 'logs:schemas:edit',
         createScope: 'logs:schemas:create',
@@ -138,7 +138,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(AdminUserFolderService),
         viewScope: 'admin:users',
-        manageScope: 'admin:users:folders:manage',
+        manageScope: 'admin:users',
         moveEditScope: 'admin:users',
         resourceMoveScope: 'admin:users',
         reorderItemScope: 'admin:users',
@@ -147,7 +147,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(PermissionGroupFolderService),
         viewScope: 'admin:groups',
-        manageScope: 'admin:groups:folders:manage',
+        manageScope: 'admin:groups',
         moveEditScope: 'admin:groups',
         resourceMoveScope: 'admin:groups',
         reorderItemScope: 'admin:groups',
@@ -156,7 +156,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(PageProjectFolderService),
         viewScope: 'pages:view',
-        manageScope: 'pages:folders:manage',
+        manageScope: 'pages:edit',
         moveEditScope: 'pages:edit',
         resourceMoveScope: 'pages:edit',
         createScope: 'pages:create',
@@ -168,7 +168,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(AppListFolderService),
         viewScope: 'apps:view',
-        manageScope: 'apps:folders:manage',
+        manageScope: 'apps:edit',
         listScopes: ['apps:create'],
         moveEditScope: 'apps:edit',
         resourceMoveScope: 'apps:edit',
@@ -187,7 +187,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(CAFolderService),
         viewScope: 'pki:ca:view',
-        manageScope: 'pki:ca:folders:manage',
+        manageScope: 'pki:ca:edit',
         listScopes: ['pki:cert:issue'],
         moveEditScope: 'pki:ca:edit',
         resourceMoveScope: 'pki:ca:edit',
@@ -215,7 +215,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(PkiTemplateFolderService),
         viewScope: 'pki:templates:view',
-        manageScope: 'pki:templates:folders:manage',
+        manageScope: 'pki:templates:edit',
         moveEditScope: 'pki:templates:edit',
         resourceMoveScope: 'pki:templates:edit',
         reorderItemScope: 'pki:templates:edit',
@@ -224,7 +224,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(NginxTemplateFolderService),
         viewScope: 'proxy:templates:view',
-        manageScope: 'proxy:templates:folders:manage',
+        manageScope: 'proxy:templates:manage',
         moveEditScope: 'proxy:templates:manage',
         resourceMoveScope: 'proxy:templates:manage',
         createScope: 'proxy:templates:manage',
@@ -234,7 +234,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(NotificationAlertRuleFolderService),
         viewScope: 'notifications:alerts:view',
-        manageScope: 'notifications:alerts:folders:manage',
+        manageScope: 'notifications:alerts:manage',
         moveEditScope: 'notifications:alerts:manage',
         resourceMoveScope: 'notifications:alerts:manage',
         createScope: 'notifications:alerts:manage',
@@ -244,7 +244,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(NotificationWebhookFolderService),
         viewScope: 'notifications:webhooks:view',
-        manageScope: 'notifications:webhooks:folders:manage',
+        manageScope: 'notifications:webhooks:manage',
         moveEditScope: 'notifications:webhooks:manage',
         resourceMoveScope: 'notifications:webhooks:manage',
         createScope: 'notifications:webhooks:manage',
@@ -254,7 +254,7 @@ export function genericFolderConfig(resourceType: GenericFolderResourceType): Ge
       return {
         service: container.resolve(AccessListFolderService),
         viewScope: 'acl:view',
-        manageScope: 'acl:folders:manage',
+        manageScope: 'acl:edit',
         listScopes: ['acl:create'],
         moveEditScope: 'acl:edit',
         resourceMoveScope: 'acl:edit',

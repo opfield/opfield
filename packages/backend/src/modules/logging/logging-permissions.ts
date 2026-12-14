@@ -2,30 +2,21 @@ import { getFolderScopedIds } from '@/lib/folder-scopes.js';
 import { getResourceScopedIds, hasScope, hasScopeBase, hasScopeForResource } from '@/lib/permissions.js';
 
 /** Scopes that let a caller look at logging resources; any resource or folder variant counts. */
-export const LOGGING_VIEW_SCOPE_BASES = [
-  'logs:environments:view',
-  'logs:schemas:view',
-  'logs:tokens:view',
-  'logs:read',
-] as const;
+export const LOGGING_VIEW_SCOPE_BASES = ['logs:environments:view', 'logs:schemas:view', 'logs:read'] as const;
 
 /** Folder grants that make a logging environment folder visible (and usable as a create destination). */
 export const LOGGING_ENVIRONMENT_FOLDER_SCOPE_BASES = [
   'logs:environments:view',
   'logs:environments:edit',
-  'logs:environments:delete',
   'logs:environments:create',
   'logs:read',
-  'logs:tokens:view',
-  'logs:tokens:create',
-  'logs:tokens:delete',
+  'logs:tokens:manage',
 ] as const;
 
 /** Folder grants that make a logging schema folder visible (and usable as a create destination). */
 export const LOGGING_SCHEMA_FOLDER_SCOPE_BASES = [
   'logs:schemas:view',
   'logs:schemas:edit',
-  'logs:schemas:delete',
   'logs:schemas:create',
 ] as const;
 

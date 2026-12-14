@@ -252,11 +252,11 @@ export class PkiTemplateFolderService extends FolderedResourceService {
     });
   }
 
-  /** Placing a new template in a folder needs pki:templates:folders:manage there (broadly or on the folder), like a move. */
+  /** Placing a new template in a folder needs pki:templates:edit there (broadly or on the folder), like a move. */
   async assertCreateFolder(scopes: readonly string[], folderId: string | null | undefined) {
     if (!folderId) return;
-    if (!hasScopeForCreation(scopes, 'pki:templates:folders:manage', folderId)) {
-      throw new AppError(403, 'FORBIDDEN', 'Missing pki:templates:folders:manage for the destination folder');
+    if (!hasScopeForCreation(scopes, 'pki:templates:edit', folderId)) {
+      throw new AppError(403, 'FORBIDDEN', 'Missing pki:templates:edit for the destination folder');
     }
     await this.assertFolderExists(folderId);
   }

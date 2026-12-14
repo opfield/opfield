@@ -25,7 +25,7 @@ export const FOLDER_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: false,
     category: 'Folders',
-    requiredScope: 'nodes:folders:manage',
+    requiredScope: 'nodes:manage',
     invalidateStores: [],
   },
   {
@@ -79,7 +79,7 @@ export const FOLDER_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'Folders',
-    requiredScope: 'nodes:folders:manage',
+    requiredScope: 'nodes:manage',
     invalidateStores: ['folders'],
   },
 ];

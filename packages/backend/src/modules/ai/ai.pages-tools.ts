@@ -369,7 +369,7 @@ async function runManagePages(user: User, args: Record<string, unknown>) {
     return deployments().publicationLinks(deployment.id);
   }
   if (operation === 'deployment_pin') {
-    ensureResourceScope(user, 'pages:deployments:manage', projectId);
+    ensureResourceScope(user, 'pages:deploy', projectId);
     return container
       .resolve(PageRetentionService)
       .setPinned(
@@ -380,7 +380,7 @@ async function runManagePages(user: User, args: Record<string, unknown>) {
       );
   }
   if (operation === 'deployment_delete') {
-    ensureResourceScope(user, 'pages:deployments:manage', projectId);
+    ensureResourceScope(user, 'pages:deploy', projectId);
     await container
       .resolve(PageRetentionService)
       .deleteDeployment(projectId, requiredValue(deploymentId, 'deploymentId'), user.id);
@@ -393,13 +393,13 @@ async function runManagePages(user: User, args: Record<string, unknown>) {
   }
   const tag = optionalString(args.tag);
   if (operation === 'tag_move') {
-    ensureResourceScope(user, 'pages:tags:manage', projectId);
+    ensureResourceScope(user, 'pages:deploy', projectId);
     const parsed = PageTagParamSchema.parse({ projectId, tag: requiredValue(tag, 'tag') });
     const move = MovePageTagSchema.parse(args);
     return container.resolve(PagePublicationService).moveUserTag(projectId, parsed.tag, move.deploymentId, user.id);
   }
   if (operation === 'tag_delete') {
-    ensureResourceScope(user, 'pages:tags:manage', projectId);
+    ensureResourceScope(user, 'pages:deploy', projectId);
     const parsed = PageTagParamSchema.parse({ projectId, tag: requiredValue(tag, 'tag') });
     await container.resolve(PageTagService).delete(projectId, parsed.tag, user.id);
     return { success: true };
@@ -407,15 +407,15 @@ async function runManagePages(user: User, args: Record<string, unknown>) {
 
   const tokens = container.resolve(PageDeployTokenService);
   if (operation === 'token_list') {
-    ensureResourceScope(user, 'pages:tokens:manage', projectId);
+    ensureResourceScope(user, 'pages:edit', projectId);
     return tokens.list(projectId);
   }
   if (operation === 'token_create') {
-    ensureResourceScope(user, 'pages:tokens:manage', projectId);
+    ensureResourceScope(user, 'pages:edit', projectId);
     return tokens.create(projectId, CreatePageDeployTokenSchema.parse(args), user.id);
   }
   if (operation === 'token_revoke') {
-    ensureResourceScope(user, 'pages:tokens:manage', projectId);
+    ensureResourceScope(user, 'pages:edit', projectId);
     await tokens.revoke(projectId, requiredString(args.tokenId, 'tokenId'), user.id);
     return { success: true };
   }

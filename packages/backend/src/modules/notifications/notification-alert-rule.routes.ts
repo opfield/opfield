@@ -46,7 +46,7 @@ alertRuleRoutes.use('*', authMiddleware);
 registerResourceFolderRoutes(alertRuleRoutes, {
   docs: notificationAlertRuleFolderRouteDocs,
   service: () => container.resolve(NotificationAlertRuleFolderService),
-  manageScope: 'notifications:alerts:folders:manage',
+  manageScope: 'notifications:alerts:manage',
   viewScope: 'notifications:alerts:view',
   listScopes: ['notifications:alerts:manage'],
   folderGrantScopes: ['notifications:alerts:view', 'notifications:alerts:manage'],

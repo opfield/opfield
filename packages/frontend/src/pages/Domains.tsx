@@ -423,7 +423,7 @@ export function Domains() {
       );
     });
   }, [domains, search, statusFilter]);
-  const canManageFolders = useCanManageSomeFolders("domains:folders:manage");
+  const canManageFolders = useCanManageSomeFolders("domains:edit");
   const domainColumns: ResourceListColumn<Domain>[] = [
     {
       id: "domain",

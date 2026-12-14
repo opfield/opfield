@@ -90,20 +90,15 @@ domainRoutes.use('*', authMiddleware);
 domainRoutes.openapi(
   {
     ...listDomainFoldersRoute,
-    middleware: requireAnyScopeBase('domains:view', 'domains:folders:manage', 'domains:create'),
+    middleware: requireAnyScopeBase('domains:view', 'domains:edit', 'domains:create'),
   },
   async (c) => {
     const service = container.resolve(DomainFolderService);
     const scopes = c.get('effectiveScopes') || [];
-    const canManageFolders = hasScope(scopes, 'domains:folders:manage');
+    const canManageFolders = hasScope(scopes, 'domains:edit');
     const hasGlobalView = hasScope(scopes, 'domains:view');
     const hasGlobalCreate = hasScope(scopes, 'domains:create');
-    const allowedFolderIds = getFolderScopedIds(scopes, [
-      'domains:view',
-      'domains:edit',
-      'domains:create',
-      'domains:folders:manage',
-    ]);
+    const allowedFolderIds = getFolderScopedIds(scopes, ['domains:view', 'domains:edit', 'domains:create']);
     const data = await service.getFolderTree(
       canManageFolders || hasGlobalView || hasGlobalCreate
         ? { includeAllFolders: true }
@@ -113,60 +108,51 @@ domainRoutes.openapi(
   }
 );
 
-domainRoutes.openapi(
-  { ...createDomainFolderRoute, middleware: requireScopeBase('domains:folders:manage') },
-  async (c) => {
-    const service = container.resolve(DomainFolderService);
-    const user = c.get('user')!;
-    const input = CreateResourceFolderSchema.parse(await c.req.json());
-    assertFolderManage(c.get('effectiveScopes') ?? [], 'domains:folders:manage', input.parentId ?? null);
-    const data = await service.createFolder(input, user.id);
-    return c.json({ data }, 201);
-  }
-);
+domainRoutes.openapi({ ...createDomainFolderRoute, middleware: requireScopeBase('domains:edit') }, async (c) => {
+  const service = container.resolve(DomainFolderService);
+  const user = c.get('user')!;
+  const input = CreateResourceFolderSchema.parse(await c.req.json());
+  assertFolderManage(c.get('effectiveScopes') ?? [], 'domains:edit', input.parentId ?? null);
+  const data = await service.createFolder(input, user.id);
+  return c.json({ data }, 201);
+});
 
-domainRoutes.openapi(
-  { ...reorderDomainFoldersRoute, middleware: requireScopeBase('domains:folders:manage') },
-  async (c) => {
-    const service = container.resolve(DomainFolderService);
-    const input = ReorderResourceFoldersSchema.parse(await c.req.json());
-    await assertFolderManageForFolders(
-      service,
-      c.get('effectiveScopes') ?? [],
-      'domains:folders:manage',
-      input.items.map((item) => item.id)
-    );
-    await service.reorderFolders(input);
-    return c.json({ success: true });
-  }
-);
+domainRoutes.openapi({ ...reorderDomainFoldersRoute, middleware: requireScopeBase('domains:edit') }, async (c) => {
+  const service = container.resolve(DomainFolderService);
+  const input = ReorderResourceFoldersSchema.parse(await c.req.json());
+  await assertFolderManageForFolders(
+    service,
+    c.get('effectiveScopes') ?? [],
+    'domains:edit',
+    input.items.map((item) => item.id)
+  );
+  await service.reorderFolders(input);
+  return c.json({ success: true });
+});
 
-domainRoutes.openapi(
-  { ...moveDomainsToFolderRoute, middleware: requireScopeBase('domains:folders:manage') },
-  async (c) => {
-    const service = container.resolve(DomainFolderService);
-    const user = c.get('user')!;
-    const input = MoveResourcesToFolderSchema.parse(await c.req.json());
-    const scopes = c.get('effectiveScopes') ?? [];
-    await assertFolderManageForResources(service, scopes, 'domains:folders:manage', input.ids, input.folderId);
-    if (!input.ids.every((id) => hasScopeForResource(scopes, 'domains:edit', id))) {
-      throw new AppError(403, 'FORBIDDEN', 'Missing domain edit access for one or more move sources');
-    }
-    if (!hasScopeForCreation(scopes, 'domains:edit', input.folderId)) {
-      throw new AppError(403, 'FORBIDDEN', 'Missing domain edit access for the move destination');
-    }
-    await service.moveResourcesToFolder(input, user.id);
-    return c.json({ success: true });
+domainRoutes.openapi({ ...moveDomainsToFolderRoute, middleware: requireScopeBase('domains:edit') }, async (c) => {
+  const service = container.resolve(DomainFolderService);
+  const user = c.get('user')!;
+  const input = MoveResourcesToFolderSchema.parse(await c.req.json());
+  const scopes = c.get('effectiveScopes') ?? [];
+  await assertFolderManageForResources(service, scopes, 'domains:edit', input.ids, input.folderId);
+  if (!input.ids.every((id) => hasScopeForResource(scopes, 'domains:edit', id))) {
+    throw new AppError(403, 'FORBIDDEN', 'Missing domain edit access for one or more move sources');
   }
-);
+  if (!hasScopeForCreation(scopes, 'domains:edit', input.folderId)) {
+    throw new AppError(403, 'FORBIDDEN', 'Missing domain edit access for the move destination');
+  }
+  await service.moveResourcesToFolder(input, user.id);
+  return c.json({ success: true });
+});
 
-domainRoutes.openapi({ ...reorderDomainsRoute, middleware: requireScopeBase('domains:folders:manage') }, async (c) => {
+domainRoutes.openapi({ ...reorderDomainsRoute, middleware: requireScopeBase('domains:edit') }, async (c) => {
   const service = container.resolve(DomainFolderService);
   const input = ReorderResourcesSchema.parse(await c.req.json());
   await assertFolderManageForResources(
     service,
     c.get('effectiveScopes') ?? [],
-    'domains:folders:manage',
+    'domains:edit',
     input.items.map((item) => item.id),
     undefined
   );
@@ -174,56 +160,37 @@ domainRoutes.openapi({ ...reorderDomainsRoute, middleware: requireScopeBase('dom
   return c.json({ success: true });
 });
 
-domainRoutes.openapi(
-  { ...updateDomainFolderRoute, middleware: requireScopeBase('domains:folders:manage') },
-  async (c) => {
-    const service = container.resolve(DomainFolderService);
-    const user = c.get('user')!;
-    const input = UpdateResourceFolderSchema.parse(await c.req.json());
-    await assertFolderManageForFolder(
-      service,
-      c.get('effectiveScopes') ?? [],
-      'domains:folders:manage',
-      c.req.param('id')!
-    );
-    const data = await service.updateFolder(c.req.param('id')!, input, user.id);
-    return c.json({ data });
-  }
-);
+domainRoutes.openapi({ ...updateDomainFolderRoute, middleware: requireScopeBase('domains:edit') }, async (c) => {
+  const service = container.resolve(DomainFolderService);
+  const user = c.get('user')!;
+  const input = UpdateResourceFolderSchema.parse(await c.req.json());
+  await assertFolderManageForFolder(service, c.get('effectiveScopes') ?? [], 'domains:edit', c.req.param('id')!);
+  const data = await service.updateFolder(c.req.param('id')!, input, user.id);
+  return c.json({ data });
+});
 
-domainRoutes.openapi(
-  { ...moveDomainFolderRoute, middleware: requireScopeBase('domains:folders:manage') },
-  async (c) => {
-    const service = container.resolve(DomainFolderService);
-    const user = c.get('user')!;
-    const input = MoveResourceFolderSchema.parse(await c.req.json());
-    const scopes = c.get('effectiveScopes') ?? [];
-    const data = await service.moveFolder(
-      c.req.param('id')!,
-      input,
-      user.id,
-      { scopes, editScope: 'domains:edit' },
-      { scopes, manageScope: 'domains:folders:manage' }
-    );
-    return c.json({ data });
-  }
-);
+domainRoutes.openapi({ ...moveDomainFolderRoute, middleware: requireScopeBase('domains:edit') }, async (c) => {
+  const service = container.resolve(DomainFolderService);
+  const user = c.get('user')!;
+  const input = MoveResourceFolderSchema.parse(await c.req.json());
+  const scopes = c.get('effectiveScopes') ?? [];
+  const data = await service.moveFolder(
+    c.req.param('id')!,
+    input,
+    user.id,
+    { scopes, editScope: 'domains:edit' },
+    { scopes, manageScope: 'domains:edit' }
+  );
+  return c.json({ data });
+});
 
-domainRoutes.openapi(
-  { ...deleteDomainFolderRoute, middleware: requireScopeBase('domains:folders:manage') },
-  async (c) => {
-    const service = container.resolve(DomainFolderService);
-    const user = c.get('user')!;
-    await assertFolderManageForFolder(
-      service,
-      c.get('effectiveScopes') ?? [],
-      'domains:folders:manage',
-      c.req.param('id')!
-    );
-    await service.deleteFolder(c.req.param('id')!, user.id);
-    return c.json({ success: true });
-  }
-);
+domainRoutes.openapi({ ...deleteDomainFolderRoute, middleware: requireScopeBase('domains:edit') }, async (c) => {
+  const service = container.resolve(DomainFolderService);
+  const user = c.get('user')!;
+  await assertFolderManageForFolder(service, c.get('effectiveScopes') ?? [], 'domains:edit', c.req.param('id')!);
+  await service.deleteFolder(c.req.param('id')!, user.id);
+  return c.json({ success: true });
+});
 
 // List domains (paginated)
 domainRoutes.openapi({ ...listDomainsRoute, middleware: requireScopeBase('domains:view') }, async (c) => {
@@ -359,27 +326,24 @@ domainRoutes.openapi({ ...updateDomainRoute, middleware: requireScopeForResource
 });
 
 // Delete domain
-domainRoutes.openapi(
-  { ...deleteDomainRoute, middleware: requireScopeForResource('domains:delete', 'id') },
-  async (c) => {
-    const user = c.get('user')!;
-    const domainsService = container.resolve(DomainsService);
-    try {
-      const rawBody = await c.req.text();
-      const input = rawBody ? DeleteDomainSchema.parse(JSON.parse(rawBody)) : {};
-      await domainsService.deleteDomain(c.req.param('id')!, user.id, input);
-      return c.json({ data: { success: true } });
-    } catch (err) {
-      if (err instanceof AppError) {
-        return c.json({ code: err.code, message: err.message, details: err.details }, err.statusCode as never);
-      }
-      if (err instanceof SyntaxError) {
-        return c.json({ code: 'BAD_REQUEST', message: 'Malformed JSON in request body' }, 400);
-      }
-      return c.json({ code: 'ERROR', message: domainFailureText(err, 'Failed to delete domain') }, 400);
+domainRoutes.openapi({ ...deleteDomainRoute, middleware: requireScopeForResource('domains:edit', 'id') }, async (c) => {
+  const user = c.get('user')!;
+  const domainsService = container.resolve(DomainsService);
+  try {
+    const rawBody = await c.req.text();
+    const input = rawBody ? DeleteDomainSchema.parse(JSON.parse(rawBody)) : {};
+    await domainsService.deleteDomain(c.req.param('id')!, user.id, input);
+    return c.json({ data: { success: true } });
+  } catch (err) {
+    if (err instanceof AppError) {
+      return c.json({ code: err.code, message: err.message, details: err.details }, err.statusCode as never);
     }
+    if (err instanceof SyntaxError) {
+      return c.json({ code: 'BAD_REQUEST', message: 'Malformed JSON in request body' }, 400);
+    }
+    return c.json({ code: 'ERROR', message: domainFailureText(err, 'Failed to delete domain') }, 400);
   }
-);
+});
 
 // Manual DNS check
 domainRoutes.openapi(

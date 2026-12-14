@@ -50,7 +50,7 @@ export function requiredScopeFor(channel: string): string | null {
   if (channel === 'logging.health.changed') return 'logs:environments:view';
   if (channel === 'logging.environment.changed') return 'logs:environments:view';
   if (channel === 'logging.schema.changed') return 'logs:schemas:view';
-  if (channel === 'logging.token.changed') return 'logs:tokens:view';
+  if (channel === 'logging.token.changed') return 'logs:environments:view';
   if (channel === 'system.update.changed') return 'admin:update';
   if (channel === 'inference.core.changed') return 'inference:providers:view';
   if (channel === 'system.license.changed') return null;
@@ -75,7 +75,7 @@ export function requiredScopeFor(channel: string): string | null {
   if (channel.startsWith('docker.volume')) return 'docker:volumes:view';
   if (channel.startsWith('docker.network')) return 'docker:networks:view';
   if (channel.startsWith('docker.registry')) return 'docker:registries:view';
-  if (channel.startsWith('docker.task')) return 'docker:tasks';
+  if (channel.startsWith('docker.task')) return 'docker:containers:view';
   if (channel.startsWith('docker.webhook')) return 'docker:containers:webhooks';
   if (channel.startsWith('docker.')) return 'docker:containers:view';
   if (channel === 'database.folder.changed') return 'databases:view';
@@ -103,7 +103,7 @@ export function requiredScopeFor(channel: string): string | null {
   if (channel === 'notification.webhook.changed' || channel === 'notification.webhook.folder.changed')
     return 'notifications:webhooks:view';
   if (channel === INFERENCE_CATALOG_CHANGED_CHANNEL) return 'feat:ai:use';
-  if (channel === 'integration.connector.changed') return 'integrations:gitlab:view';
+  if (channel === 'integration.connector.changed') return 'integrations:git:view';
   if (channel === INFERENCE_USAGE_CHANGED_CHANNEL) return 'feat:ai:use';
   if (channel.startsWith('alert.')) return 'notifications:alerts:view';
   // permissions.changed.<userId> is filtered separately (own user only)
@@ -178,7 +178,7 @@ export function hasIntegrationConnectorEventAccess(scopes: string[], payload: un
     case 'gitlab':
     case 'github':
     case 'git':
-      return gitConnectorVisibility(scopes, event.provider)(event.id).visible;
+      return gitConnectorVisibility(scopes)(event.id, event.provider).visible;
     case 'cloudflare':
       return hasScope(scopes, 'integrations:cloudflare:view') || hasScope(scopes, 'integrations:cloudflare:manage');
     case 'ssh':
@@ -214,10 +214,10 @@ export function hasChannelAccess(scopes: string[], channel: string): boolean {
     // Git scopes may be limited to a connector, group/owner or project/repository; any grant counts. Each
     // event is then filtered by hasIntegrationConnectorEventAccess.
     return (
-      hasScopeBase(scopes, 'integrations:gitlab:view') ||
+      hasScopeBase(scopes, 'integrations:git:view') ||
       hasScope(scopes, 'integrations:cloudflare:view') ||
       hasScope(scopes, 'integrations:cloudflare:manage') ||
-      hasScopeBase(scopes, 'integrations:github:view') ||
+      hasScopeBase(scopes, 'integrations:git:view') ||
       hasScopeBase(scopes, 'integrations:git:view') ||
       hasScope(scopes, 'integrations:ssh:view') ||
       hasScope(scopes, 'integrations:ssh:manage')
@@ -252,7 +252,7 @@ export function hasChannelAccess(scopes: string[], channel: string): boolean {
     );
   }
   if (channel.startsWith('docker.task')) {
-    return hasScope(scopes, 'docker:tasks');
+    return hasScopeBase(scopes, 'docker:containers:view') || hasScopeBase(scopes, 'docker:images:view');
   }
   if (channel === 'docker.migration.changed') {
     return hasScopeBase(scopes, 'docker:containers:view');
@@ -279,7 +279,7 @@ export function hasChannelAccess(scopes: string[], channel: string): boolean {
     return hasScopeBase(scopes, 'docker:networks:view');
   }
   if (channel === 'database.folder.changed') {
-    return hasScopeBase(scopes, 'databases:view') || hasScopeBase(scopes, 'databases:folders:manage');
+    return hasScopeBase(scopes, 'databases:view') || hasScopeBase(scopes, 'databases:edit');
   }
   if (channel.startsWith('database.')) {
     return scopes.some((scope) =>
@@ -291,32 +291,30 @@ export function hasChannelAccess(scopes: string[], channel: string): boolean {
   }
   if (channel === 'pages.folder.changed') {
     return (
-      hasScopeBase(scopes, 'pages:view') ||
-      hasScopeBase(scopes, 'pages:create') ||
-      hasScopeBase(scopes, 'pages:folders:manage')
+      hasScopeBase(scopes, 'pages:view') || hasScopeBase(scopes, 'pages:create') || hasScopeBase(scopes, 'pages:edit')
     );
   }
   if (channel.startsWith('pages.')) {
     return hasScopeBase(scopes, 'pages:view');
   }
   if (channel === 'domain.changed') {
-    return hasScopeBase(scopes, 'domains:view') || hasScopeBase(scopes, 'domains:folders:manage');
+    return hasScopeBase(scopes, 'domains:view') || hasScopeBase(scopes, 'domains:edit');
   }
   if (channel === 'ssl.cert.folder.changed') {
-    return hasScopeBase(scopes, 'ssl:cert:view') || hasScopeBase(scopes, 'ssl:cert:folders:manage');
+    return hasScopeBase(scopes, 'ssl:cert:view') || hasScopeBase(scopes, 'ssl:cert:issue');
   }
   if (channel === 'ssl.cert.changed') {
     return hasScopeBase(scopes, 'ssl:cert:view');
   }
   if (channel.startsWith('proxy.host')) {
-    return hasScopeBase(scopes, 'proxy:view') || hasScopeBase(scopes, 'proxy:folders:manage');
+    return hasScopeBase(scopes, 'proxy:view') || hasScopeBase(scopes, 'proxy:edit');
   }
   if (channel === 'node.folder.changed') {
-    return hasScopeBase(scopes, 'nodes:details') || hasScopeBase(scopes, 'nodes:folders:manage');
+    return hasScopeBase(scopes, 'nodes:details') || hasScopeBase(scopes, 'nodes:manage');
   }
   if (channel === 'apps.folder.changed') {
     // Only an action and a folder id travel; the folder tree request applies the grants.
-    return canReachApps(scopes) || hasScopeBase(scopes, 'apps:folders:manage');
+    return canReachApps(scopes) || hasScopeBase(scopes, 'apps:edit');
   }
   if (channel === 'apps') {
     // Only {appId, action} travels; the app requests apply the app, environment and member grants.
@@ -345,25 +343,20 @@ export function hasChannelAccess(scopes: string[], channel: string): boolean {
   }
   // Folder layout events carry only the action and folder id; lists apply the grants.
   if (channel === 'access-list.folder.changed') {
-    return hasScopeBase(scopes, 'acl:view') || hasScopeBase(scopes, 'acl:folders:manage');
+    return hasScopeBase(scopes, 'acl:view') || hasScopeBase(scopes, 'acl:edit');
   }
   if (channel === 'notification.alert-rule.folder.changed') {
-    return (
-      hasScopeBase(scopes, 'notifications:alerts:view') || hasScopeBase(scopes, 'notifications:alerts:folders:manage')
-    );
+    return hasScopeBase(scopes, 'notifications:alerts:view') || hasScopeBase(scopes, 'notifications:alerts:manage');
   }
   if (channel === 'notification.webhook.folder.changed') {
-    return (
-      hasScopeBase(scopes, 'notifications:webhooks:view') ||
-      hasScopeBase(scopes, 'notifications:webhooks:folders:manage')
-    );
+    return hasScopeBase(scopes, 'notifications:webhooks:view') || hasScopeBase(scopes, 'notifications:webhooks:manage');
   }
   if (channel === INFERENCE_CATALOG_CHANGED_CHANNEL) {
     return (
       hasScope(scopes, 'ai:workspace:use') ||
       hasScope(scopes, 'feat:ai:use') ||
       hasScope(scopes, 'inference:providers:view') ||
-      hasScope(scopes, 'inference:models:manage') ||
+      hasScope(scopes, 'inference:providers:manage') ||
       hasScope(scopes, 'inference:limits:manage') ||
       hasScope(scopes, 'feat:ai:configure')
     );
@@ -383,35 +376,35 @@ export function hasChannelAccess(scopes: string[], channel: string): boolean {
     return hasScopeBase(scopes, 'logs:read');
   }
   if (channel === 'logging.environment.changed') {
-    return hasScopeBase(scopes, 'logs:environments:view') || hasScopeBase(scopes, 'logs:environments:folders:manage');
+    return hasScopeBase(scopes, 'logs:environments:view') || hasScopeBase(scopes, 'logs:environments:edit');
   }
   if (channel === 'logging.schema.changed') {
-    return hasScopeBase(scopes, 'logs:schemas:view') || hasScopeBase(scopes, 'logs:schemas:folders:manage');
+    return hasScopeBase(scopes, 'logs:schemas:view') || hasScopeBase(scopes, 'logs:schemas:edit');
   }
   if (channel === 'logging.token.changed') {
-    return hasScopeBase(scopes, 'logs:tokens:view');
+    return hasScopeBase(scopes, 'logs:environments:view');
   }
   if (channel === 'user.changed') {
-    return hasScopeBase(scopes, 'admin:users') || hasScopeBase(scopes, 'admin:users:folders:manage');
+    return hasScopeBase(scopes, 'admin:users') || hasScopeBase(scopes, 'admin:users');
   }
   if (channel === 'group.changed') {
-    return hasScopeBase(scopes, 'admin:groups') || hasScopeBase(scopes, 'admin:groups:folders:manage');
+    return hasScopeBase(scopes, 'admin:groups') || hasScopeBase(scopes, 'admin:groups');
   }
   if (channel === 'ca.changed') {
     return hasScopeBase(scopes, 'pki:ca:view');
   }
   // Folder layout events carry only the action and folder id; lists apply the grants.
   if (channel === 'ca.folder.changed') {
-    return hasScopeBase(scopes, 'pki:ca:view') || hasScopeBase(scopes, 'pki:ca:folders:manage');
+    return hasScopeBase(scopes, 'pki:ca:view') || hasScopeBase(scopes, 'pki:ca:edit');
   }
   if (channel === 'cert.folder.changed') {
     return hasScopeBase(scopes, 'pki:cert:view') || hasScopeBase(scopes, 'pki:cert:folders:manage');
   }
   if (channel === 'pki.template.folder.changed') {
-    return hasScope(scopes, 'pki:templates:view') || hasScopeBase(scopes, 'pki:templates:folders:manage');
+    return hasScope(scopes, 'pki:templates:view') || hasScopeBase(scopes, 'pki:templates:edit');
   }
   if (channel === 'nginx.template.folder.changed') {
-    return hasScopeBase(scopes, 'proxy:templates:view') || hasScopeBase(scopes, 'proxy:templates:folders:manage');
+    return hasScopeBase(scopes, 'proxy:templates:view') || hasScopeBase(scopes, 'proxy:templates:manage');
   }
 
   return hasScopeBase(scopes, required);

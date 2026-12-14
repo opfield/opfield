@@ -167,12 +167,7 @@ export const AI_TOOL_ANY_SCOPE_REQUIREMENTS: Readonly<Record<string, readonly st
   manage_domain: ['domains:view', 'domains:edit', 'domains:create'],
   manage_ingress_group: ['ingress:groups:view', 'ingress:groups:manage', 'proxy:edit', 'domains:edit'],
   manage_access_list: ['acl:view', 'acl:edit'],
-  manage_docker_registry: [
-    'docker:registries:view',
-    'docker:registries:create',
-    'docker:registries:edit',
-    'docker:registries:delete',
-  ],
+  manage_docker_registry: ['docker:registries:view', 'docker:registries:create', 'docker:registries:edit'],
   manage_docker_volume: [
     'docker:volumes:create',
     'docker:volumes:edit',
@@ -184,24 +179,20 @@ export const AI_TOOL_ANY_SCOPE_REQUIREMENTS: Readonly<Record<string, readonly st
   ],
   // The handlers enforce the exact per-provider route scope.
   list_integration_connectors: [
-    'integrations:gitlab:view',
-    'integrations:gitlab:manage',
-    'integrations:github:view',
     'integrations:git:view',
+    'integrations:git:manage',
     'integrations:cloudflare:view',
     'integrations:ssh:view',
   ],
   // The lookup enforces view on the named connector (any qualifier) for its provider.
-  find_git_scope_target: ['integrations:gitlab:view', 'integrations:github:view'],
+  find_git_scope_target: ['integrations:git:view'],
   sync_integration_connector: [
-    'integrations:gitlab:manage',
-    'integrations:cloudflare:sync',
-    'integrations:cloudflare:manage',
-    'integrations:github:manage',
     'integrations:git:manage',
+    'integrations:cloudflare:view',
+    'integrations:cloudflare:manage',
     'integrations:ssh:manage',
   ],
-  manage_docker_network: ['docker:networks:create', 'docker:networks:edit', 'docker:networks:delete'],
+  manage_docker_network: ['docker:networks:create', 'docker:networks:edit'],
   // Consumer side (edit, compose manage), target side (link) or either end's view for list and runtime.
   manage_container_link: [
     'docker:containers:view',
@@ -248,11 +239,15 @@ export const AI_TOOL_ANY_SCOPE_REQUIREMENTS: Readonly<Record<string, readonly st
     'docker:containers:manage',
     'docker:containers:create',
   ],
-  download_docker_archive: ['docker:containers:export', 'docker:volumes:export'],
+  download_docker_archive: ['docker:containers:files:read', 'docker:volumes:files:read'],
   // The Availability service authorizes the workload; mutations also need docker:availability:manage.
   manage_docker_availability: ['docker:availability:manage', 'docker:containers:view', 'docker:compose:view'],
-  // Migration routes: preflight/start are authorized by the service, reads need docker:tasks, changes :manage.
-  manage_docker_migration: ['docker:containers:migrate', 'docker:tasks', 'docker:tasks:manage'],
+  // Migration routes: the service authorizes each migration through its container (view to read, manage to change).
+  manage_docker_migration: ['docker:containers:view', 'docker:containers:manage'],
+  // Background tasks follow their kind: image pulls need the image scopes, the rest the container scopes. The
+  // handler checks the task node or container.
+  manage_docker_task: ['docker:containers:view', 'docker:images:view'],
+  force_cancel_docker_task: ['docker:containers:manage', 'docker:images:pull'],
   // Secure runtime install is node control; the handler checks the node.
   manage_docker_runtime: ['nodes:manage', 'admin:update'],
   // Retrying TLS delivery is a route edit or a certificate issue; the handler checks the target.
@@ -282,12 +277,8 @@ export const AI_TOOL_ANY_SCOPE_REQUIREMENTS: Readonly<Record<string, readonly st
     'pages:delete',
     // source_build and source_sync (Sync now) need only pages:deploy on the Project, like their REST routes.
     'pages:deploy',
-    'pages:deployments:manage',
-    'pages:tags:manage',
-    'pages:tokens:manage',
     'pages:settings:view',
     'pages:settings:edit',
-    'pages:folders:manage',
   ],
   // nodeId is a list filter, not the target: the handler returns only routes inside the proxy:view grants.
   list_routes: ['proxy:view'],
@@ -295,32 +286,21 @@ export const AI_TOOL_ANY_SCOPE_REQUIREMENTS: Readonly<Record<string, readonly st
   manage_additional_secure_link: ['proxy:view', 'proxy:edit'],
   // The handler checks the destination with hasScopeForCreation, like POST /proxy-hosts.
   create_route: ['proxy:create'],
-  manage_route: ['proxy:view', 'proxy:create', 'proxy:advanced', 'proxy:raw:write', 'proxy:maintenance:bypass'],
+  manage_route: ['proxy:view', 'proxy:create', 'proxy:advanced', 'proxy:maintenance:bypass'],
   manage_postgres_data: ['databases:query:read', 'databases:query:write'],
   manage_redis_data: ['databases:query:read', 'databases:query:write', 'databases:query:admin'],
   manage_logging: [
     'logs:environments:view',
     'logs:environments:create',
     'logs:environments:edit',
-    'logs:environments:delete',
-    'logs:tokens:view',
-    'logs:tokens:create',
-    'logs:tokens:delete',
+    'logs:tokens:manage',
     'logs:schemas:view',
     'logs:schemas:create',
     'logs:schemas:edit',
-    'logs:schemas:delete',
     'logs:read',
     'housekeeping:view',
   ],
-  manage_status_page: [
-    'status-page:view',
-    'status-page:manage',
-    'status-page:incidents:create',
-    'status-page:incidents:update',
-    'status-page:incidents:resolve',
-    'status-page:incidents:delete',
-  ],
+  manage_status_page: ['status-page:view', 'status-page:manage', 'status-page:incidents:manage'],
   manage_inference_provider: ['inference:providers:view', 'inference:providers:manage'],
   manage_inference_token: ['feat:ai:use'],
   manage_inference_usage: ['feat:ai:use', 'inference:usage:view'],
@@ -339,10 +319,6 @@ export const AI_TOOL_ANY_SCOPE_REQUIREMENTS: Readonly<Record<string, readonly st
   ],
   // The handler enforces the exact per-provider route scope.
   manage_integration_connector: [
-    'integrations:gitlab:view',
-    'integrations:gitlab:manage',
-    'integrations:github:view',
-    'integrations:github:manage',
     'integrations:git:view',
     'integrations:git:manage',
     'integrations:cloudflare:view',
@@ -356,29 +332,24 @@ export const AI_TOOL_ANY_SCOPE_REQUIREMENTS: Readonly<Record<string, readonly st
     'integrations:hosting:manage',
     'hosting:resources:view',
     'hosting:resources:create',
-    'hosting:resources:power',
-    'hosting:resources:resize',
+    'hosting:resources:manage',
     'hosting:resources:delete',
-    'hosting:resources:recover',
     'hosting:snapshots:view',
-    'hosting:snapshots:create',
-    'hosting:snapshots:delete',
+    'hosting:snapshots:manage',
     'hosting:snapshots:restore',
-    'hosting:snapshots:folders:manage',
     'hosting:billing:view',
     'nodes:details',
-    'nodes:firewall:view',
-    'nodes:firewall:manage',
+    'nodes:manage',
   ],
-  // Folder grants of proxy:folders:manage pass the gate; the handlers check the exact folders touched.
-  create_route_folder: ['proxy:folders:manage'],
-  move_routes_to_folder: ['proxy:folders:manage'],
-  delete_route_folder: ['proxy:folders:manage'],
+  // Folder grants of proxy:edit pass the gate; the handlers check the exact folders touched.
+  create_route_folder: ['proxy:edit'],
+  move_routes_to_folder: ['proxy:edit'],
+  delete_route_folder: ['proxy:edit'],
   list_resource_folders: [...FOLDER_TOOL_REQUIREMENT_SCOPES],
   manage_resource_folder: [...FOLDER_TOOL_REQUIREMENT_SCOPES],
   manage_node_config: ['nodes:config:view', 'nodes:manage'],
   // The handlers enforce the exact per-node or admin:system scope of each route.
-  manage_node: ['nodes:details', 'nodes:rename', 'nodes:create', 'nodes:logs', 'nodes:manage'],
+  manage_node: ['nodes:details', 'nodes:manage', 'nodes:create', 'nodes:logs'],
   manage_user: ['admin:users', 'admin:system'],
   manage_relay_pool: ['settings:opfield:view', 'admin:system'],
   manage_node_file: ['nodes:files:read', 'nodes:files:write'],

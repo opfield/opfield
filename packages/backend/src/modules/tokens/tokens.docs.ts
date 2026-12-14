@@ -21,7 +21,7 @@ export const createTokenRoute = appRoute({
   tags: ['Tokens'],
   summary: 'Create an API token',
   description:
-    'The scopes are bounded by your own. A new token also gets the grants older scripts expect from the scopes they name (for example repository reads with integrations:github:view) where you hold them; send `exactScopes: true` to store exactly the requested scopes, as the token dialog does.',
+    'The scopes are bounded by your own. Retired scope names are rewritten to their current names (qualifiers kept); nothing else is added.',
   request: jsonBody(CreateTokenSchema),
   responses: createdJson(CreateTokenResponseSchema),
 });

@@ -49,6 +49,8 @@ export interface DockerSourceBinding {
   id: string;
   target: DockerSourceTarget;
   connectorId: string;
+  /** The connector's name, shown without integrations:git:view; null when the connector is gone. */
+  connectorName?: string | null;
   projectId: string;
   provider: "gitlab" | "github" | "git";
   repositoryRemoteId: string;

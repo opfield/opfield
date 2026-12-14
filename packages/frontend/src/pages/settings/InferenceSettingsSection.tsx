@@ -54,7 +54,7 @@ export function InferenceSettingsSection() {
   const canViewUsage = hasScope("inference:usage:view");
   const canViewProviders = hasScope("inference:providers:view");
   const canManageProviders = hasScope("inference:providers:manage");
-  const canManageModels = hasScope("inference:models:manage");
+  const canManageModels = hasScope("inference:providers:manage");
   const canManageLimits = hasScope("inference:limits:manage");
   const core = useInferenceCoreStatus(canViewProviders);
   const coreReady = isInferenceCoreReady(core.status);

@@ -97,7 +97,7 @@ function mcpGitCredentialRequiredMessage(err: AppError): string {
   const connector = typeof details.connectorName === 'string' ? details.connectorName : 'this connector';
   const state =
     details.reason === 'invalid' ? 'was rejected' : details.reason === 'expired' ? 'has expired' : 'is not set up';
-  return `${err.code}: The personal ${label} credential for ${connector} ${state}, and remote MCP cannot start that sign-in. Grant this token integrations:${provider}:use, or set up the personal ${label} credential in AI Workspace, then retry.`;
+  return `${err.code}: The personal ${label} credential for ${connector} ${state}, and remote MCP cannot start that sign-in. Grant this token integrations:git:use, or set up the personal ${label} credential in AI Workspace, then retry.`;
 }
 
 /** Enterprise tools that read, revoke, export, or delete existing SIEM and PKI resources. */

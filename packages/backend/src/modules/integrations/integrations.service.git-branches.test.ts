@@ -5,7 +5,7 @@ import type { User } from '@/types.js';
 import { IntegrationsService } from './integrations.service.js';
 
 // No MCP tool created or deleted a GitHub branch, so an agent could not "make its own branch and deploy it" (X-O-1).
-const user = { id: 'user-1', scopes: ['integrations:github:repo:write'] } as unknown as User;
+const user = { id: 'user-1', scopes: ['integrations:git:repo:write'] } as unknown as User;
 const REPO = 'https://github.com/acme/app';
 
 function service(responses: Record<string, { status: number; body?: unknown }>) {
@@ -77,7 +77,7 @@ describe('GitHub branches', () => {
       instance.githubDeleteBranch(user, { connectorId: 'c-1', repositoryUrl: REPO, branch: 'main' })
     ).rejects.toMatchObject({ statusCode: 409, code: 'GITHUB_DEFAULT_BRANCH' });
     await expect(
-      instance.githubDeleteBranch({ ...user, scopes: ['integrations:github:repo:read'] } as User, {
+      instance.githubDeleteBranch({ ...user, scopes: ['integrations:git:repo:read'] } as User, {
         connectorId: 'c-1',
         repositoryUrl: REPO,
         branch: 'feature/x',

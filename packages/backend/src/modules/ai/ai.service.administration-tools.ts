@@ -468,7 +468,7 @@ export abstract class AIServiceAdministrationTools extends AIServiceInteractionT
           case 'get_history':
             return service.getRunHistory();
           case 'update_config': {
-            this.ensureToolScope(user, 'housekeeping:configure');
+            this.ensureToolScope(user, 'housekeeping:manage');
             const validated = HousekeepingConfigUpdateSchema.parse(isRecord(a.config) ? a.config : {});
             const updated = await service.updateConfig(validated as Parameters<typeof service.updateConfig>[0]);
             if (validated.cronExpression) {
@@ -477,7 +477,7 @@ export abstract class AIServiceAdministrationTools extends AIServiceInteractionT
             return updated;
           }
           case 'run':
-            this.ensureToolScope(user, 'housekeeping:run');
+            this.ensureToolScope(user, 'housekeeping:manage');
             try {
               return await service.runAll('manual', user.id);
             } catch (error) {

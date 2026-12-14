@@ -474,7 +474,7 @@ function AdminGroupsContent({
     );
     return [...assignableScopes, ...selectedScopes];
   }, [access.scopes, assignableScopes, groupDialogReadOnly, inheritedScopes]);
-  const canManageFolders = useCanManageSomeFolders("admin:groups:folders:manage", "admin:system");
+  const canManageFolders = useCanManageSomeFolders("admin:groups", "admin:system");
   const hasActiveFilters = listSearch.trim() !== "";
   const filteredGroups = useMemo(() => {
     const query = listSearch.trim().toLowerCase();

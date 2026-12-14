@@ -1101,7 +1101,7 @@ export class SSLService {
     });
 
     // Linking copies the PKI private key into the SSL store, which only ever hands it to nginx (no SSL route,
-    // tool or event returns it), so serving the certificate is enough: pki:cert:deploy on it or its issuing CA.
+    // tool or event returns it), so serving the certificate is enough: pki:cert:view on it or its issuing CA.
     // Checked before the certificate's existence, so a caller without the scope learns nothing about it.
     if (!canDeployInternalCertificate(actorScopes, input.internalCertId, pkiCert?.caId)) {
       throw new AppError(

@@ -112,7 +112,13 @@ export function HostingNodeWizard({
   const hostnameError = hostingHostnameError(name);
   const [folderId, setFolderId] = useState<string | null>(null);
   const [folders, setFolders] = useState<FolderOption[]>([]);
-  const canCreateNode = canCreateInFolder(user?.scopes ?? [], "nodes:create", folderId);
+  // A rented node lands in the root on hosting:resources:create alone; a node folder also needs nodes:create or
+  // nodes:manage on it.
+  const canPlaceNode = (folder: string | null) =>
+    folder === null ||
+    canCreateInFolder(user?.scopes ?? [], "nodes:create", folder) ||
+    canCreateInFolder(user?.scopes ?? [], "nodes:manage", folder);
+  const canCreateNode = canPlaceNode(folderId);
   // Options the first step renders. Each flag turns true when its request settles and resets
   // when the wizard closes, so every opening waits for fresh options.
   const [optionsLoaded, setOptionsLoaded] = useState({
@@ -431,28 +437,20 @@ export function HostingNodeWizard({
         <ContentLoading loading={optionsLoading} />
         {step === "role" && (
           <div className="space-y-4">
-            {(folders.length > 0 ||
-              !canCreateInFolder(user?.scopes ?? [], "nodes:create", null)) && (
+            {folders.length > 0 && (
               <div className="space-y-1.5">
                 <label className="text-sm font-medium">Folder</label>
                 <Select
-                  value={
-                    folderId ??
-                    (canCreateInFolder(user?.scopes ?? [], "nodes:create", null) ? "__root__" : "")
-                  }
+                  value={folderId ?? "__root__"}
                   onValueChange={(value) => setFolderId(value === "__root__" ? null : value)}
                 >
                   <SelectTrigger aria-label="Node folder">
                     <SelectValue placeholder="Select a folder" />
                   </SelectTrigger>
                   <SelectContent>
-                    {canCreateInFolder(user?.scopes ?? [], "nodes:create", null) && (
-                      <SelectItem value="__root__">No folder</SelectItem>
-                    )}
+                    <SelectItem value="__root__">No folder</SelectItem>
                     {folders
-                      .filter((folder) =>
-                        canCreateInFolder(user?.scopes ?? [], "nodes:create", folder.id)
-                      )
+                      .filter((folder) => canPlaceNode(folder.id))
                       .map((folder) => (
                         <SelectItem key={folder.id} value={folder.id}>
                           {folder.label}

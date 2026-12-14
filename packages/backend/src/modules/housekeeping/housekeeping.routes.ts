@@ -30,7 +30,7 @@ housekeepingRoutes.openapi(
 
 // PUT /config
 housekeepingRoutes.openapi(
-  { ...updateHousekeepingConfigRoute, middleware: requireScope('housekeeping:configure') },
+  { ...updateHousekeepingConfigRoute, middleware: requireScope('housekeeping:manage') },
   async (c) => {
     const body = await c.req.json();
     const validated = HousekeepingConfigUpdateSchema.parse(body);
@@ -55,7 +55,7 @@ housekeepingRoutes.openapi({ ...housekeepingStatsRoute, middleware: requireScope
 });
 
 // POST /run — manual trigger
-housekeepingRoutes.openapi({ ...runHousekeepingRoute, middleware: requireScope('housekeeping:run') }, async (c) => {
+housekeepingRoutes.openapi({ ...runHousekeepingRoute, middleware: requireScope('housekeeping:manage') }, async (c) => {
   const user = c.get('user')!;
   const service = container.resolve(HousekeepingService);
   try {

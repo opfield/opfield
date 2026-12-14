@@ -175,24 +175,23 @@ export function Logging({
     globalAccess.scopes,
     "logs:environments:create"
   );
-  const canManageEnvironmentFolders = useCanManageSomeFolders("logs:environments:folders:manage");
+  const canManageEnvironmentFolders = useCanManageSomeFolders("logs:environments:edit");
   const canCreateSchema = hasCreationDestination(userScopes, "logs:schemas:create");
-  const canManageSchemaFolders = useCanManageSomeFolders("logs:schemas:folders:manage");
+  const canManageSchemaFolders = useCanManageSomeFolders("logs:schemas:edit");
   const canEditEnvironment =
     !!selectedEnvironment && hasAnyScope(`logs:environments:edit:${selectedEnvironment.id}`);
   const canDeleteEnvironment =
-    !!selectedEnvironment && hasAnyScope(`logs:environments:delete:${selectedEnvironment.id}`);
+    !!selectedEnvironment && hasAnyScope(`logs:environments:edit:${selectedEnvironment.id}`);
   // Token grants may come from an environment folder; they arrive resolved per environment.
   const canCreateToken =
-    !!selectedEnvironment && hasAnyScope(`logs:tokens:create:${selectedEnvironment.id}`);
+    !!selectedEnvironment && hasAnyScope(`logs:tokens:manage:${selectedEnvironment.id}`);
   const canDeleteToken =
-    !!selectedEnvironment && hasAnyScope(`logs:tokens:delete:${selectedEnvironment.id}`);
+    !!selectedEnvironment && hasAnyScope(`logs:tokens:manage:${selectedEnvironment.id}`);
   const canReadLogs = !!selectedEnvironment && hasAnyScope(`logs:read:${selectedEnvironment.id}`);
   const canViewTokens =
-    !!selectedEnvironment && hasAnyScope(`logs:tokens:view:${selectedEnvironment.id}`);
+    !!selectedEnvironment && hasAnyScope(`logs:environments:view:${selectedEnvironment.id}`);
   const canEditSchema = !!selectedSchema && hasAnyScope(`logs:schemas:edit:${selectedSchema.id}`);
-  const canDeleteSchema =
-    !!selectedSchema && hasAnyScope(`logs:schemas:delete:${selectedSchema.id}`);
+  const canDeleteSchema = !!selectedSchema && hasAnyScope(`logs:schemas:edit:${selectedSchema.id}`);
 
   const load = useCallback(async () => {
     const cachedEnvironments = api.getCached<LoggingEnvironment[]>("logging:environments");
@@ -511,7 +510,7 @@ export function Logging({
               canCreate={canCreateSchema}
               canManageFolders={canManageSchemaFolders}
               canEdit={(schema) => hasAnyScope(`logs:schemas:edit:${schema.id}`)}
-              canDelete={(schema) => hasAnyScope(`logs:schemas:delete:${schema.id}`)}
+              canDelete={(schema) => hasAnyScope(`logs:schemas:edit:${schema.id}`)}
               canOpen={(schema) =>
                 canViewSchemaDetails || hasAnyScope(`logs:schemas:view:${schema.id}`)
               }

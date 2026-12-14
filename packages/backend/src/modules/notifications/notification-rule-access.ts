@@ -31,7 +31,7 @@ const SIMPLE_VIEW: Partial<Record<AlertCategory, string[]>> = {
   proxy: ['proxy:view'],
   pages: ['pages:view'],
   logging: ['logs:environments:view'],
-  integration: ['integrations:gitlab:view', 'integrations:cloudflare:view'],
+  integration: ['integrations:git:view', 'integrations:cloudflare:view'],
   certificate: ['ssl:cert:view'],
   database_postgres: ['databases:view'],
   database_clickhouse: ['databases:view'],

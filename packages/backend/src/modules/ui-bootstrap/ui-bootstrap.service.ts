@@ -181,7 +181,7 @@ export class UIBootstrapService {
       this.aiSettings.isEnabled(),
       this.finalizeSetup.isOwner(user.id),
       this.licensePolicy.getSummary(),
-      hasScopeBase(scopes, 'pages:view') || hasScope(scopes, 'pages:folders:manage')
+      hasScopeBase(scopes, 'pages:view') || hasScope(scopes, 'pages:edit')
         ? (this.pageProfile?.isEnabled() ?? Promise.resolve(false))
         : Promise.resolve(false),
       this.appsByMembers(scopes),
@@ -449,7 +449,7 @@ export class UIBootstrapService {
   }
 
   private visibleNodes(nodes: ShellNode[], scopes: string[]): ShellNode[] {
-    if (hasScope(scopes, 'nodes:details') || hasScope(scopes, 'nodes:folders:manage')) return nodes;
+    if (hasScope(scopes, 'nodes:details') || hasScope(scopes, 'nodes:manage')) return nodes;
     const allowed = new Set(getResourceScopedIds(scopes, 'nodes:details'));
     return allowed.size > 0 || hasScopeBase(scopes, 'nodes:details')
       ? nodes.filter((node) => allowed.has(String(node.id)))

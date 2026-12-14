@@ -268,7 +268,7 @@ export abstract class IntegrationsGitHubScopeTargetService extends IntegrationsS
   /**
    * The build-source picker's GitHub repositories: the same bounded catalog and search as the scope picker,
    * read with the connector credential, limited to what the connector includes (its allowlist, as saving a
-   * source requires). The caller filters by its own integrations:github:use grants.
+   * source requires). The caller filters by its own integrations:git:use grants.
    */
   protected async githubSourceRepositories(
     connector: ConnectorRow,
@@ -310,10 +310,10 @@ export abstract class IntegrationsGitHubScopeTargetService extends IntegrationsS
       connectorId: connector.id,
       connectorName: connector.name,
       operation: 'connector.scope_targets',
-      requiredScope: 'integrations:github:view',
+      requiredScope: 'integrations:git:view',
       scopeTarget: 'within-connector',
     });
-    const grants = principalGitConnectorGrants(user, 'integrations:github:view', connector.id);
+    const grants = principalGitConnectorGrants(user, 'integrations:git:view', connector.id, 'github');
     return { connector, grants, token: await this.connectorGitHubToken(connector) };
   }
 

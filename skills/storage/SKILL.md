@@ -51,4 +51,4 @@ Only on the user's explicit request. It is a guided procedure run one tool step 
 - SeaweedFS is S3 only. Clients of a source with FTP or SFTP enabled need another path before migrating.
 - Managed capacity is the requested size, not the host's free disk. Never promise host-path access to managed data.
 
-Scopes: `storage:view|create|edit|delete|credentials:reveal|credentials:use|iam|bind|objects:read|objects:write|objects:admin|folders:manage`, `databases:backups:*` (backups write to storage), and `nodes:backups:execute` (copy-job executor). `storage:credentials:reveal`, `storage:iam` and `storage:bind` are OAuth manual-approval scopes. Full table: [Scopes reference](https://docs.opfield.dev/en/identity/scopes-reference/).
+Scopes: `storage:view|create|edit|delete|credentials:reveal|iam|bind|objects:read|objects:write|objects:admin` (`edit` also manages folders) and `databases:backups:*` (backups write to storage with `objects:write`). `storage:credentials:reveal`, `storage:iam` and `storage:bind` are OAuth manual-approval scopes. Full table: [Scopes reference](https://docs.opfield.dev/en/identity/scopes-reference/).

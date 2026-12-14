@@ -389,6 +389,13 @@ describe('OAuthService.createConsentRequest', () => {
   it('grants every delegable scope the user holds to Opfield MCP, including connector operations', async () => {
     const { service } = createService();
     const connectorScopes = [
+      'integrations:git:repo:read',
+      'integrations:git:repo:write',
+      'integrations:git:manage',
+      'integrations:ssh:use',
+    ];
+    // Older clients still ask with the v2.13 provider names; they are rewritten before the grant is computed.
+    const requestedConnectorScopes = [
       'integrations:gitlab:repo:read',
       'integrations:gitlab:repo:write',
       'integrations:github:manage',
@@ -405,7 +412,7 @@ describe('OAuthService.createConsentRequest', () => {
         redirect_uri: 'http://127.0.0.1:8765/callback',
         code_challenge: 'challenge',
         code_challenge_method: 'S256',
-        scope: `mcp:use nodes:details admin:system ${[...connectorScopes, ...userOnlyScopes].join(' ')}`,
+        scope: `mcp:use nodes:details admin:system ${[...requestedConnectorScopes, ...userOnlyScopes].join(' ')}`,
       }
     );
 
@@ -413,8 +420,8 @@ describe('OAuthService.createConsentRequest', () => {
     expect(pending.unavailableScopes).toEqual(['admin:system', ...userOnlyScopes].sort());
     expect(pending.manualApprovalScopes).toEqual([
       'integrations:git:manage',
-      'integrations:github:manage',
-      'integrations:gitlab:repo:write',
+      'integrations:git:repo:read',
+      'integrations:git:repo:write',
       'integrations:ssh:use',
     ]);
   });

@@ -121,8 +121,8 @@ describe('alert rule folders', () => {
     expect(ruleFolders.createFolder).not.toHaveBeenCalled();
   });
 
-  it('creates folders with notifications:alerts:folders:manage', async () => {
-    const { ruleFolders, call } = setup(['notifications:alerts:folders:manage']);
+  it('creates folders with notifications:alerts:manage', async () => {
+    const { ruleFolders, call } = setup(['notifications:alerts:manage']);
 
     expect((await call('/alert-rules/folders', 'POST', { name: 'Team' })).status).toBe(201);
     expect(ruleFolders.createFolder).toHaveBeenCalledWith({ name: 'Team' }, 'user-1');
@@ -130,16 +130,12 @@ describe('alert rule folders', () => {
 
   it('moves a rule only with notifications:alerts:manage on it and on the destination', async () => {
     const move = { ids: [RULE], folderId: FOLDER };
-    let routes = setup(['notifications:alerts:folders:manage', `notifications:alerts:manage:${RULE}`]);
+    let routes = setup([`notifications:alerts:manage:${RULE}`]);
     expect((await routes.call('/alert-rules/folders/move-rules', 'POST', move)).status).toBe(403);
     expect(routes.ruleFolders.moveResourcesToFolder).not.toHaveBeenCalled();
     container.reset();
 
-    routes = setup([
-      'notifications:alerts:folders:manage',
-      `notifications:alerts:manage:${RULE}`,
-      `notifications:alerts:manage:folder/${FOLDER}`,
-    ]);
+    routes = setup([`notifications:alerts:manage:${RULE}`, `notifications:alerts:manage:folder/${FOLDER}`]);
     expect((await routes.call('/alert-rules/folders/move-rules', 'POST', move)).status).toBe(200);
     expect(routes.ruleFolders.moveResourcesToFolder).toHaveBeenCalledWith(move, 'user-1');
   });
@@ -182,10 +178,9 @@ describe('notification webhook folders', () => {
     expect(options.revealUrl(OTHER_WEBHOOK)).toBe(false);
   });
 
-  it('moves webhooks with the folder scope and manage on each webhook and the destination', async () => {
+  it('moves webhooks with manage on each webhook and the destination', async () => {
     const move = { ids: [WEBHOOK], folderId: FOLDER };
     const { webhookFolders, call } = setup([
-      'notifications:webhooks:folders:manage',
       `notifications:webhooks:manage:${WEBHOOK}`,
       `notifications:webhooks:manage:folder/${FOLDER}`,
     ]);

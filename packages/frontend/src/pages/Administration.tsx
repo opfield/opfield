@@ -41,14 +41,8 @@ export function Administration() {
   const canCreateUser = hasCreationDestination(scopes, "admin:users");
   const canCreateGroup = hasCreationDestination(scopes, "admin:groups");
   // Folder managers of some folder add folders under it, like on the other foldered lists.
-  const canManageUserFolders = useCanManageSomeFolders(
-    "admin:users:folders:manage",
-    "admin:system"
-  );
-  const canManageGroupFolders = useCanManageSomeFolders(
-    "admin:groups:folders:manage",
-    "admin:system"
-  );
+  const canManageUserFolders = useCanManageSomeFolders("admin:users", "admin:system");
+  const canManageGroupFolders = useCanManageSomeFolders("admin:groups", "admin:system");
   const canManageDeletedUsers = hasScope("admin:system");
 
   const availableTabs = useMemo<AdministrationTab[]>(() => {

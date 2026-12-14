@@ -13,6 +13,7 @@ import {
   hasDockerResourceScope,
 } from '@/modules/docker/docker-access-resource.service.js';
 import { hasDockerNodeRouteAccess } from '@/modules/docker/docker-route-resolvers.js';
+import { dockerTaskViewScope } from '@/modules/docker/docker-task-access.js';
 import {
   INFERENCE_USAGE_CHANGED_CHANNEL,
   type InferenceUsageChangedEvent,
@@ -147,7 +148,7 @@ export function canReceiveChannelPayload(
     // Layout invalidations contain no domain data; an object with no identity is
     // not implicitly treated as a readable domain.
     return (
-      hasScopeBase(scopes, 'domains:folders:manage') ||
+      hasScopeBase(scopes, 'domains:edit') ||
       (hasScopeBase(scopes, 'domains:view') &&
         typeof event?.action === 'string' &&
         [
@@ -249,7 +250,11 @@ export function canReceiveChannelPayload(
     return hasDockerEventAccess(scopes, 'docker:containers:view', payload);
   }
   if (channel.startsWith('docker.task')) {
-    return hasScope(scopes, 'docker:tasks');
+    // A task shows through the resource it acts on; live events follow node-wide (or broad) view grants.
+    const event = payload as { nodeId?: string; type?: string } | undefined;
+    if (!event?.nodeId) return false;
+    const base = dockerTaskViewScope({ type: event.type ?? '' });
+    return hasScope(scopes, base) || hasScope(scopes, `${base}:${event.nodeId}`);
   }
   if (channel.startsWith('docker.compose')) {
     return hasDockerEventAccess(scopes, 'docker:compose:view', payload);
@@ -311,7 +316,7 @@ export function canReceiveChannelPayload(
     return hasScope(scopes, 'docker:networks:view') || !!(nodeId && hasScope(scopes, `docker:networks:view:${nodeId}`));
   }
   if (channel === 'database.folder.changed') {
-    return hasScopeBase(scopes, 'databases:view') || hasScopeBase(scopes, 'databases:folders:manage');
+    return hasScopeBase(scopes, 'databases:view') || hasScopeBase(scopes, 'databases:edit');
   }
   if (channel.startsWith('database.')) {
     const databaseId = (payload as { id?: string } | undefined)?.id;
@@ -327,9 +332,7 @@ export function canReceiveChannelPayload(
     // Folder layout events carry only an action and a folder id, never project data, and the client
     // refetches the folder tree (filtered server-side). Folder-only and create-only users need them too.
     return (
-      hasScopeBase(scopes, 'pages:folders:manage') ||
-      hasScopeBase(scopes, 'pages:view') ||
-      hasScopeBase(scopes, 'pages:create')
+      hasScopeBase(scopes, 'pages:edit') || hasScopeBase(scopes, 'pages:view') || hasScopeBase(scopes, 'pages:create')
     );
   }
   if (channel.startsWith('pages.')) {
@@ -364,7 +367,7 @@ export function canReceiveChannelPayload(
     return (
       hasScope(scopes, 'logs:environments:view') ||
       !!(environmentId && hasScope(scopes, `logs:environments:view:${environmentId}`)) ||
-      (!environmentId && hasScopeBase(scopes, 'logs:environments:folders:manage'))
+      (!environmentId && hasScopeBase(scopes, 'logs:environments:edit'))
     );
   }
   if (channel === 'logging.schema.changed') {
@@ -372,13 +375,14 @@ export function canReceiveChannelPayload(
     return (
       hasScope(scopes, 'logs:schemas:view') ||
       !!(schemaId && hasScope(scopes, `logs:schemas:view:${schemaId}`)) ||
-      (!schemaId && hasScopeBase(scopes, 'logs:schemas:folders:manage'))
+      (!schemaId && hasScopeBase(scopes, 'logs:schemas:edit'))
     );
   }
   if (channel === 'logging.token.changed') {
     const environmentId = (payload as { environmentId?: string } | undefined)?.environmentId;
     return (
-      hasScope(scopes, 'logs:tokens:view') || !!(environmentId && hasScope(scopes, `logs:tokens:view:${environmentId}`))
+      hasScope(scopes, 'logs:environments:view') ||
+      !!(environmentId && hasScope(scopes, `logs:environments:view:${environmentId}`))
     );
   }
   if (channel.startsWith('proxy.host')) {
@@ -387,7 +391,7 @@ export function canReceiveChannelPayload(
       hasScope(scopes, 'proxy:view') ||
       !!(hostId && hasScope(scopes, `proxy:view:${hostId}`)) ||
       (hasScopeBase(scopes, 'proxy:view') && !hostId && isProxyFolderLayoutPayload(payload)) ||
-      (hasScopeBase(scopes, 'proxy:folders:manage') && !hostId && isProxyFolderLayoutPayload(payload))
+      (hasScopeBase(scopes, 'proxy:edit') && !hostId && isProxyFolderLayoutPayload(payload))
     );
   }
   if (channel.startsWith('ssl.cert')) {
@@ -418,14 +422,14 @@ export function canReceiveChannelPayload(
     );
   }
   if (channel === 'node.folder.changed') {
-    return hasScope(scopes, 'nodes:details') || hasScopeBase(scopes, 'nodes:folders:manage');
+    return hasScope(scopes, 'nodes:details') || hasScopeBase(scopes, 'nodes:manage');
   }
   if (channel === 'user.changed') {
     const userId = (payload as { id?: string } | undefined)?.id;
     return (
       hasScope(scopes, 'admin:users') ||
       !!(userId && hasScope(scopes, `admin:users:${userId}`)) ||
-      (!userId && hasScopeBase(scopes, 'admin:users:folders:manage'))
+      (!userId && hasScopeBase(scopes, 'admin:users'))
     );
   }
   if (channel === 'group.changed') {
@@ -433,7 +437,7 @@ export function canReceiveChannelPayload(
     return (
       hasScope(scopes, 'admin:groups') ||
       !!(groupId && hasScope(scopes, `admin:groups:${groupId}`)) ||
-      (!groupId && hasScopeBase(scopes, 'admin:groups:folders:manage'))
+      (!groupId && hasScopeBase(scopes, 'admin:groups'))
     );
   }
   if (channel === 'nginx.template.changed') {

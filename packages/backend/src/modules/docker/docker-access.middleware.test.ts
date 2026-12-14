@@ -121,10 +121,10 @@ describe('Docker network scoped middleware', () => {
     const app = new OpenAPIHono<AppEnv>();
     app.onError(errorHandler);
     app.use('*', async (c, next) => {
-      c.set('effectiveScopes', ['docker:networks:delete:node-1/network-resource-1']);
+      c.set('effectiveScopes', ['docker:networks:edit:node-1/network-resource-1']);
       await next();
     });
-    app.delete('/nodes/:nodeId/networks/:networkId', requireDockerNetworkScope('docker:networks:delete'), (c) =>
+    app.delete('/nodes/:nodeId/networks/:networkId', requireDockerNetworkScope('docker:networks:edit'), (c) =>
       c.json({ success: true })
     );
 
@@ -140,11 +140,11 @@ describe('Docker network scoped middleware', () => {
     const app = new OpenAPIHono<AppEnv>();
     app.onError(errorHandler);
     app.use('*', async (c, next) => {
-      c.set('effectiveScopes', ['docker:networks:delete:node-1/network-resource-1']);
+      c.set('effectiveScopes', ['docker:networks:edit:node-1/network-resource-1']);
       await next();
     });
     const handler = vi.fn((c: any) => c.json({ success: true }));
-    app.delete('/nodes/:nodeId/networks/:networkId', requireDockerNetworkScope('docker:networks:delete'), handler);
+    app.delete('/nodes/:nodeId/networks/:networkId', requireDockerNetworkScope('docker:networks:edit'), handler);
 
     const response = await app.request('/nodes/node-1/networks/raw-daemon-network-id', { method: 'DELETE' });
 
@@ -153,7 +153,7 @@ describe('Docker network scoped middleware', () => {
       code: 'PERMISSION_DENIED',
       // The caller holds the scope on another network only, so the denial points at its grants.
       message:
-        'Missing required scope: docker:networks:delete:node-1/network-resource-2. Your docker:networks:delete access is limited to specific resources: call get_my_access to see which ones and use one of them.',
+        'Missing required scope: docker:networks:edit:node-1/network-resource-2. Your docker:networks:edit access is limited to specific resources: call get_my_access to see which ones and use one of them.',
     });
     expect(handler).not.toHaveBeenCalled();
   });
@@ -169,7 +169,7 @@ describe('Docker network scoped middleware', () => {
       await next();
     });
     const handler = vi.fn((c: any) => c.json({ success: true }));
-    app.delete('/nodes/:nodeId/networks/:networkId', requireDockerNetworkScope('docker:networks:delete'), handler);
+    app.delete('/nodes/:nodeId/networks/:networkId', requireDockerNetworkScope('docker:networks:edit'), handler);
     const response = await app.request('/nodes/node-1/networks/unknown', { method: 'DELETE' });
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toMatchObject({

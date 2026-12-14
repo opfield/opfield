@@ -76,13 +76,13 @@ export function DeletedDatabaseBackupsPanel() {
     let current = true;
     void listManagedDatabaseCandidateNodes(200)
       .then((nodes) => {
-        if (current) setExecutors(backupExecutorOptions(nodes, hasScope));
+        if (current) setExecutors(backupExecutorOptions(nodes));
       })
       .catch((error) => toastApiError(error, "Failed to load Storage nodes"));
     return () => {
       current = false;
     };
-  }, [restoreRun, hasScope]);
+  }, [restoreRun]);
   const { deleteHistory, cancel } = useBackupRunActions(runApi, refresh);
   const columns = useBackupRunColumns({
     canRestore,

@@ -26,7 +26,7 @@ describe('the registry storage connection picker (F-6)', () => {
     await expect(
       storage.update(
         { backend: 's3', connectionId: '00000000-0000-4000-8000-000000000001' },
-        { userId: 'user-1', scopes: ['storage:credentials:use'] }
+        { userId: 'user-1', scopes: ['storage:objects:write'] }
       )
     ).rejects.toMatchObject({ statusCode: 400, code: 'REGISTRY_STORAGE_MANAGED_UNSUPPORTED' });
     expect(getDecryptedConfig).not.toHaveBeenCalled();

@@ -162,7 +162,8 @@ export function InternalRegistryStorageRows({
               !FILE_PROTOCOLS.has(item.provider) &&
               // Managed storage is reached only through Opfield: the registry container cannot use it.
               item.origin !== "managed" &&
-              hasScope(`storage:credentials:use:${item.id}`)
+              (hasScope(`storage:objects:write:${item.id}`) ||
+                hasScope(`storage:credentials:reveal:${item.id}`))
           )
         );
       })

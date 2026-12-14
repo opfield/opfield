@@ -18,12 +18,12 @@ Use a Git source when the repository is reachable through an allowlisted connect
 
 - `deployment_list` (`includeDeleted: true` also lists Deployments whose files retention already removed), `deployment_get`, `deployment_links`.
 - Retention keeps the newest `maxDeployments` successful Deployments within the storage quota and removes older ones that nothing protects. A Deployment is protected while it is pinned, serves a Tag or Route, or is being published or migrated.
-- `deployment_pin` with `pinned: true` protects one Deployment from retention and expiry. `deployment_delete` removes an unprotected one. Both need `pages:deployments:manage`.
+- `deployment_pin` with `pinned: true` protects one Deployment from retention and expiry. `deployment_delete` removes an unprotected one. Both need `pages:deploy`.
 
 ## Tags, rollback, and custom domains
 
 - `tag_list` returns every Tag with its Deployment and preview link.
-- `tag_move({ projectId, tag, deploymentId })` points a Tag at a ready Deployment, creating the Tag when needed. Rolling back means moving the Tag to an earlier ready Deployment. Needs `pages:tags:manage`.
+- `tag_move({ projectId, tag, deploymentId })` points a Tag at a ready Deployment, creating the Tag when needed. Rolling back means moving the Tag to an earlier ready Deployment. Needs `pages:deploy`.
 - `tag_delete` removes the Tag, its runtime-configuration override, and its Tag preview. A Tag a Route still uses must be detached from that Route first.
 - The system `latest` Tag follows every successful publication. Use a named Tag such as `production` when the user needs an explicit release pointer or rollback control.
 - A custom domain is a Route with `upstreamKind: "pages"`, `pageProjectId`, and `pageTagId` of a ready Tag; an Additional Route uses `targetKind: "pages"`. Follow `ingress-and-domains` for the Domain, certificate, Route, and verification. Routes never target an immutable Deployment.
@@ -58,7 +58,7 @@ If Git admission fails, report the missing entitlement, connector, registry, or 
 
 Deploy tokens let a CI system call the REST resumable deploy API without a user session. An agent connected through MCP never needs one for its own uploads.
 
-- `token_list`, `token_create` (`name`, `allowedTagPatterns`, `allowUserTag`, optional `expiresAt`), and `token_revoke` need `pages:tokens:manage`, an OAuth manual-approval scope.
+- `token_list`, `token_create` (`name`, `allowedTagPatterns`, `allowUserTag`, optional `expiresAt`), and `token_revoke` need `pages:edit`, an OAuth manual-approval scope.
 - `token_create` returns the raw token once. Prefer letting the user create it in the Opfield Console so it is shown only to them. If the user asks you to wire CI, write the token straight into the CI provider's secret store and never print it, log it, or repeat it later.
 - Restrict `allowedTagPatterns` to the Tags that CI should publish and set an expiry when the pipeline is temporary.
 
@@ -72,11 +72,8 @@ Deploy tokens let a CI system call the REST resumable deploy API without a user 
 | --- | --- |
 | `pages:view` | Read Projects, Deployments, Tags, links, and runtime configuration |
 | `pages:create` | Create Projects in a folder or on a node |
-| `pages:deploy` | Upload through MCP or REST, attach a Git source, queue builds |
-| `pages:edit` | Project settings, Access List, preview-link rotation, runtime configuration |
-| `pages:tags:manage` | Move and delete Tags |
-| `pages:deployments:manage` | Pin and delete Deployments |
-| `pages:tokens:manage` | Deploy tokens (manual approval) |
+| `pages:deploy` | Upload through MCP or REST, attach a Git source, queue builds, move and delete Tags, pin and delete Deployments |
+| `pages:edit` | Project settings, Access List, preview-link rotation, runtime configuration, deploy tokens, Project folders (manual approval) |
 | `pages:delete` | Delete Projects (manual approval) |
 | `pages:settings:view`, `pages:settings:edit` | Pages profile |
 

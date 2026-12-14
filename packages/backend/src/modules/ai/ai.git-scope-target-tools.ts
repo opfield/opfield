@@ -13,7 +13,7 @@ export const GIT_SCOPE_TARGET_AI_TOOLS: AIToolDefinition[] = [
   {
     name: 'find_git_scope_target',
     description:
-      'Resolve a GitLab group or project path (team/sub, team/sub/app) or a GitHub owner login or owner/repository to the stable qualifier Git scopes store, like GET /integrations/{provider}/{connectorId}/scope-targets/lookup. Returns qualifier relative to the connector (group/123); the full scope is <scope>:<connectorId>/<qualifier>, for example integrations:gitlab:use:<connectorId>/group/123 (a group also covers its subgroups). Needs integrations:<provider>:view on the connector or on anything in it; a path the caller may not view or outside the connector allowlist is reported as not found. Get connectorId from list_integration_connectors.',
+      'Resolve a GitLab group or project path (team/sub, team/sub/app) or a GitHub owner login or owner/repository to the stable qualifier Git scopes store, like GET /integrations/{provider}/{connectorId}/scope-targets/lookup. Returns qualifier relative to the connector (group/123); the full scope is <scope>:<connectorId>/<qualifier>, for example integrations:git:use:<connectorId>/group/123 (a group also covers its subgroups). Needs integrations:git:view on the connector or on anything in it; a path the caller may not view or outside the connector allowlist is reported as not found. Get connectorId from list_integration_connectors.',
     parameters: {
       type: 'object',
       properties: {
@@ -37,7 +37,7 @@ export const GIT_SCOPE_TARGET_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: false,
     category: 'Integrations',
-    requiredScope: 'integrations:gitlab:view',
+    requiredScope: 'integrations:git:view',
     invalidateStores: [],
     effect: 'read',
     approvalClass: 'read',

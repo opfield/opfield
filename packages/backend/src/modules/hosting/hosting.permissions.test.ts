@@ -25,7 +25,7 @@ describe('hosting authorization boundaries', () => {
       }),
     };
     const scopes = await expandFolderScopes(db as never, [
-      'hosting:resources:power:provider/proxmox',
+      'hosting:resources:manage:provider/proxmox',
       'hosting:resources:delete:account/do-account',
       'nodes:details:n1',
       'nodes:manage:n1',
@@ -40,8 +40,8 @@ describe('hosting authorization boundaries', () => {
     expect(hasScope(scopes, 'hosting:billing:view:pve-account')).toBe(false);
   });
   it('registers scoped permissions without implicit node-to-finance grants', () => {
-    expect(isValidBaseScope('hosting:resources:power')).toBe(true);
-    expect(hasScope(['hosting:resources:power:r1'], 'hosting:resources:power:r2')).toBe(false);
+    expect(isValidBaseScope('hosting:resources:manage')).toBe(true);
+    expect(hasScope(['hosting:resources:manage:r1'], 'hosting:resources:manage:r2')).toBe(false);
     expect(canViewHostingFinance(['nodes:details', 'integrations:hosting:manage'], 'account')).toBe(false);
     expect(canViewHostingFinance(['hosting:billing:view:account'], 'account')).toBe(true);
     expect(canViewHostingFinance(['hosting:billing:view:other'], 'account')).toBe(false);
@@ -49,10 +49,9 @@ describe('hosting authorization boundaries', () => {
     for (const scope of [
       'integrations:hosting:manage',
       'hosting:resources:create',
-      'hosting:resources:power',
-      'hosting:resources:resize',
+      'hosting:resources:manage',
       'hosting:resources:delete',
-      'hosting:resources:recover',
+      'hosting:snapshots:manage',
       'hosting:billing:view',
     ])
       expect(API_TOKEN_SCOPES).toContain(scope);
@@ -71,7 +70,7 @@ describe('hosting authorization boundaries', () => {
     ).not.toThrow();
   });
   it('requires rights for all impacted roles before power/delete', () => {
-    const scopes = ['hosting:resources:power:r1', 'nodes:details', 'nodes:manage:n1'];
+    const scopes = ['hosting:resources:manage:r1', 'nodes:details', 'nodes:manage:n1'];
     expect(() => assertHostingResourceAction(scopes, 'r1', 'reboot', ['n1'])).not.toThrow();
     expect(() => assertHostingResourceAction(scopes, 'r1', 'reboot', ['n1', 'n2'])).toThrow();
     expect(() => assertHostingResourceAction(scopes, 'r1', 'delete', ['n1'])).toThrow();

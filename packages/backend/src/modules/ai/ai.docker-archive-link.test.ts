@@ -37,8 +37,9 @@ vi.mock('@/modules/nodes/service-creation-lock.js', () => ({
 
 const NODE_ID = '44444444-4444-4444-8444-444444444444';
 const CREATE = `docker:containers:create:${NODE_ID}`;
-const VOLUME_EXPORT = 'docker:volumes:export:node-1/data';
-const CONTAINER_EXPORT = 'docker:containers:export:node-1/scope-1';
+// Exporting is part of reading files.
+const VOLUME_EXPORT = 'docker:volumes:files:read:node-1/data';
+const CONTAINER_EXPORT = 'docker:containers:files:read:node-1/scope-1';
 
 const app = new Hono().route('/', dockerArchiveLinkRoutes);
 app.onError((error, c) => {
@@ -297,7 +298,7 @@ describe('Docker archive download links', () => {
     });
   });
 
-  it('refuses to make a portable export link without file access', async () => {
+  it('refuses to make an export link that carries the environment without environment access', async () => {
     const user = userWith([CONTAINER_EXPORT]);
     const { docker } = registerServices(user);
 
@@ -308,9 +309,9 @@ describe('Docker archive download links', () => {
         nodeId: 'node-1',
         containerId: 'api',
         imageMode: 'portable',
-        includeEnvironment: false,
+        includeEnvironment: true,
       })
-    ).rejects.toMatchObject({ statusCode: 403, message: expect.stringContaining('files access') });
+    ).rejects.toMatchObject({ statusCode: 403, message: expect.stringContaining('environment access') });
     expect(openDockerContainerArchiveExport).not.toHaveBeenCalled();
   });
 

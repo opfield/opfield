@@ -3,10 +3,10 @@ import { assertHostingResourceAction, assertHostingScope } from './hosting-permi
 
 describe('hosting permission diagnostics', () => {
   it.each([
-    [undefined, 'hosting:resources:power'],
-    ['vm-1', 'hosting:resources:power:vm-1'],
+    [undefined, 'hosting:resources:manage'],
+    ['vm-1', 'hosting:resources:manage:vm-1'],
   ])('reports the evaluated scope for resource %s', (id, requiredScope) => {
-    expect(() => assertHostingScope([], 'hosting:resources:power', id)).toThrowError(
+    expect(() => assertHostingScope([], 'hosting:resources:manage', id)).toThrowError(
       expect.objectContaining({
         statusCode: 403,
         code: 'HOSTING_ACCESS_DENIED',
@@ -18,15 +18,17 @@ describe('hosting permission diagnostics', () => {
 
   it('reports the missing hosted-node permission rather than the already-granted action', () => {
     expect(() =>
-      assertHostingResourceAction(['hosting:resources:power:vm-1', 'nodes:details:node-1'], 'vm-1', 'start', ['node-1'])
+      assertHostingResourceAction(['hosting:resources:manage:vm-1', 'nodes:details:node-1'], 'vm-1', 'start', [
+        'node-1',
+      ])
     ).toThrowError(expect.objectContaining({ details: { requiredScope: 'nodes:manage:node-1' } }));
   });
 
-  it.each(['hosting:resources:power', 'hosting:resources:power:vm-1'])('preserves allowed grant %s', (scope) => {
-    expect(() => assertHostingScope([scope], 'hosting:resources:power', 'vm-1')).not.toThrow();
+  it.each(['hosting:resources:manage', 'hosting:resources:manage:vm-1'])('preserves allowed grant %s', (scope) => {
+    expect(() => assertHostingScope([scope], 'hosting:resources:manage', 'vm-1')).not.toThrow();
   });
 
   it('still denies an unrelated resource', () => {
-    expect(() => assertHostingScope(['hosting:resources:power:vm-2'], 'hosting:resources:power', 'vm-1')).toThrow();
+    expect(() => assertHostingScope(['hosting:resources:manage:vm-2'], 'hosting:resources:manage', 'vm-1')).toThrow();
   });
 });

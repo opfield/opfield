@@ -102,7 +102,6 @@ export function DashboardLayout() {
     "settings:opfield:edit",
     "inference:providers:view",
     "inference:providers:manage",
-    "inference:models:manage",
     "inference:limits:manage",
   ].every((scope) => currentUser?.scopes?.includes(scope));
   const aiWorkspaceConfigured = uiBootstrap?.aiWorkspace.configured ?? false;
@@ -339,8 +338,11 @@ export function DashboardLayout() {
           "docker-networks",
           () => docker.fetchNetworks(null, "", shell?.navigation.dockerNodes)
         );
-        addDockerTask(useAuthStore.getState().hasScopedAccess("docker:tasks"), "docker-tasks", () =>
-          docker.fetchTasks(null)
+        addDockerTask(
+          useAuthStore.getState().hasScopedAccess("docker:containers:view") ||
+            useAuthStore.getState().hasScopedAccess("docker:images:view"),
+          "docker-tasks",
+          () => docker.fetchTasks(null)
         );
         void api.prefetchAll(hasAdminScopes, prewarmController.signal, extraTasks);
       } catch (error) {

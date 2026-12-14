@@ -79,7 +79,7 @@ Use find_resource with an empty query and a concrete type when the user asks to 
 - Never use generic revoke/delete operations for system certificates or CAs: server policy rejects them. This tool cannot revoke, delete, issue, export keys, or clean up certificates.
 
 ## PKI Certificates On Routes
-PKI certificates live in a separate store from SSL certificates. A PKI TLS server certificate (issue_certificate → { certificate, message }) serves a route in one of two ways; both need pki:cert:deploy on the certificate or its issuing CA, and Opfield reissues the leaf before it expires while it holds the key:
+PKI certificates live in a separate store from SSL certificates. A PKI TLS server certificate (issue_certificate → { certificate, message }) serves a route in one of two ways; both need pki:cert:view on the certificate or its issuing CA, and Opfield reissues the leaf before it expires while it holds the key:
 1. Directly: internalCertificateId = certificate.id on create_route or update_route (with sslEnabled: true).
 2. Through the SSL store: link_internal_cert(internalCertId: certificate.id) creates an SSL certificate entry with its own ID, which routes then use as sslCertificateId. Use this to pick it in the console's route SSL settings or to manage it with the SSL certificates.
 When a route has both, the SSL store certificate (sslCertificateId) is served. get_route returns sslCertificateId, internalCertificateId and certificate (source "ssl" or "pki", id, name, status, notAfter: the one served).
@@ -92,7 +92,7 @@ SSL certificates in Opfield enable HTTPS on ingress routes. Three types exist:
 ## Types
 1. **ACME** (Let's Encrypt): Automated free certificates via request_acme_cert. Requires domain verification. Auto-renewable.
 2. **Upload**: Manually uploaded PEM certificate + private key via manage_ssl_certificate({ operation: "upload", ... }). No auto-renewal — must be re-uploaded before expiry.
-3. **Internal**: Linked from PKI store via link_internal_cert(internalCertId); needs ssl:cert:issue on the destination and pki:cert:deploy (or pki:cert:export) on the PKI certificate or its CA. Uses the PKI cert's key material, which only nginx receives. When Opfield holds the key, it reissues the leaf from the same CA and template daily once two thirds of its lifetime have passed (unless the CA ends too soon for a longer replacement, or the certificate lives less than 3 days), and pushes it to every route (auto-renew shows as "Reissue"; toggle with manage_ssl_certificate set_auto_renew). manage_ssl_certificate({ operation: "renew" }) reissues it now and needs pki:cert:issue on the CA. CSR-issued links (no key in Opfield) only alert: issue a new certificate and re-link it.
+3. **Internal**: Linked from PKI store via link_internal_cert(internalCertId); needs ssl:cert:issue on the destination and pki:cert:view (or pki:cert:export) on the PKI certificate or its CA. Uses the PKI cert's key material, which only nginx receives. When Opfield holds the key, it reissues the leaf from the same CA and template daily once two thirds of its lifetime have passed (unless the CA ends too soon for a longer replacement, or the certificate lives less than 3 days), and pushes it to every route (auto-renew shows as "Reissue"; toggle with manage_ssl_certificate set_auto_renew). manage_ssl_certificate({ operation: "renew" }) reissues it now and needs pki:cert:issue on the CA. CSR-issued links (no key in Opfield) only alert: issue a new certificate and re-link it.
 
 ## ACME Certificates (Let's Encrypt)
 - request_acme_cert({ domains: ["example.com", "www.example.com"], challengeType: "http-01" })
@@ -232,7 +232,7 @@ Domains are registered public hostnames with an explicit nginx ingress assignmen
 - nginxNodeId is optional only when exactly one Nginx node with a detected public address is open to the caller's domains:create grant at the destination; otherwise create_domain fails with DOMAIN_NGINX_NODE_REQUIRED and lists the eligible nodes
 - Registered domains and their routes must use the same nginx node or ingress group. create_route may omit nodeId for a registered domain: the route uses the domain's ingress node or group
 - ingressGroupId on create_domain (or manage_domain update) serves the domain and its routes from every member of an ingress group; Cloudflare DNS then lists every active member address (topic ingress-groups)
-- create_domain requires domains:create, and delete_domain requires domains:delete. Those domain permissions include the managed DNS records for the domain
+- create_domain requires domains:create, and delete_domain requires domains:edit. Those domain permissions include the managed DNS records for the domain
 - For matched_existing domains, pass deleteDns=false to keep DNS and remove only the Opfield mapping, or deleteDns=true to remove the adopted Cloudflare records`,
 
   templates: `# Certificate Templates
@@ -407,7 +407,7 @@ Opfield manages public ingress through nginx daemon nodes running on remote serv
 - Useful for complex configurations that templates can't express
 - Ordinary route list/detail responses omit rawConfig and rawConfigEnabled
 - Raw content can only be read through explicit raw config read/render paths with raw-read permission
-- Enabling or disabling raw mode and writing raw config both require proxy:raw:write
+- Enabling or disabling raw mode and writing raw config both require proxy:advanced
 - proxy:unrestricted skips the dangerous raw and advanced directive validation for the same route
 - Use get_route_rendered_config to see the current generated config before switching to raw mode
 
@@ -546,7 +546,7 @@ Daemons report hardware/OS info on registration:
 - **Rename**: change display name (does not affect hostname).
 - **Delete**: removes the node from Opfield. The daemon will fail to reconnect (mTLS cert becomes invalid).
 - **Pin to sidebar**: quick-access link in the sidebar navigation.
-- **Service creation lock**: \`set_node_service_creation_lock\` (\`nodes:lock\`) stops new routes and containers from being placed on a node. On a Build Worker it stops new builds: builds it runs finish, queued builds go to other Build Workers, and while every online Build Worker is locked new builds are refused (503) and queued builds wait.
+- **Service creation lock**: \`set_node_service_creation_lock\` (\`nodes:manage\`) stops new routes and containers from being placed on a node. On a Build Worker it stops new builds: builds it runs finish, queued builds go to other Build Workers, and while every online Build Worker is locked new builds are refused (503) and queued builds wait.
 - **Nginx service problem**: \`lastHealthReport.nginxServiceProblem\` on an nginx node names a problem of the host's nginx service that only root can fix (nginx stopped with its pid directory gone, a pid file left to root, an Alpine nginx service that leaves the pid file to root), ending with the command to run as root. Relay it as it is; Opfield cannot run it.
 - **Loopback peer problem**: \`lastHealthReport.loopbackPeerProblem\` on a Docker node says the daemon cannot tell which local user connects to its registry proxy (127.0.0.1:5443) and backup relay ports (no sock_diag: \`tcp_diag\`/\`inet_diag\` not loaded, an unprivileged container, gVisor), so they serve every local user as before 2.13; pulls and backups keep working. Relay the fix it names (\`modprobe tcp_diag\` as root on the host).
 - **Nginx version notice**: \`lastHealthReport.nginxVersionNotice\` on an nginx node says that its nginx is older than 1.30.6, the oldest Opfield supports, and what happens or what to do (the daemon upgrades nginx itself; \`lastHealthReport.nginxUpgrade\` has its state, detail and, when the daemon cannot run it, the root command). Relay it as it is.
@@ -592,8 +592,8 @@ Automated cleanup tasks, configurable in Settings.
 
 ## Permissions
 - \`housekeeping:view\` — read config, stats, and run history.
-- \`housekeeping:run\` — trigger a manual run.
-- \`housekeeping:configure\` — edit config and schedule.`,
+- \`housekeeping:manage\` — trigger a manual run.
+- \`housekeeping:manage\` — edit config and schedule.`,
 
   permissions: PERMISSIONS_DOC,
 };

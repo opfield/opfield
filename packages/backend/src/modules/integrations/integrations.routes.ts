@@ -143,13 +143,13 @@ function requireGitOperation(
 
 integrationsRoutes.get(
   '/github/oauth',
-  requireGitOperation('github', ['integrations:github:view', 'integrations:github:manage']),
+  requireGitOperation('github', ['integrations:git:view', 'integrations:git:manage']),
   async (c) => c.json({ data: container.resolve(IntegrationsService).getGitHubOAuthAvailability() })
 );
 
 integrationsRoutes.post(
   '/github/oauth/sessions',
-  requireGitOperation('github', 'integrations:github:manage'),
+  requireGitOperation('github', 'integrations:git:manage'),
   async (c) => {
     const input = GitHubOAuthStartSchema.parse(await c.req.json());
     const data = await container.resolve(IntegrationsService).startGitHubOAuth(input, c.get('user')!.id);
@@ -159,7 +159,7 @@ integrationsRoutes.post(
 
 integrationsRoutes.get(
   '/github/oauth/sessions/:id',
-  requireGitOperation('github', 'integrations:github:manage', { connectorParam: null }),
+  requireGitOperation('github', 'integrations:git:manage', { connectorParam: null }),
   async (c) => {
     const data = await container
       .resolve(IntegrationsService)
@@ -170,7 +170,7 @@ integrationsRoutes.get(
 
 integrationsRoutes.delete(
   '/github/oauth/sessions/:id',
-  requireGitOperation('github', 'integrations:github:manage', { connectorParam: null }),
+  requireGitOperation('github', 'integrations:git:manage', { connectorParam: null }),
   async (c) => {
     const data = await container.resolve(IntegrationsService).cancelGitHubOAuth(c.req.param('id'), c.get('user')!.id);
     return c.json({ data });
@@ -179,7 +179,7 @@ integrationsRoutes.delete(
 
 integrationsRoutes.post(
   '/github/connectors/preview-test',
-  requireGitOperation('github', 'integrations:github:manage'),
+  requireGitOperation('github', 'integrations:git:manage'),
   async (c) => {
     const input = GitHubConnectorPreviewTestSchema.parse(await c.req.json());
     const data = await container.resolve(IntegrationsService).previewGitHubConnectorTest(input);
@@ -198,21 +198,21 @@ integrationsRoutes.post(
 );
 
 for (const provider of ['github', 'git'] as const) {
-  const scopeBase = `integrations:${provider}`;
+  const scopeBase = 'integrations:git';
   integrationsRoutes.get(
     `/${provider}/connectors`,
     requireGitOperation(provider, [`${scopeBase}:view`, `${scopeBase}:manage`], { scopeTarget: 'within-connector' }),
     async (c) => {
       const enabled = c.req.query('enabled');
       const service = container.resolve(IntegrationsService);
-      const visibility = gitConnectorVisibility(requestScopes(c), provider);
+      const visibility = gitConnectorVisibility(requestScopes(c));
       const connectors = await service.listGitConnectors(
         provider,
         enabled === undefined ? undefined : enabled === 'true'
       );
       return c.json({
         data: connectors.flatMap((connector) => {
-          const access = visibility(connector.id);
+          const access = visibility(connector.id, provider);
           if (!access.visible) return [];
           return [access.full ? connector : { ...connector, allowlistEntries: [] }];
         }),
@@ -362,7 +362,7 @@ integrationsRoutes.delete('/ssh/connectors/:id', requireGitOperation('ssh', 'int
 integrationsRoutes.openapi(
   {
     ...listGitLabConnectorsRoute,
-    middleware: requireGitLabOperation('connector.list', ['integrations:gitlab:view', 'integrations:gitlab:manage'], {
+    middleware: requireGitLabOperation('connector.list', ['integrations:git:view', 'integrations:git:manage'], {
       scopeTarget: 'within-connector',
       connectorParam: null,
     }),
@@ -370,8 +370,10 @@ integrationsRoutes.openapi(
   async (c) => {
     const service = container.resolve(IntegrationsService);
     const query = GitLabConnectorListQuerySchema.parse(c.req.query());
-    const visibility = gitConnectorVisibility(requestScopes(c), 'gitlab');
-    const data = (await service.listGitLabConnectors(query)).filter((connector) => visibility(connector.id).visible);
+    const visibility = gitConnectorVisibility(requestScopes(c));
+    const data = (await service.listGitLabConnectors(query)).filter(
+      (connector) => visibility(connector.id, 'gitlab').visible
+    );
     return c.json({ data });
   }
 );
@@ -494,7 +496,7 @@ integrationsRoutes.openapi(
   {
     ...syncCloudflareConnectorRoute,
     middleware: requireCloudflareOperation('connector.sync', [
-      'integrations:cloudflare:sync',
+      'integrations:cloudflare:view',
       'integrations:cloudflare:manage',
     ]),
   },
@@ -524,7 +526,7 @@ integrationsRoutes.openapi(
 integrationsRoutes.openapi(
   {
     ...createGitLabConnectorRoute,
-    middleware: requireGitLabOperation('connector.create', 'integrations:gitlab:manage'),
+    middleware: requireGitLabOperation('connector.create', 'integrations:git:manage'),
   },
   async (c) => {
     const service = container.resolve(IntegrationsService);
@@ -538,7 +540,7 @@ integrationsRoutes.openapi(
 integrationsRoutes.openapi(
   {
     ...previewGitLabConnectorTestRoute,
-    middleware: requireGitLabOperation('connector.preview_test', 'integrations:gitlab:manage'),
+    middleware: requireGitLabOperation('connector.preview_test', 'integrations:git:manage'),
   },
   async (c) => {
     const service = container.resolve(IntegrationsService);
@@ -551,7 +553,7 @@ integrationsRoutes.openapi(
 integrationsRoutes.openapi(
   {
     ...previewGitLabAllowlistRoute,
-    middleware: requireGitLabOperation('connector.allowlist.preview_search', 'integrations:gitlab:manage'),
+    middleware: requireGitLabOperation('connector.allowlist.preview_search', 'integrations:git:manage'),
   },
   async (c) => {
     const service = container.resolve(IntegrationsService);
@@ -565,7 +567,7 @@ integrationsRoutes.openapi(
   {
     ...getGitLabConnectorRoute,
     // Like the list: a group- or project-limited grant opens the connector, without its allowlist.
-    middleware: requireGitLabOperation('connector.get', ['integrations:gitlab:view', 'integrations:gitlab:manage'], {
+    middleware: requireGitLabOperation('connector.get', ['integrations:git:view', 'integrations:git:manage'], {
       scopeTarget: 'within-connector',
     }),
   },
@@ -573,7 +575,7 @@ integrationsRoutes.openapi(
     const service = container.resolve(IntegrationsService);
     const id = c.req.param('id')!;
     const data = await service.getGitLabConnector(id);
-    const access = gitConnectorVisibility(requestScopes(c), 'gitlab')(id);
+    const access = gitConnectorVisibility(requestScopes(c))(id, 'gitlab');
     return c.json({ data: access.full ? data : { ...data, allowlistEntries: [] } });
   }
 );
@@ -581,7 +583,7 @@ integrationsRoutes.openapi(
 integrationsRoutes.openapi(
   {
     ...updateGitLabConnectorRoute,
-    middleware: requireGitLabOperation('connector.update', 'integrations:gitlab:manage'),
+    middleware: requireGitLabOperation('connector.update', 'integrations:git:manage'),
   },
   async (c) => {
     const service = container.resolve(IntegrationsService);
@@ -595,7 +597,7 @@ integrationsRoutes.openapi(
 integrationsRoutes.openapi(
   {
     ...deleteGitLabConnectorRoute,
-    middleware: requireGitLabOperation('connector.delete', 'integrations:gitlab:manage'),
+    middleware: requireGitLabOperation('connector.delete', 'integrations:git:manage'),
   },
   async (c) => {
     const service = container.resolve(IntegrationsService);
@@ -608,7 +610,7 @@ integrationsRoutes.openapi(
 integrationsRoutes.openapi(
   {
     ...rotateGitLabConnectorTokenRoute,
-    middleware: requireGitLabOperation('connector.token.rotate', 'integrations:gitlab:manage'),
+    middleware: requireGitLabOperation('connector.token.rotate', 'integrations:git:manage'),
   },
   async (c) => {
     const service = container.resolve(IntegrationsService);
@@ -624,7 +626,7 @@ integrationsRoutes.openapi(
     ...getGitLabConnectorCapabilitiesRoute,
     middleware: requireGitLabOperation(
       'connector.capabilities.get',
-      ['integrations:gitlab:view', 'integrations:gitlab:manage'],
+      ['integrations:git:view', 'integrations:git:manage'],
       { scopeTarget: 'within-connector' }
     ),
   },
@@ -636,7 +638,7 @@ integrationsRoutes.openapi(
 );
 
 integrationsRoutes.openapi(
-  { ...testGitLabConnectorRoute, middleware: requireGitLabOperation('connector.test', 'integrations:gitlab:manage') },
+  { ...testGitLabConnectorRoute, middleware: requireGitLabOperation('connector.test', 'integrations:git:manage') },
   async (c) => {
     const service = container.resolve(IntegrationsService);
     const user = c.get('user')!;
@@ -648,7 +650,7 @@ integrationsRoutes.openapi(
 integrationsRoutes.openapi(
   {
     ...syncGitLabConnectorRoute,
-    middleware: requireGitLabOperation('connector.sync', 'integrations:gitlab:manage'),
+    middleware: requireGitLabOperation('connector.sync', 'integrations:git:manage'),
   },
   async (c) => {
     const service = container.resolve(IntegrationsService);
@@ -692,7 +694,7 @@ integrationsRoutes.openapi(
 integrationsRoutes.openapi(
   {
     ...searchGitLabAllowlistRoute,
-    middleware: requireGitLabOperation('connector.allowlist.search', 'integrations:gitlab:manage'),
+    middleware: requireGitLabOperation('connector.allowlist.search', 'integrations:git:manage'),
   },
   async (c) => {
     const service = container.resolve(IntegrationsService);
@@ -705,7 +707,7 @@ integrationsRoutes.openapi(
 integrationsRoutes.openapi(
   {
     ...listGitLabAllowlistOptionsRoute,
-    middleware: requireGitLabOperation('connector.allowlist.options', 'integrations:gitlab:manage'),
+    middleware: requireGitLabOperation('connector.allowlist.options', 'integrations:git:manage'),
   },
   async (c) => {
     const service = container.resolve(IntegrationsService);
@@ -717,7 +719,7 @@ integrationsRoutes.openapi(
 integrationsRoutes.openapi(
   {
     ...refreshGitLabAllowlistOptionsRoute,
-    middleware: requireGitLabOperation('connector.allowlist.options.refresh', 'integrations:gitlab:manage'),
+    middleware: requireGitLabOperation('connector.allowlist.options.refresh', 'integrations:git:manage'),
   },
   async (c) => {
     const service = container.resolve(IntegrationsService);

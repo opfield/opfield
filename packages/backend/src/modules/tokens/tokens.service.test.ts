@@ -111,37 +111,46 @@ describe('TokensService.validateToken limits', () => {
 describe('TokensService.validateToken', () => {
   it('keeps a project-limited Git scope inside the owner group grant and checks both at request time', async () => {
     const connector = '33333333-3333-4333-8333-333333333333';
+    // Stored the way migration 0294 leaves a v2.13 token and group: the GitLab names stay next to the Git ones.
     const db = createDb({
       userGroupId: 'developers',
       tokenScopes: [
         `integrations:gitlab:repo:read:${connector}/project/42`,
         `integrations:gitlab:repo:read:${connector}/project/43`,
+        `integrations:git:repo:read:${connector}/project/42`,
+        `integrations:git:repo:read:${connector}/project/43`,
       ],
       groups: [
         {
           id: 'developers',
           name: 'developers',
           parentId: null,
-          scopes: [`integrations:gitlab:repo:read:${connector}/group/7`],
+          scopes: [
+            `integrations:gitlab:repo:read:${connector}/group/7`,
+            `integrations:git:repo:read:${connector}/group/7`,
+          ],
         },
       ],
     });
 
     const result = await createService(db).validateToken('gw_test_token');
 
-    expect(result?.user.accountScopes).toEqual([`integrations:gitlab:repo:read:${connector}/group/7`]);
+    // The retired names grant nothing; the Git names carry the access.
+    expect(result?.user.accountScopes).toEqual([`integrations:git:repo:read:${connector}/group/7`]);
     const caller = { scopes: result?.scopes ?? [], accountScopes: result?.user.accountScopes };
     // Project 42 lies in group 7, project 43 in group 8.
     expect(
-      principalHasGitRepositoryScope(caller, 'integrations:gitlab:repo:read', {
+      principalHasGitRepositoryScope(caller, 'integrations:git:repo:read', {
         connectorId: connector,
+        provider: 'gitlab',
         repositoryId: '42',
         containerIds: ['7'],
       })
     ).toBe(true);
     expect(
-      principalHasGitRepositoryScope(caller, 'integrations:gitlab:repo:read', {
+      principalHasGitRepositoryScope(caller, 'integrations:git:repo:read', {
         connectorId: connector,
+        provider: 'gitlab',
         repositoryId: '43',
         containerIds: ['8'],
       })
@@ -328,38 +337,33 @@ describe('resolveRequestedTokenScopes', () => {
     );
   });
 
-  it('adds the migration 0200 grants a new token owner can delegate, and only on creation', () => {
+  it('no longer adds the migration 0200 grants to a new token', () => {
     const owner = [
-      'integrations:github:manage',
-      'integrations:github:repo:read',
-      'integrations:github:repo:write',
+      'integrations:git:manage',
+      'integrations:git:repo:read',
+      'integrations:git:repo:write',
       'docker:volumes:create',
+      'docker:volumes:edit',
       'pki:ca:create:root',
       'pki:ca:edit',
       'pki:ca:export',
     ];
-    // Repository writes need manual approval, so they are never added implicitly.
-    expect(resolveRequestedTokenScopes(['integrations:github:manage'], owner, 'create')).toEqual([
-      'integrations:github:manage',
-      'integrations:github:repo:read',
+    expect(resolveRequestedTokenScopes(['integrations:git:manage'], owner, 'create')).toEqual([
+      'integrations:git:manage',
     ]);
-    // Neither is CA key export.
-    expect(resolveRequestedTokenScopes(['pki:ca:create:root'], owner, 'create')).toEqual([
-      'pki:ca:create:root',
-      'pki:ca:edit',
-    ]);
-    // docker:volumes:edit is not held by the owner, so it is not added.
+    expect(resolveRequestedTokenScopes(['pki:ca:create:root'], owner, 'create')).toEqual(['pki:ca:create:root']);
     expect(resolveRequestedTokenScopes(['docker:volumes:create'], owner, 'create')).toEqual(['docker:volumes:create']);
-    expect(resolveRequestedTokenScopes(['integrations:github:manage'], owner, 'update')).toEqual([
-      'integrations:github:manage',
-    ]);
   });
 
-  it('adds nothing to a new token that asks for exactly its scopes', () => {
-    const owner = ['integrations:github:view', 'integrations:github:use', 'integrations:github:repo:read'];
-    const use = ['integrations:github:use', 'integrations:github:view'];
-    expect(resolveRequestedTokenScopes(use, owner, 'create', { exact: true })).toEqual(use);
-    expect(resolveRequestedTokenScopes(use, owner, 'create')).toEqual(['integrations:github:repo:read', ...use]);
+  it('rewrites v2.13 names with their qualifier, with or without exactScopes', () => {
+    const owner = ['integrations:git:view', 'integrations:git:use', 'integrations:git:repo:read'];
+    const use = ['integrations:github:use:c1', 'integrations:github:view:c1'];
+    const expected = ['integrations:git:use:c1', 'integrations:git:view:c1'];
+    expect(resolveRequestedTokenScopes(use, owner, 'create', { exact: true })).toEqual(expected);
+    expect(resolveRequestedTokenScopes(use, owner, 'create')).toEqual(expected);
+    expect(resolveRequestedTokenScopes(['nodes:rename:n1', 'nodes:lock:n1'], owner, 'update')).toEqual([
+      'nodes:manage:n1',
+    ]);
   });
 });
 

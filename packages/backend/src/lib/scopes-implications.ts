@@ -24,7 +24,6 @@ import { FOLDER_CREATION_SCOPES } from './scopes-resource.js';
 /** Families whose view scope is not `<family>:view`. */
 const NAMED_FAMILY_VIEWS: Readonly<Record<string, string>> = {
   nodes: 'nodes:details',
-  'docker:tasks': 'docker:tasks',
 };
 
 /**
@@ -32,28 +31,8 @@ const NAMED_FAMILY_VIEWS: Readonly<Record<string, string>> = {
  * mutation, never item visibility (moving items still needs the item's own edit scope).
  */
 const STANDALONE_SCOPES = new Set<string>([
-  'storage:folders:manage',
-  'domains:folders:manage',
-  'proxy:folders:manage',
-  'pages:folders:manage',
-  'apps:folders:manage',
-  'ssl:cert:folders:manage',
-  'pki:ca:folders:manage',
   'pki:cert:folders:manage',
-  'pki:templates:folders:manage',
-  'proxy:templates:folders:manage',
-  'nodes:folders:manage',
-  'admin:users:folders:manage',
-  'admin:groups:folders:manage',
   'docker:folders:manage',
-  'databases:folders:manage',
-  'logs:environments:folders:manage',
-  'logs:schemas:folders:manage',
-  'notifications:alerts:folders:manage',
-  'notifications:webhooks:folders:manage',
-  'acl:folders:manage',
-  // Picks a stateful node as a backup runner; it does not make the node itself visible.
-  'nodes:backups:execute',
   // A browser maintenance code for testing a Route in maintenance; it does not reveal Route config.
   'proxy:maintenance:bypass',
   // Registry push/pull credentials for CI; they do not reveal registry configuration.
@@ -69,30 +48,24 @@ const EXPLICIT_IMPLICATIONS: Readonly<Record<string, readonly string[]>> = {
   // Object access tiers: admin ⊇ write ⊇ read.
   'storage:objects:read': ['storage:objects:write', 'storage:objects:admin'],
   'storage:objects:write': ['storage:objects:admin'],
-  // Revealing the saved credentials is broader than letting a backup use them.
-  'storage:credentials:use': ['storage:credentials:reveal'],
   // Query tiers: admin ⊇ write ⊇ read.
   'databases:query:read': ['databases:query:write', 'databases:query:admin'],
   'databases:query:write': ['databases:query:admin'],
   // Reading an environment's logs or managing its ingest tokens needs the environment itself.
-  'logs:environments:view': ['logs:read', 'logs:tokens:view'],
+  'logs:environments:view': ['logs:read', 'logs:tokens:manage'],
   // Editing a node's nginx config needs to read it; reading it needs the node.
   'nodes:config:view': ['nodes:manage'],
-  'nodes:details': ['nodes:config:view', 'nodes:firewall:view'],
-  // Changing a node's provider firewall needs to read it.
-  'nodes:firewall:view': ['nodes:firewall:manage'],
-  // Model management is part of provider administration.
-  'inference:providers:view': ['inference:models:manage'],
+  'nodes:details': ['nodes:config:view'],
   // Availability policies act on a container, deployment, or Compose workload.
   'docker:containers:view': ['docker:availability:manage'],
   // Secret values are delivered to the workload as environment variables, so a secrets holder already reads both.
   'docker:containers:environment': ['docker:containers:secrets'],
-  // Snapshot mutations act on one existing VM and keep implying that VM's snapshot view.
-  'hosting:snapshots:view': ['hosting:snapshots:create'],
+  // Snapshot management acts on one existing VM, so it shows that VM.
+  'hosting:resources:view': ['hosting:snapshots:manage'],
   // Renewal was part of issue before it had its own scope; issue still renews, but never reveals certificates.
   'ssl:cert:renew': ['ssl:cert:issue'],
-  // Exporting the private key covers letting nginx use it.
-  'pki:cert:deploy': ['pki:cert:export'],
+  // Sandbox cloning keeps its GitLab name and qualifiers; it used to imply the GitLab connector view, now the Git one.
+  'integrations:git:view': ['integrations:gitlab:sandbox:clone'],
   // Linking a workload used to need these, so their holders keep it.
   'databases:bind': ['databases:edit'],
   'storage:bind': ['storage:iam'],

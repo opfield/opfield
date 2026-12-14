@@ -69,7 +69,7 @@ export async function manageLoggingTool(user: User, args: Record<string, unknown
       return service.update(id, input, user.id);
     }
     if (operation === 'delete') {
-      ensureLoggingScope(user, 'logs:environments:delete', id);
+      ensureLoggingScope(user, 'logs:environments:edit', id);
       await service.delete(id, user.id);
       return { success: true };
     }
@@ -105,7 +105,7 @@ export async function manageLoggingTool(user: User, args: Record<string, unknown
       return service.update(id, UpdateLoggingSchemaSchema.parse(payload), user.id);
     }
     if (operation === 'delete') {
-      ensureLoggingScope(user, 'logs:schemas:delete', id);
+      ensureLoggingScope(user, 'logs:schemas:edit', id);
       await service.delete(id, user.id);
       return { success: true };
     }
@@ -116,7 +116,11 @@ export async function manageLoggingTool(user: User, args: Record<string, unknown
     const environmentId = String(args.environmentId ?? '');
     ensureLoggingScope(
       user,
-      operation === 'list' ? 'logs:tokens:view' : operation === 'create' ? 'logs:tokens:create' : 'logs:tokens:delete',
+      operation === 'list'
+        ? 'logs:environments:view'
+        : operation === 'create'
+          ? 'logs:tokens:manage'
+          : 'logs:tokens:manage',
       environmentId
     );
     if (operation === 'list') return service.list(environmentId);

@@ -20,13 +20,13 @@
 
 `manage_docker_migration` operations: `preflight`, `start`, `list`, `get`, `cancel`, `retry_cleanup`, `resolve`.
 
-- Always run `preflight` first and pass its exact fingerprint to `start`. It needs `docker:containers:migrate`, an OAuth manual-approval scope.
+- Always run `preflight` first and pass its exact fingerprint to `start`. It needs `docker:containers:manage`, an OAuth manual-approval scope.
 - Secure Runtime and GPU-attached workloads are not eligible.
 - Done means the resource is healthy on the target Node and source cleanup completed.
 
 ## Archive export and import
 
-- `download_docker_archive` exports a Container (`.ofca`) or a volume (`.tar.gz`); it needs `docker:containers:export` or `docker:volumes:export`, plus `docker:containers:secrets` to include secret values. Secure Runtime workloads and Containers with host bind mounts cannot be exported.
+- `download_docker_archive` exports a Container (`.ofca`) or a volume (`.tar.gz`); it needs `docker:containers:files:read` or `docker:volumes:files:read`, plus `docker:containers:secrets` to include secret values. Secure Runtime workloads and Containers with host bind mounts cannot be exported.
 - `upload_docker_container_archive` imports a `.ofca` archive as a new, stopped Container; host bind mounts are rejected. Run `manage_docker_container({ operation: "archive_plan_import" })` first and pass its `resolution`.
 - With a shell, always use `operation: "link"`. It takes the same arguments as `begin` (without size or hash) and returns a one-time URL, valid 15 minutes and usable once, with a ready command in `commands`: `curl -fsS -o <file> <url>` streams an export from the node; `curl -sS --fail-with-body -T container.ofca <url>` streams an archive into the import and prints the new Container. Run it right away. A failed or interrupted upload imports nothing; if a download's curl exits non-zero, delete the partial file. Either way, create a new link to retry.
 - Without a shell, `begin`/`chunk` carries at most 1 MiB of base64 per call; it fails for anything but small archives.
@@ -38,4 +38,4 @@ The **Secure** profile (gVisor) cannot attach GPUs or devices, use host bind mou
 
 ## Scopes
 
-`docker:containers:view|create|edit|manage|environment|delete|console|files:read|files:write|export|secrets|webhooks|mounts|migrate`, `docker:compose:view|create|manage|delete`, `docker:images:view|pull|delete`, `docker:volumes:*`, `docker:networks:*`, `docker:registries:*`, `docker:tasks`, `docker:tasks:manage`, `docker:folders:manage`. A Node-level grant covers every Container and Deployment on that Node; a child grant (`<nodeId>/<resourceId>`) covers one. Console, file, export, secret, mount, and migration scopes are OAuth manual-approval scopes. Full table: [Scopes reference](https://docs.opfield.dev/en/identity/scopes-reference/).
+`docker:containers:view|create|edit|manage|environment|delete|console|files:read|files:write|secrets|webhooks|mounts`, `docker:compose:view|create|manage|delete`, `docker:images:view|pull|delete`, `docker:volumes:*`, `docker:networks:*`, `docker:registries:*`, `docker:folders:manage`. Background tasks follow the workload: `docker:containers:view` lists them and `docker:containers:manage` (`docker:images:pull` for pulls) force-cancels them. A Node-level grant covers every Container and Deployment on that Node; a child grant (`<nodeId>/<resourceId>`) covers one. Console, file, secret, mount, and `manage` scopes are OAuth manual-approval scopes. Full table: [Scopes reference](https://docs.opfield.dev/en/identity/scopes-reference/).

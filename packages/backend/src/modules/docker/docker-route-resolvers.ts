@@ -18,7 +18,6 @@ const SCOPED_DOCKER_NODE_SCOPES = [
   'docker:containers:create',
   'docker:containers:manage',
   'docker:containers:console',
-  'docker:containers:migrate',
   'docker:containers:delete',
   'docker:containers:edit',
   'docker:containers:environment',
@@ -26,7 +25,6 @@ const SCOPED_DOCKER_NODE_SCOPES = [
   'docker:containers:secrets',
   'docker:containers:files:read',
   'docker:containers:files:write',
-  'docker:containers:export',
   'docker:containers:webhooks',
   'docker:containers:mounts',
   'docker:images:view',
@@ -39,7 +37,6 @@ const SCOPED_DOCKER_NODE_SCOPES = [
   'docker:volumes:files:write',
   'docker:networks:view',
   'docker:networks:create',
-  'docker:networks:delete',
   'docker:networks:edit',
 ] as const;
 

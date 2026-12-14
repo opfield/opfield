@@ -53,7 +53,7 @@ Previews are public: anyone who has the link can open it. The hostnames are rand
 ## Revoke, replace, roll back
 
 - **A leaked or over-shared link:** `manage_pages({ operation: "project_rotate_preview_hash", projectId })` gives the Project a new preview hash and new Deployment slugs, revokes every old preview link at once, and republishes new ones. Every link already shared stops working, including Tag links, so confirm first. Afterwards read the new links with `deployment_links` or `tag_list` and share only the intended ones. Custom-domain Routes are unaffected.
-- **One Deployment:** `deployment_delete` (needs `pages:deployments:manage`). Opfield refuses it with `PAGE_DEPLOYMENT_PROTECTED` while the Deployment is pinned or still serves a named Tag or Route; move or unpin those first, and only with the user's approval.
+- **One Deployment:** `deployment_delete` (needs `pages:deploy`). Opfield refuses it with `PAGE_DEPLOYMENT_PROTECTED` while the Deployment is pinned or still serves a named Tag or Route; move or unpin those first, and only with the user's approval.
 - **Roll back a Tag:** `tag_move({ projectId, tag, deploymentId })` to an earlier ready Deployment.
 
 ## What to tell the user

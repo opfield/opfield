@@ -48,26 +48,29 @@ const VIEW_SCOPE: Record<StoredFolderType, string> = {
   "access-list": "acl:view",
 };
 
-/** Folder management scope of each list (a folder grant manages that folder's subfolders), then broad alternatives. */
+/**
+ * Folder management scope of each list (whoever edits the section; a folder grant manages that folder's subfolders),
+ * then broad alternatives.
+ */
 const MANAGE_SCOPES: Record<StoredFolderType, string[]> = {
-  node: ["nodes:folders:manage"],
-  domain: ["domains:folders:manage"],
-  "ssl-certificate": ["ssl:cert:folders:manage"],
-  "pki-ca": ["pki:ca:folders:manage"],
+  node: ["nodes:manage"],
+  domain: ["domains:edit"],
+  "ssl-certificate": ["ssl:cert:issue"],
+  "pki-ca": ["pki:ca:edit"],
   "pki-certificate": ["pki:cert:folders:manage"],
-  "pki-template": ["pki:templates:folders:manage"],
-  "nginx-template": ["proxy:templates:folders:manage"],
-  database: ["databases:folders:manage"],
-  storage: ["storage:folders:manage"],
-  "logging-environment": ["logs:environments:folders:manage"],
-  "logging-schema": ["logs:schemas:folders:manage"],
-  "admin-user": ["admin:users:folders:manage", "admin:system"],
-  "admin-group": ["admin:groups:folders:manage", "admin:system"],
-  "pages-project": ["pages:folders:manage"],
-  app: ["apps:folders:manage"],
-  "notification-alert-rule": ["notifications:alerts:folders:manage"],
-  "notification-webhook": ["notifications:webhooks:folders:manage"],
-  "access-list": ["acl:folders:manage"],
+  "pki-template": ["pki:templates:edit"],
+  "nginx-template": ["proxy:templates:manage"],
+  database: ["databases:edit"],
+  storage: ["storage:edit"],
+  "logging-environment": ["logs:environments:edit"],
+  "logging-schema": ["logs:schemas:edit"],
+  "admin-user": ["admin:users", "admin:system"],
+  "admin-group": ["admin:groups", "admin:system"],
+  "pages-project": ["pages:edit"],
+  app: ["apps:edit"],
+  "notification-alert-rule": ["notifications:alerts:manage"],
+  "notification-webhook": ["notifications:webhooks:manage"],
+  "access-list": ["acl:edit"],
 };
 
 /**

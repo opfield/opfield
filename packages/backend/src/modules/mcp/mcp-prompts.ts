@@ -44,14 +44,14 @@ const prompts: PromptDefinition[] = [
     name: 'create-status-incident',
     title: 'Create status incident',
     description: 'Draft a status page incident workflow and operator checklist.',
-    requiredScopes: ['status-page:incidents:create', 'status-page:view'],
+    requiredScopes: ['status-page:incidents:manage', 'status-page:view'],
     text: 'Prepare a status page incident workflow. Identify affected services, customer-facing summary, severity, timestamps, and update cadence. Prompts do not create incidents directly; use only available Opfield tools or instruct the operator which REST action is needed.',
   },
   {
     name: 'review-node-health',
     title: 'Review node health',
     description: 'Review node fleet health and identify risky nodes.',
-    requiredScopes: ['nodes:details', 'nodes:details'],
+    requiredScopes: ['nodes:details'],
     text: 'Review Opfield node health. Read node resources and available details, group nodes by status and type, call out disconnected or stale nodes, and recommend the least invasive checks before using console or configuration-changing tools.',
   },
   {

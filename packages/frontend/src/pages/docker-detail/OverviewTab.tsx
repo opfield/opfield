@@ -101,10 +101,8 @@ export function OverviewTab({
   // Recent Activity appears only when there are tasks: wait for the first answer.
   const [recentTasksLoaded, setRecentTasksLoaded] = useState(false);
   useContentLoading(!recentTasksLoaded);
-  // Task history needs docker:tasks on this node; without it the panel stays hidden and nothing is requested.
-  const canViewTasks = useAuthStore(
-    (state) => state.hasScope("docker:tasks") || state.hasScope(`docker:tasks:${nodeId}`)
-  );
+  // Task history follows the container: whoever sees it sees its tasks (the server filters the list).
+  const canViewTasks = useAuthStore((state) => state.hasScopedAccess("docker:containers:view"));
   const refreshTasks = useCallback(() => {
     if (!canViewTasks) {
       setRecentTasksLoaded(true);

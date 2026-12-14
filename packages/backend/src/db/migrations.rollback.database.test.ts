@@ -9,8 +9,9 @@ import {
   canonicalizeScopes,
   isApiTokenScope,
   isRetiredScope,
+  MIGRATION_0200_RETIRED_SCOPES,
+  MIGRATION_0294_MERGED_SCOPES,
   RETIRED_SCOPE_REPLACEMENTS,
-  SCOPE_CLEANUP_MIGRATION_ADDITIONS,
 } from '@/lib/scopes.js';
 import { syncPermissionGroupsAtStartup } from '@/lib/startup-scope-sync.js';
 import { resolveEffectiveUserAccess } from '@/modules/auth/live-session-user.js';
@@ -47,6 +48,17 @@ function v2101Canonicalize(scopes: readonly string[]): string[] {
   });
   return [...new Set(valid.filter((scope) => scope === v2101Base(scope) || !valid.includes(v2101Base(scope))))].sort();
 }
+
+/** The companion grants the 0200 SQL adds next to its renames (v2.14 no longer adds them anywhere else). */
+const MIGRATION_0200_ADDITIONS = [
+  'pki:ca:edit',
+  'pki:ca:export',
+  'integrations:github:repo:read',
+  'integrations:github:repo:write',
+  'integrations:git:repo:read',
+  'integrations:git:repo:write',
+  'docker:volumes:edit',
+];
 
 const id = (suffix: string) => `00000000-0000-4000-8000-${suffix.padStart(12, '0')}`;
 const NODE = id('11');
@@ -236,11 +248,10 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
         'proxy:templates:manage',
         'proxy:unrestricted',
         'docker:folders:manage',
-        'integrations:github:repo:read',
-        'integrations:github:repo:write',
-        'integrations:gitlab:repo:write',
+        'integrations:git:manage',
         'integrations:git:repo:read',
-        'integrations:cloudflare:sync',
+        'integrations:git:repo:write',
+        'integrations:cloudflare:view',
         'docker:volumes:edit',
         'logs:read',
       ])
@@ -249,8 +260,7 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
       [
         `docker:volumes:create:${NODE}`,
         `docker:volumes:edit:${NODE}`,
-        `nodes:firewall:manage:${NODE}`,
-        `nodes:firewall:view:${NODE}`,
+        `nodes:details:${NODE}`,
         `nodes:manage:${NODE}`,
         `proxy:edit:${HOST}`,
         `proxy:unrestricted:${HOST}`,
@@ -258,7 +268,7 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
     );
     expect(upgradedAccess[TOKEN]).toEqual(
       [
-        'integrations:gitlab:repo:write',
+        'integrations:git:repo:write',
         'notifications:alerts:manage',
         'notifications:webhooks:manage',
         'proxy:view',
@@ -291,7 +301,12 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
     // maps old ones to that it already knew: the expansions the release notes list.
     expect(await stored('permission_groups', 'scopes', OPS)).not.toContain('pki:ca:edit');
     const mappedKnownNames = new Set(
-      [...Object.values(RETIRED_SCOPE_REPLACEMENTS), ...Object.values(SCOPE_CLEANUP_MIGRATION_ADDITIONS)]
+      [
+        ...Object.values(MIGRATION_0200_RETIRED_SCOPES),
+        ...Object.values(MIGRATION_0294_MERGED_SCOPES),
+        ...Object.values(RETIRED_SCOPE_REPLACEMENTS),
+        MIGRATION_0200_ADDITIONS,
+      ]
         .flat()
         .filter((scope) => V2101_SCOPES.has(scope))
     );
@@ -320,26 +335,26 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
     await migrateDatabase(pool);
     await syncPermissionGroupsAtStartup(db, 'standard');
     const reupgraded = await effectiveAccess();
-    expect(reupgraded[OPS_USER]).toEqual(upgradedAccess[OPS_USER]);
+    // The startup conversion no longer adds the v2.11 companion grants (only the 0200 SQL did): after a rollback to
+    // v2.10.1 that dropped them, only those stay away, everything else comes back.
+    const companion = (scope: string) =>
+      MIGRATION_0200_ADDITIONS.some((addition) => scope === addition || scope.startsWith(`${addition}:`));
+    const notBack = upgradedAccess[OPS_USER].filter((scope) => !reupgraded[OPS_USER].includes(scope));
+    expect(notBack.filter((scope) => !companion(scope))).toEqual([]);
+    expect(reupgraded[OPS_USER].filter((scope) => !upgradedAccess[OPS_USER].includes(scope))).toEqual([]);
     expect(reupgraded[TOKEN]).toEqual(upgradedAccess[TOKEN]);
     expect(reupgraded[QUALIFIED_USER]).toEqual(
       expect.arrayContaining([
-        ...upgradedAccess[QUALIFIED_USER],
+        ...upgradedAccess[QUALIFIED_USER].filter((scope) => !companion(scope)),
         'notifications:alerts:manage',
         'notifications:webhooks:manage',
-        'pki:ca:edit',
-        'pki:ca:export',
       ])
     );
-    // nodes:manage also brings the ingress group and node firewall scopes it covered before they had their own
-    // (migrations 0228 and 0288).
-    expect(reupgraded[id('302')]).toEqual([
-      'ingress:groups:manage',
-      'ingress:groups:view',
-      'nodes:firewall:manage',
-      'nodes:firewall:view',
-      'nodes:manage',
-    ]);
+    // The startup conversion no longer adds the v2.11 companion grants (only the 0200 SQL did).
+    expect(reupgraded[QUALIFIED_USER]).not.toContain('pki:ca:edit');
+    // nodes:manage also brings the ingress group scopes it covered before they had their own (migration 0228); node
+    // firewall rules are part of nodes:manage again.
+    expect(reupgraded[id('302')]).toEqual(['ingress:groups:manage', 'ingress:groups:view', 'nodes:manage']);
 
     // Built-in groups are exactly this release's again, so later starts leave deliberate v2.11 edits alone.
     await q('update permission_groups set scopes = $1 where id = $2', [
@@ -354,7 +369,7 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
     ]);
     await syncPermissionGroupsAtStartup(db, 'standard');
     expect(await stored('permission_groups', 'scopes', QUALIFIED)).not.toContain(`docker:volumes:edit:${NODE}`);
-    expect((await effectiveAccess())[OPS_USER]).toEqual(upgradedAccess[OPS_USER]);
+    expect((await effectiveAccess())[OPS_USER]).toEqual(reupgraded[OPS_USER]);
   });
 
   it('lets v2.10.1 create a Pages project without a preview hash', async () => {

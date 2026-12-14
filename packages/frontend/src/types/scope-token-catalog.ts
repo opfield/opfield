@@ -12,11 +12,8 @@ export const TOKEN_SCOPES = [
 const PROGRAMMATIC_DENIED_SCOPE_VALUES = new Set<string>([
   "ai:workspace:use",
   "feat:ai:configure",
-  "ai:skills:manage",
   "ai:sandbox:use",
-  "ai:sandbox:tier:medium",
   "ai:sandbox:tier:high",
-  "ai:sandbox:manage",
   "mcp:use",
   "admin:users:impersonate",
   "integrations:gitlab:sandbox:clone",

@@ -109,7 +109,7 @@ export function prepareNginxTemplateList() {
   useAuthStore.setState((state) => ({
     user: state.user && {
       ...state.user,
-      scopes: [...state.user.scopes, "proxy:templates:folders:manage"],
+      scopes: [...state.user.scopes, "proxy:templates:manage"],
     },
   }));
   expandFolders("nginx-template", [

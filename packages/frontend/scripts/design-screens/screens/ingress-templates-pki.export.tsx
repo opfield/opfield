@@ -17,7 +17,7 @@ it("ingress-templates-pki", async () => {
     },
     notes: [
       "Three built-in certificate templates in the read-only Built-in folder; five custom ones in two folders plus ungrouped.",
-      "Folder management and drag and drop need pki:templates:folders:manage (backend work); the fixture operator holds it.",
+      "Folder management and drag and drop need pki:templates:edit (backend work); the fixture operator holds it.",
     ],
   });
 });

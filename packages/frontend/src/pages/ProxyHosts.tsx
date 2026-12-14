@@ -143,7 +143,7 @@ export function ProxyHosts({
     isGrantedFolder,
     canManageSomeFolders: canManageFolders,
     canManageFolderAt,
-  } = useFolderAccess("proxy:view", "proxy:folders:manage");
+  } = useFolderAccess("proxy:view", "proxy:edit");
   const [moveFolderId, setMoveFolderId] = useState<string | null>(null);
   const shownMoveFolderId = useRetainedDialogValue(moveFolderId, moveFolderId !== null);
   const isSearchFiltering = filters.search.trim() !== "";

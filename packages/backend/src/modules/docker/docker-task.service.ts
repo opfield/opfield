@@ -98,10 +98,19 @@ export class DockerTaskService {
       containerName: task.containerName ?? null,
     });
   }
-  private emit(task: { id: string; nodeId: string; status: string; progress?: string | null; error?: string | null }) {
+  private emit(task: {
+    id: string;
+    nodeId: string;
+    type: string;
+    status: string;
+    progress?: string | null;
+    error?: string | null;
+  }) {
     this.eventBus?.publish('docker.task.changed', {
       taskId: task.id,
       nodeId: task.nodeId,
+      // Tells subscribers which resource view shows the task (docker-task-access.ts).
+      type: task.type,
       status: task.status,
       progress: task.progress ?? null,
       error: task.error ?? null,

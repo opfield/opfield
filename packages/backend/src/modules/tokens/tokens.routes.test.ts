@@ -56,12 +56,12 @@ describe('token registry access route', () => {
 
 describe('token create route', () => {
   const USE_LINE = [
-    'integrations:github:use:0b8f2a8e-6f1c-4a57-9a51-3f9d7f1b2c01/repo/7',
-    'integrations:github:view:0b8f2a8e-6f1c-4a57-9a51-3f9d7f1b2c01/repo/7',
+    'integrations:git:use:0b8f2a8e-6f1c-4a57-9a51-3f9d7f1b2c01/repo/7',
+    'integrations:git:view:0b8f2a8e-6f1c-4a57-9a51-3f9d7f1b2c01/repo/7',
   ];
 
   async function create(body: Record<string, unknown>) {
-    session.scopes = ['integrations:github:view', 'integrations:github:use', 'integrations:github:repo:read'];
+    session.scopes = ['integrations:git:view', 'integrations:git:use', 'integrations:git:repo:read'];
     const createToken = vi.fn().mockResolvedValue({ id: 'token-1' });
     container.registerInstance(TokensService, { createToken } as unknown as InstanceType<typeof TokensService>);
     const app = new OpenAPIHono<AppEnv>();
@@ -82,11 +82,19 @@ describe('token create route', () => {
     expect(await create({ scopes: USE_LINE, exactScopes: true })).toEqual(USE_LINE);
   });
 
-  it('keeps the grants older scripts expect without the flag', async () => {
-    expect(await create({ scopes: USE_LINE })).toEqual([
-      'integrations:github:repo:read:0b8f2a8e-6f1c-4a57-9a51-3f9d7f1b2c01/repo/7',
-      ...USE_LINE,
-    ]);
+  it('adds nothing without the flag (the v2.11 companion grants are gone)', async () => {
+    expect(await create({ scopes: USE_LINE })).toEqual(USE_LINE);
+  });
+
+  it('rewrites the v2.13 provider names with their qualifier', async () => {
+    expect(
+      await create({
+        scopes: [
+          'integrations:github:use:0b8f2a8e-6f1c-4a57-9a51-3f9d7f1b2c01/repo/7',
+          'integrations:github:view:0b8f2a8e-6f1c-4a57-9a51-3f9d7f1b2c01/repo/7',
+        ],
+      })
+    ).toEqual(USE_LINE);
   });
 });
 

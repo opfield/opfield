@@ -116,7 +116,7 @@ export const PLATFORM_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'Nodes',
-    requiredScope: 'nodes:rename',
+    requiredScope: 'nodes:manage',
     invalidateStores: ['nodes'],
   },
   {
@@ -133,7 +133,7 @@ export const PLATFORM_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'Nodes',
-    requiredScope: 'nodes:lock',
+    requiredScope: 'nodes:manage',
     invalidateStores: ['nodes'],
   },
   {
@@ -211,7 +211,7 @@ export const PLATFORM_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'Ingress',
-    requiredScope: 'proxy:raw:write',
+    requiredScope: 'proxy:advanced',
     invalidateStores: ['proxy'],
   },
   {
@@ -228,7 +228,7 @@ export const PLATFORM_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'Ingress',
-    requiredScope: 'proxy:raw:write',
+    requiredScope: 'proxy:advanced',
     invalidateStores: ['proxy'],
   },
 

@@ -34,7 +34,7 @@ function changedReference(input: ProxyReferenceInput, existing: ProxyReferenceIn
 /**
  * A proxy route may only attach resources its author can see. Attaching a PKI
  * certificate deploys its private key to an nginx node, never to the caller, so it
- * needs pki:cert:deploy on the certificate or its issuing CA (pki:cert:export implies it).
+ * needs pki:cert:view on the certificate or its issuing CA (pki:cert:export implies it).
  */
 export async function assertProxyReferenceAccess(
   db: DrizzleClient,
@@ -100,7 +100,7 @@ export async function assertProxyReferenceAccess(
     // Checked before the certificate's existence, so a caller without the scope learns nothing about it.
     if (!canDeployInternalCertificate(scopes, internalCertificateId, certificate?.caId)) {
       throw forbidden(
-        'Deploying a PKI certificate to a proxy route requires pki:cert:deploy on the certificate or its issuing CA',
+        'Deploying a PKI certificate to a proxy route requires pki:cert:view on the certificate or its issuing CA',
         `${INTERNAL_CERT_DEPLOY_SCOPE}:${internalCertificateId}`
       );
     }
