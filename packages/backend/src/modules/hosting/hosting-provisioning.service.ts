@@ -138,6 +138,14 @@ export function assertHostingQuote(input: HostingProvisionInput, catalog: Hostin
 // The one-time enrollment token expires 30 minutes after dispatch; past that plus a margin, nothing can finish.
 const SSH_INSTALL_OUTCOME_TIMEOUT_MS = SSH_INSTALL_TOKEN_TTL_MS + 5 * 60 * 1000;
 
+/**
+ * Whether a rented node may land in a node folder: nodes:create or nodes:manage on it. The root needs only
+ * hosting:resources:create on the account, which the caller checks.
+ */
+export function mayPlaceRentedNodeIn(scopes: readonly string[], folderId: string): boolean {
+  return hasScopeForCreation(scopes, 'nodes:create', folderId) || hasScopeForCreation(scopes, 'nodes:manage', folderId);
+}
+
 export class HostingProvisioningService {
   constructor(
     private readonly db: DrizzleClient,
@@ -291,7 +299,8 @@ export class HostingProvisioningService {
           'HOSTING_RESOURCE_NOT_INSTALLABLE',
           'Only an unbound discovered VM can be installed explicitly'
         );
-      assertHostingScope(user.scopes, 'hosting:resources:recover', existing.id);
+      // Installing Opfield on a discovered VM is VM creation on the connector, not VM management.
+      assertHostingScope(user.scopes, 'hosting:resources:create', connector.id);
       if (connector.provider === 'proxmox') {
         // Installing an existing VM reserves its observed allocation, never caller-supplied sizes.
         acceptedInput = {
@@ -479,7 +488,8 @@ export class HostingProvisioningService {
         'HOSTING_INSTALL_NOT_RETRYABLE',
         'Only a failed installation on a known existing VM can be retried'
       );
-    assertHostingScope(user.scopes, 'hosting:resources:recover', original.resourceId);
+    // Retrying an installation stays VM creation on the connector, not VM management.
+    assertHostingScope(user.scopes, 'hosting:resources:create', original.connectorId);
     assertHostingScope(user.scopes, 'nodes:manage', original.nodeId);
     const previous = acceptedProvisionInput(original.request);
     const request: HostingProvisionInput = {
@@ -631,10 +641,14 @@ export class HostingProvisioningService {
     return actor;
   }
 
+  /**
+   * A rented node lands in the root on hosting:resources:create alone (checked by the caller); a node folder also
+   * needs nodes:create or nodes:manage on that folder.
+   */
   private async assertNodeCreationDestination(scopes: string[], folderId?: string | null) {
-    if (!hasScopeForCreation(scopes, 'nodes:create', folderId))
-      throw new AppError(403, 'HOSTING_ACCESS_DENIED', 'Node creation is not allowed in the destination folder');
     if (!folderId) return;
+    if (!mayPlaceRentedNodeIn(scopes, folderId))
+      throw new AppError(403, 'HOSTING_ACCESS_DENIED', 'Node creation is not allowed in the destination folder');
     const [folder] = await this.db
       .select({ id: nodeFolders.id })
       .from(nodeFolders)
@@ -645,7 +659,7 @@ export class HostingProvisioningService {
 
   private async authorizeBootstrap(row: HostingOperationRow, connector: HostingConnectorRow, actor: User) {
     if (row.action === 'install' && row.result?.retryOf && row.resourceId && row.nodeId) {
-      assertHostingScope(actor.scopes, 'hosting:resources:recover', row.resourceId);
+      assertHostingScope(actor.scopes, 'hosting:resources:create', connector.id);
       assertHostingScope(actor.scopes, 'nodes:manage', row.nodeId);
     } else {
       assertHostingScope(actor.scopes, 'hosting:resources:create', connector.id);
@@ -661,8 +675,6 @@ export class HostingProvisioningService {
         if (!node) throw new AppError(404, 'NOT_FOUND', 'Reserved node was not found');
         await this.assertNodeCreationDestination(actor.scopes, node.folderId);
       }
-      if (row.action === 'install' && row.resourceId)
-        assertHostingScope(actor.scopes, 'hosting:resources:recover', row.resourceId);
     }
   }
 

@@ -12,13 +12,7 @@ import {
   TOKEN_SCOPES,
 } from "@/types";
 import { FOLDER_CREATION_SCOPES, GIT_TARGET_SCOPES } from "@/types/scope-resource-restrictions";
-import {
-  extractBaseScope as backendBaseScope,
-  canonicalizeInboundScopes,
-  canonicalizeScopes,
-  MANUAL_APPROVAL_SCOPE_SET,
-  scopeCleanupAdditions,
-} from "../../../../backend/src/lib/scopes";
+import { canonicalizeInboundScopes, canonicalizeScopes } from "../../../../backend/src/lib/scopes";
 import {
   BUILTIN_GROUPS,
   OPERATOR_SCOPES,
@@ -52,6 +46,7 @@ import {
 
 const CONNECTOR = "0b8f2a8e-6f1c-4a57-9a51-3f9d7f1b2c01";
 const OTHER_CONNECTOR = "0b8f2a8e-6f1c-4a57-9a51-3f9d7f1b2c02";
+const GIT_CONNECTOR = "0b8f2a8e-6f1c-4a57-9a51-3f9d7f1b2c03";
 
 /** Folder `billing` exists in every tree but Domains; `orders/staging` only for containers. */
 function folders(): FolderOption[] {
@@ -102,11 +97,9 @@ describe("access roles and types", () => {
         if (!creation.has(scope)) expect(resourceScopable.has(scope), scope).toBe(true);
       }
     }
-    for (const provider of ["gitlab", "github", "git"] as const) {
-      for (const scope of gitLevelScopes(provider, "write")) {
-        expect((GIT_TARGET_SCOPES as readonly string[]).includes(scope), scope).toBe(true);
-        expect(groupAssignable.has(scope) && tokenAssignable.has(scope), scope).toBe(true);
-      }
+    for (const scope of gitLevelScopes("write")) {
+      expect((GIT_TARGET_SCOPES as readonly string[]).includes(scope), scope).toBe(true);
+      expect(groupAssignable.has(scope) && tokenAssignable.has(scope), scope).toBe(true);
     }
   });
 
@@ -134,10 +127,10 @@ describe("access roles and types", () => {
 
   it("orders Git levels from Use to Edit code and CI", () => {
     expect(GIT_LEVELS.map((level) => level.value)).toEqual(["use", "read", "write"]);
-    expect(gitLevelScopes("gitlab", "read")).toEqual([
-      "integrations:gitlab:view",
-      "integrations:gitlab:use",
-      "integrations:gitlab:repo:read",
+    expect(gitLevelScopes("read")).toEqual([
+      "integrations:git:view",
+      "integrations:git:use",
+      "integrations:git:repo:read",
     ]);
   });
 });
@@ -192,7 +185,7 @@ describe("lines and scopes", () => {
     {
       kind: "git",
       provider: "git",
-      connectorId: null,
+      connectorId: GIT_CONNECTOR,
       repositories: { kind: "all" },
       level: "read",
     },
@@ -207,9 +200,9 @@ describe("lines and scopes", () => {
     expect(scopes).toContain("docker:containers:secrets:folder/docker-orders-staging");
     expect(scopes).toContain("docker:containers:manage:node-1/api");
     expect(scopes).toContain("pages:deploy:site-1");
-    expect(scopes).toContain(`integrations:gitlab:repo:write:${CONNECTOR}/group/42`);
-    expect(scopes).toContain(`integrations:github:use:${OTHER_CONNECTOR}/repo/9`);
-    expect(scopes).toContain("integrations:git:repo:read");
+    expect(scopes).toContain(`integrations:git:repo:write:${CONNECTOR}/group/42`);
+    expect(scopes).toContain(`integrations:git:use:${OTHER_CONNECTOR}/repo/9`);
+    expect(scopes).toContain(`integrations:git:repo:read:${GIT_CONNECTOR}`);
     // Creation names a destination, never a resource.
     expect(scopes.some((scope) => scope.startsWith("docker:containers:create:node-1/"))).toBe(
       false
@@ -243,10 +236,10 @@ describe("lines and scopes", () => {
           `${scope}:node-1/api`,
         ])
       ),
-      `integrations:gitlab:use:${CONNECTOR}`,
-      `integrations:gitlab:view:${CONNECTOR}`,
-      `integrations:gitlab:view:${CONNECTOR}/project/5`,
-      `integrations:gitlab:use:${CONNECTOR}/project/5`,
+      `integrations:git:use:${CONNECTOR}`,
+      `integrations:git:view:${CONNECTOR}`,
+      `integrations:git:view:${CONNECTOR}/project/5`,
+      `integrations:git:use:${CONNECTOR}/project/5`,
     ];
     let seed = 7;
     const random = () => {
@@ -294,7 +287,10 @@ describe("lines and scopes", () => {
       detail: "GitLab · gitlab.example.com",
     });
     expect(describeLine(canonical[6]!).title).toBe("Read code in every repository");
-    expect(describeLine(canonical[6]!).detail).toBe("Every Git connector");
+    expect(describeLine(canonical[6]!).detail).toBe(`Git · ${GIT_CONNECTOR}`);
+    expect(describeLine({ ...(canonical[6] as GitAccessLine), connectorId: null }).detail).toBe(
+      "Every Git connector"
+    );
   });
 
   it("offers the four roles", () => {
@@ -384,16 +380,18 @@ describe("overlapping lines after a save", () => {
     const line: AccessLine = {
       kind: "resources",
       role: "developer",
-      types: ["routes", "ssl"],
+      types: ["containers", "compose"],
       where: { kind: "folder", path: "orders" },
       mayDelete: false,
       manageFolders: true,
     };
     const scopes = lineScopes(line, ctx);
-    // Every resource type offers it, Docker lists through the shared Docker folder scope.
-    expect(ACCESS_TYPES.every((type) => !!type.foldersManage)).toBe(true);
-    expect(scopes).toContain("proxy:folders:manage:folder/proxy-orders");
-    expect(scopes).toContain("ssl:cert:folders:manage:folder/ssl-orders");
+    // Only Docker manages folders apart from editing; elsewhere editing a folder manages its subfolders.
+    expect(ACCESS_TYPES.filter((type) => !!type.foldersManage).map((type) => type.id)).toEqual([
+      "containers",
+      "compose",
+    ]);
+    expect(scopes).toContain("docker:folders:manage:folder/docker-orders");
     expect(scopesToLines(scopes, ctx)).toEqual([line]);
     expect(describeLine(line).detail).toContain("manages subfolders");
     // Only folder lines manage folders: everywhere keeps folder management out of the line.
@@ -491,26 +489,9 @@ describe("token narrowing", () => {
     mayDelete: false,
   };
 
-  /**
-   * Backend token create: canonicalizeInboundScopes, withDelegableCleanupAdditions unless the client
-   * sends `exactScopes` (the token dialog does), canonicalizeScopes.
-   */
-  function backendStoredTokenScopes(
-    sent: readonly string[],
-    ownerScopes: readonly string[],
-    { exact }: { exact: boolean }
-  ) {
-    const canonical = canonicalizeInboundScopes(sent);
-    const additions = exact
-      ? []
-      : canonical
-          .flatMap(scopeCleanupAdditions)
-          .filter(
-            (scope) =>
-              !MANUAL_APPROVAL_SCOPE_SET.has(backendBaseScope(scope)) &&
-              principalHolds(ownerScopes, scope, ctx)
-          );
-    return canonicalizeScopes([...canonical, ...additions]);
+  /** Backend token create: canonicalizeInboundScopes, then canonicalizeScopes. Nothing is added. */
+  function backendStoredTokenScopes(sent: readonly string[]) {
+    return canonicalizeScopes(canonicalizeInboundScopes(sent));
   }
 
   it("counts the owner's part a token keeps of a wider line", () => {
@@ -519,7 +500,7 @@ describe("token narrowing", () => {
     const kept = tokenStoredScopes(linesToScopes([operatorEverywhere], ctx), owner, ctx);
     // docker:containers:view, the Developer set in billing and the Operator set on node-1/web.
     expect(kept).toHaveLength(13);
-    expect(backendStoredTokenScopes(kept, owner, { exact: true })).toEqual(kept);
+    expect(backendStoredTokenScopes(kept)).toEqual(kept);
     expect(scopesToLines(kept, ctx)).toEqual([
       { ...operatorEverywhere, role: "viewer" },
       developerInBilling,
@@ -537,7 +518,7 @@ describe("token narrowing", () => {
     const lines: AccessLine[] = [{ ...operatorEverywhere, role: "viewer" }, developerInBilling];
     const kept = tokenStoredScopes(linesToScopes(lines, ctx), owner, ctx);
     expect(kept).not.toContain("docker:containers:view:folder/docker-billing");
-    expect(backendStoredTokenScopes(kept, owner, { exact: true })).toEqual(kept);
+    expect(backendStoredTokenScopes(kept)).toEqual(kept);
     expect(scopesToLines(kept, ctx)).toEqual(lines);
   });
 
@@ -550,18 +531,14 @@ describe("token narrowing", () => {
       level: "use",
     };
     const githubOwner = [
-      "integrations:github:view",
-      "integrations:github:use",
-      "integrations:github:repo:read",
+      "integrations:git:view",
+      "integrations:git:use",
+      "integrations:git:repo:read",
     ];
     const kept = tokenStoredScopes(linesToScopes([use], ctx), githubOwner, ctx);
     expect(kept).toEqual(lineScopes(use, ctx).sort());
-    expect(backendStoredTokenScopes(kept, githubOwner, { exact: true })).toEqual(kept);
+    expect(backendStoredTokenScopes(kept)).toEqual(kept);
     expect(scopesToLines(kept, ctx)).toEqual([use]);
-    // Without exactScopes Opfield adds repository reads, and the line would reopen as Read code.
-    expect(
-      scopesToLines(backendStoredTokenScopes(kept, githubOwner, { exact: false }), ctx)
-    ).toEqual([{ ...use, level: "read" }]);
   });
 });
 

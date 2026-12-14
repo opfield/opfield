@@ -136,7 +136,7 @@ export function IntegrationsSection() {
 
 function GitLabIntegrationsSection() {
   const { hasScope } = useAuthStore();
-  if (!hasScope("integrations:gitlab:manage") && !hasScope("integrations:gitlab:view")) return null;
+  if (!hasScope("integrations:git:manage") && !hasScope("integrations:git:view")) return null;
   return (
     <LicenseFeatureBoundary
       feature="gitlab"
@@ -155,8 +155,8 @@ function GitLabIntegrationsSection() {
 
 function GitLabIntegrationsContent() {
   const { hasScope } = useAuthStore();
-  const canManage = hasScope("integrations:gitlab:manage");
-  const canView = canManage || hasScope("integrations:gitlab:view");
+  const canManage = hasScope("integrations:git:manage");
+  const canView = canManage || hasScope("integrations:git:view");
   const [connectors, setConnectors] = useState<GitLabConnector[]>(
     () => api.getCached<GitLabConnector[]>("settings:gitlab-connectors") ?? []
   );

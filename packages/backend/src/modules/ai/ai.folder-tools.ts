@@ -337,29 +337,27 @@ async function executeProxyFolderTool(user: User, args: Record<string, unknown>)
     if (
       !hasScopeBase(scopes, 'proxy:view') &&
       !hasScopeBase(scopes, 'proxy:create') &&
-      !hasScopeBase(scopes, 'proxy:folders:manage')
+      !hasScopeBase(scopes, 'proxy:edit')
     ) {
-      throw new Error(
-        'PERMISSION_DENIED: Missing one of required scopes: proxy:view, proxy:create, proxy:folders:manage'
-      );
+      throw new Error('PERMISSION_DENIED: Missing one of required scopes: proxy:view, proxy:create, proxy:edit');
     }
     const includeAllFolders =
-      hasScope(scopes, 'proxy:folders:manage') || hasScope(scopes, 'proxy:view') || hasScope(scopes, 'proxy:create');
+      hasScope(scopes, 'proxy:edit') || hasScope(scopes, 'proxy:view') || hasScope(scopes, 'proxy:create');
     const routeFolderBases = folderFamilyBases('routes');
     const tree = await service.getFolderTree(
       includeAllFolders
         ? { includeAllFolders: true }
         : {
             allowedHostIds: getResourceScopedIds(scopes, 'proxy:view'),
-            allowedFolderIds: getFolderScopedIds(scopes, [...routeFolderBases, 'proxy:folders:manage']),
+            allowedFolderIds: getFolderScopedIds(scopes, [...routeFolderBases, 'proxy:edit']),
           }
     );
     return annotateFolderAccess(present(tree), scopes, routeFolderBases, 'proxy:create');
   }
 
   // Same per-place rule as the route folder endpoints: a folder grant manages its subfolders.
-  ensureScopeBase(user, 'proxy:folders:manage');
-  const manageScope = 'proxy:folders:manage';
+  ensureScopeBase(user, 'proxy:edit');
+  const manageScope = 'proxy:edit';
   switch (operation) {
     case 'create': {
       const input = CreateResourceFolderSchema.parse(args);

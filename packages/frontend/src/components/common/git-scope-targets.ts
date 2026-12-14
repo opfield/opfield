@@ -165,8 +165,9 @@ export function gitQualifierLabel(
   return `${GIT_TARGET_KIND_LABELS[parsed.kind]} ${parsed.targetId}`;
 }
 
-export function canLoadGitScopeTargets(provider: GitScopeProvider) {
-  return canLoadScopeResource(`integrations:${provider}:view`);
+/** One view scope covers the connectors of every provider. */
+export function canLoadGitScopeTargets(_provider: GitScopeProvider) {
+  return canLoadScopeResource("integrations:git:view");
 }
 
 /** Lists the connectors of each provider the actor may view. */

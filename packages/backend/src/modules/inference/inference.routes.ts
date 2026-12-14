@@ -196,8 +196,8 @@ inferenceManagementRoutes.openapi(updateInferenceProviderRoutingRoute, async (c)
   return c.json(result);
 });
 
-inferenceManagementRoutes.use('/models', requireScope('inference:models:manage'));
-inferenceManagementRoutes.use('/models/*', requireScope('inference:models:manage'));
+inferenceManagementRoutes.use('/models', requireScope('inference:providers:manage'));
+inferenceManagementRoutes.use('/models/*', requireScope('inference:providers:manage'));
 
 inferenceManagementRoutes.openapi(listInferenceModelsAdminRoute, async (c) => {
   return c.json(await container.resolve(InferenceModelService).listAdmin());

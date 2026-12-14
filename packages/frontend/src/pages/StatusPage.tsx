@@ -191,10 +191,10 @@ export function StatusPage() {
   const { hasScope } = useAuthStore();
   const canView = hasScope("status-page:view");
   const canManage = hasScope("status-page:manage");
-  const canCreateIncidents = hasScope("status-page:incidents:create");
-  const canUpdateIncidents = hasScope("status-page:incidents:update");
-  const canResolveIncidents = hasScope("status-page:incidents:resolve");
-  const canDeleteIncidents = hasScope("status-page:incidents:delete");
+  const canCreateIncidents = hasScope("status-page:incidents:manage");
+  const canUpdateIncidents = hasScope("status-page:incidents:manage");
+  const canResolveIncidents = hasScope("status-page:incidents:manage");
+  const canDeleteIncidents = hasScope("status-page:incidents:manage");
   const activeTab = tabParam && TABS.some((tab) => tab.value === tabParam) ? tabParam : "services";
 
   const [config, setConfig] = useState<StatusPageConfig>(

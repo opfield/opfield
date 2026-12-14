@@ -929,7 +929,6 @@ export function Dashboard() {
                 "settings:opfield:edit",
                 "inference:providers:view",
                 "inference:providers:manage",
-                "inference:models:manage",
                 "inference:limits:manage",
               ].every(hasScope)}
               onBack={() => {

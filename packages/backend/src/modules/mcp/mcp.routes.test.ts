@@ -323,11 +323,11 @@ describe('MCP route authentication', () => {
 });
 
 describe('MCP tools', () => {
-  it('discovers and calls GitLab tools through delegated GitLab scopes but never the sandbox clone', async () => {
+  it('discovers and calls GitLab tools through delegated Git scopes but never the sandbox clone', async () => {
     registerToken([
-      'integrations:gitlab:view',
-      'integrations:gitlab:repo:read',
-      'integrations:gitlab:repo:write',
+      'integrations:git:view',
+      'integrations:git:repo:read',
+      'integrations:git:repo:write',
       'integrations:gitlab:sandbox:clone',
     ]);
     const executeTool = vi.fn().mockResolvedValue({ result: { projects: [] }, invalidateStores: [] });
@@ -367,11 +367,10 @@ describe('MCP tools', () => {
     registerToken([
       'nodes:config:view',
       'nodes:files:read',
-      'docker:containers:migrate',
+      'docker:containers:manage',
       'settings:opfield:view',
       'inference:providers:view',
       'integrations:ssh:use',
-      'integrations:github:repo:read',
       'integrations:git:repo:read',
       'integrations:cloudflare:manage',
       'integrations:hosting:view',
@@ -636,7 +635,7 @@ describe('MCP tools', () => {
   });
 
   it('uses corrected granular scopes when listing template and access-list tools', async () => {
-    registerToken(['pki:templates:create', 'pki:templates:delete', 'acl:create']);
+    registerToken(['pki:templates:create', 'pki:templates:edit', 'acl:create']);
 
     await mcpRequest('tools/call', { name: 'discover_tools', arguments: { category: 'certificates' } });
     await mcpRequest('tools/call', { name: 'discover_tools', arguments: { category: 'proxy' } });

@@ -14,9 +14,13 @@ const HIGH_IMPACT_SCOPES = [
   'notifications:webhooks:manage',
   'docker:containers:create',
   'docker:containers:edit',
-  'integrations:gitlab:manage',
-  'integrations:github:manage',
   'integrations:git:manage',
+  // Joined the list in v2.14 with the merges.
+  'integrations:git:repo:read',
+  'docker:containers:manage',
+  'pages:edit',
+  'proxy:advanced',
+  'logs:tokens:manage',
   'integrations:ssh:manage',
   'integrations:cloudflare:manage',
 ];

@@ -46,7 +46,7 @@ export const ROUTES_HUB: NavigationHub = {
       // A creator whose folder is still empty opens the list to create in it, like Databases.
       canAccess: ({ scopes }) =>
         hasScopeBase(scopes, "proxy:view") ||
-        scopeMatches(scopes, "proxy:folders:manage") ||
+        scopeMatches(scopes, "proxy:edit") ||
         hasCreationDestination(scopes, "proxy:create", { nodeGrants: true }),
     },
     {

@@ -426,7 +426,7 @@ function AdminUsersContent({
     openCreateDialog();
   }, [createRequest, embedded, openCreateDialog]);
 
-  const canManageFolders = useCanManageSomeFolders("admin:users:folders:manage", "admin:system");
+  const canManageFolders = useCanManageSomeFolders("admin:users", "admin:system");
   const canImpersonateUsers = hasScope("admin:users:impersonate");
   const hasActiveFilters = search.trim() !== "";
   const filteredUsers = useMemo(() => {

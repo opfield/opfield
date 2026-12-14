@@ -4,8 +4,7 @@
  */
 
 import { isFolderScopedScope } from './folder-scopes.js';
-import { canonicalizeScopes, extractBaseScope, isValidBaseScope, MANUAL_APPROVAL_SCOPE_SET } from './scopes.js';
-import { scopeCleanupAdditions } from './scopes-aliases.js';
+import { extractBaseScope, isValidBaseScope } from './scopes.js';
 import { PROGRAMMATIC_DENIED_SCOPE_SET } from './scopes-base.js';
 import { isGitScopeBase, parseGitScopeQualifier } from './scopes-git.js';
 import { IMPLIED_SCOPES_BY_REQUIRED_SCOPE } from './scopes-implications.js';
@@ -169,20 +168,6 @@ export function canUseAI(scopes: string[]): boolean {
   return hasScope(scopes, 'ai:workspace:use');
 }
 
-/**
- * Add the grants migration 0200 gave holders of these scopes (for example `integrations:github:manage`
- * brings repository reads), keeping only additions the requester can delegate. Used where new
- * credentials are minted, so older scripts keep the capabilities they expect. Manual-approval scopes
- * (CA key export, repository writes, ...) are never added implicitly: they must be asked for.
- */
-export function withDelegableCleanupAdditions(scopes: readonly string[], holderScopes: readonly string[]): string[] {
-  const holds = scopeMatcher(holderScopes);
-  const additions = scopes
-    .flatMap(scopeCleanupAdditions)
-    .filter((scope) => !MANUAL_APPROVAL_SCOPE_SET.has(extractBaseScope(scope)) && holds(scope));
-  return additions.length === 0 ? [...scopes] : canonicalizeScopes([...scopes, ...additions]);
-}
-
 /** Check if all requested scopes are a subset of the allowed scopes */
 export function isScopeSubset(requestedScopes: readonly string[], allowedScopes: readonly string[]): boolean {
   if (requestedScopes.length === 0) return true;
@@ -228,8 +213,8 @@ export function boundScopes(delegatedScopes: readonly string[], principalScopes:
 
   // 3. A broad delegated scope narrowed to the resources the principal holds it for, directly or through a
   //    scope that implies it (`proxy:view` + owner `proxy:edit:<id>` -> `proxy:view:<id>`). A delegated
-  //    parent grant narrows the same way (`integrations:gitlab:view:<connectorId>` + owner
-  //    `integrations:gitlab:repo:read:<connectorId>/project/<id>` -> `integrations:gitlab:view:<connectorId>/project/<id>`).
+  //    parent grant narrows the same way (`integrations:git:view:<connectorId>` + owner
+  //    `integrations:git:repo:read:<connectorId>/project/<id>` -> `integrations:git:view:<connectorId>/project/<id>`).
   for (const principalScope of principalScopes) {
     const principalBase = extractBaseScope(principalScope);
     if (principalScope === principalBase) continue;

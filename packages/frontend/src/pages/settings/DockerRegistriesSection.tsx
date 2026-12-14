@@ -57,7 +57,7 @@ export function DockerRegistriesSection({ nodesList }: DockerRegistriesSectionPr
   const { hasScope } = useAuthStore();
   const canCreateRegistry = hasScope("docker:registries:create");
   const canEditRegistry = hasScope("docker:registries:edit");
-  const canDeleteRegistry = hasScope("docker:registries:delete");
+  const canDeleteRegistry = hasScope("docker:registries:edit");
   const cachedRegistries = api.getCached<DockerRegistry[]>("settings:docker-registries");
   const [registries, setRegistries] = useState<DockerRegistry[]>(cachedRegistries ?? []);
   const [initialLoadComplete, setInitialLoadComplete] = useState(cachedRegistries !== undefined);

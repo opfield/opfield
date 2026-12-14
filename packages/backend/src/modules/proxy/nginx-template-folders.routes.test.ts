@@ -77,22 +77,18 @@ describe('nginx template folder routes', () => {
 
   it('moves a template only with proxy:templates:manage on it and on the destination', async () => {
     const move = { ids: [TEMPLATE], folderId: FOLDER };
-    let routes = setup(['proxy:templates:folders:manage', `proxy:templates:manage:${TEMPLATE}`]);
+    let routes = setup([`proxy:templates:manage:${TEMPLATE}`]);
     expect((await routes.call('/folders/move-templates', 'POST', move)).status).toBe(403);
     expect(routes.service.moveResourcesToFolder).not.toHaveBeenCalled();
     container.reset();
 
-    routes = setup([
-      'proxy:templates:folders:manage',
-      `proxy:templates:manage:${TEMPLATE}`,
-      `proxy:templates:manage:folder/${FOLDER}`,
-    ]);
+    routes = setup([`proxy:templates:manage:${TEMPLATE}`, `proxy:templates:manage:folder/${FOLDER}`]);
     expect((await routes.call('/folders/move-templates', 'POST', move)).status).toBe(200);
     expect(routes.service.moveResourcesToFolder).toHaveBeenCalledWith(move, 'user-1');
   });
 
-  it('creates, renames, reorders, moves and deletes folders with the folder scope', async () => {
-    const { service, call } = setup(['proxy:templates:folders:manage']);
+  it('creates, renames, reorders, moves and deletes folders with proxy:templates:manage', async () => {
+    const { service, call } = setup(['proxy:templates:manage']);
 
     expect((await call('/folders', 'POST', { name: 'Security' })).status).toBe(201);
     expect((await call(`/folders/${FOLDER}`, 'PUT', { name: 'Hardened' })).status).toBe(200);
@@ -106,8 +102,8 @@ describe('nginx template folder routes', () => {
       FOLDER,
       { parentId: null },
       'user-1',
-      { scopes: ['proxy:templates:folders:manage'], editScope: 'proxy:templates:manage' },
-      { scopes: ['proxy:templates:folders:manage'], manageScope: 'proxy:templates:folders:manage' }
+      { scopes: ['proxy:templates:manage'], editScope: 'proxy:templates:manage' },
+      { scopes: ['proxy:templates:manage'], manageScope: 'proxy:templates:manage' }
     );
     expect(service.deleteFolder).toHaveBeenCalledWith(FOLDER, 'user-1');
   });
@@ -127,10 +123,7 @@ describe('nginx template folder routes', () => {
 
   it('limits folder management granted on a folder to what is inside that folder', async () => {
     // Expanded the way folder-scopes.ts expands a grant on TEAM: TEAM and its subfolder FOLDER.
-    const granted = [
-      `proxy:templates:folders:manage:folder/${TEAM}`,
-      `proxy:templates:folders:manage:folder/${FOLDER}`,
-    ];
+    const granted = [`proxy:templates:manage:folder/${TEAM}`, `proxy:templates:manage:folder/${FOLDER}`];
     const { service, call } = setup(granted);
 
     expect((await call('/folders')).status).toBe(200);
@@ -156,7 +149,7 @@ describe('nginx template folder routes', () => {
       { parentId: OTHER },
       'user-1',
       { scopes: granted, editScope: 'proxy:templates:manage' },
-      { scopes: granted, manageScope: 'proxy:templates:folders:manage' }
+      { scopes: granted, manageScope: 'proxy:templates:manage' }
     );
     // Moving templates: the destination must be managed too.
     expect((await call('/folders/move-templates', 'POST', { ids: [TEMPLATE], folderId: OTHER })).status).toBe(403);

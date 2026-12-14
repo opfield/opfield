@@ -6,7 +6,7 @@ import { TOKENS } from '@/container.js';
 import type { DrizzleClient } from '@/db/client.js';
 import { oauthAuthorizationCodes, oauthClients } from '@/db/schema/index.js';
 import { expandFolderScopes } from '@/lib/folder-scopes.js';
-import { boundScopes, hasScope, isScopeSubset, withDelegableCleanupAdditions } from '@/lib/permissions.js';
+import { boundScopes, hasScope, isScopeSubset } from '@/lib/permissions.js';
 import {
   canonicalizeInboundScopes,
   canonicalizeScopes,
@@ -264,13 +264,11 @@ export class OAuthService {
       throw new AppError(400, 'INVALID_SCOPE', `Scopes are not recognized: ${invalidScopes.join(', ')}`);
     }
 
-    // Clients keep sending retired scope names for a while; rewrite them to the current catalog. The
-    // migration 0200 additions the user can delegate are offered too (the consent screen can untick them).
-    const rewrittenScopes = canonicalizeInboundScopes(delegableRequestedScopes);
-    if (rewrittenScopes.length === 0) {
+    // Clients keep sending retired scope names for a while; rewrite them to the current catalog.
+    const requestedScopes = canonicalizeInboundScopes(delegableRequestedScopes);
+    if (requestedScopes.length === 0) {
       throw new AppError(400, 'INVALID_SCOPE', 'None of the requested OAuth scopes exist any more');
     }
-    const requestedScopes = withDelegableCleanupAdditions(rewrittenScopes, user.scopes);
     const resource = query.resource ?? (requestedMcpAccess ? this.getMcpResourceUrl() : this.getApiResourceUrl());
     if (!this.isSupportedResource(resource)) {
       throw new AppError(400, 'INVALID_TARGET', 'OAuth authorization is not available for this resource');

@@ -28,16 +28,16 @@ export const accessListRoutes = new OpenAPIHono<AppEnv>({ defaultHook: openApiVa
 
 accessListRoutes.use('*', authMiddleware);
 
-// Folders of access lists, registered before the `/{id}` routes. acl:view, acl:edit and acl:delete take a list
+// Folders of access lists, registered before the `/{id}` routes. acl:view, acl:edit and acl:edit take a list
 // (`<scope>:<id>`) or a folder (`<scope>:folder/<id>`); acl:create takes a destination folder. Placing a list needs
 // acl:edit on it and on the destination.
 registerResourceFolderRoutes(accessListRoutes, {
   docs: accessListFolderRouteDocs,
   service: () => container.resolve(AccessListFolderService),
-  manageScope: 'acl:folders:manage',
+  manageScope: 'acl:edit',
   viewScope: 'acl:view',
   listScopes: ['acl:create'],
-  folderGrantScopes: ['acl:view', 'acl:create', 'acl:edit', 'acl:delete'],
+  folderGrantScopes: ['acl:view', 'acl:create', 'acl:edit'],
   placementScope: 'acl:edit',
 });
 
@@ -108,7 +108,7 @@ accessListRoutes.openapi(
 
 // Delete access list
 accessListRoutes.openapi(
-  { ...deleteAccessListRoute, middleware: requireScopeForResource('acl:delete', 'id') },
+  { ...deleteAccessListRoute, middleware: requireScopeForResource('acl:edit', 'id') },
   async (c) => {
     const accessListService = container.resolve(AccessListService);
     const user = c.get('user')!;

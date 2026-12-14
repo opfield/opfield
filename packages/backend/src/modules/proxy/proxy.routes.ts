@@ -368,15 +368,15 @@ proxyRoutes.openapi(createProxyHostRoute, async (c) => {
     throw new AppError(403, 'FORBIDDEN', 'Viewing the selected Page Project is required');
   }
   const unrestricted = hasProxyDestinationScope(scopes, 'proxy:unrestricted', input.folderId, destinationNodes);
-  const canWriteRaw = hasProxyDestinationScope(scopes, 'proxy:raw:write', input.folderId, destinationNodes);
+  const canWriteRaw = hasProxyDestinationScope(scopes, 'proxy:advanced', input.folderId, destinationNodes);
   if (requestTogglesRawProxyConfig(input) && !canWriteRaw) {
-    throw new AppError(403, 'FORBIDDEN', 'Enabling raw mode requires proxy:raw:write scope', {
-      requiredScope: 'proxy:raw:write',
+    throw new AppError(403, 'FORBIDDEN', 'Enabling raw mode requires proxy:advanced scope', {
+      requiredScope: 'proxy:advanced',
     });
   }
   if (input.rawConfig !== undefined && !canWriteRaw) {
-    throw new AppError(403, 'FORBIDDEN', 'Writing raw config requires proxy:raw:write scope', {
-      requiredScope: 'proxy:raw:write',
+    throw new AppError(403, 'FORBIDDEN', 'Writing raw config requires proxy:advanced scope', {
+      requiredScope: 'proxy:advanced',
     });
   }
   await proxyService.assertReferenceAccess(scopes, input);
@@ -414,8 +414,8 @@ proxyRoutes.openapi(updateProxyHostRoute, async (c) => {
       delete input.folderId;
     } else {
       // Folder management is needed where the route leaves and where it lands (broadly or on those folders).
-      assertFolderManage(scopes, 'proxy:folders:manage', (existing as { folderId?: string | null }).folderId ?? null);
-      assertFolderManage(scopes, 'proxy:folders:manage', input.folderId ?? null);
+      assertFolderManage(scopes, 'proxy:edit', (existing as { folderId?: string | null }).folderId ?? null);
+      assertFolderManage(scopes, 'proxy:edit', input.folderId ?? null);
       if (!hasScope(scopes, `proxy:edit:${id}`) || !hasScopeForCreation(scopes, 'proxy:edit', input.folderId)) {
         throw new AppError(403, 'FORBIDDEN', 'Missing route edit access for the move destination');
       }
@@ -468,15 +468,15 @@ proxyRoutes.openapi(updateProxyHostRoute, async (c) => {
     }
   }
   const unrestricted = hasScope(scopes, `proxy:unrestricted:${id}`);
-  const canWriteRaw = hasScope(scopes, `proxy:raw:write:${id}`);
+  const canWriteRaw = hasScope(scopes, `proxy:advanced:${id}`);
   if (requestTogglesRawProxyConfig(input, existing) && !canWriteRaw) {
-    throw new AppError(403, 'FORBIDDEN', 'Toggling raw mode requires proxy:raw:write scope', {
-      requiredScope: `proxy:raw:write:${id}`,
+    throw new AppError(403, 'FORBIDDEN', 'Toggling raw mode requires proxy:advanced scope', {
+      requiredScope: `proxy:advanced:${id}`,
     });
   }
   if (input.rawConfig !== undefined && !canWriteRaw) {
-    throw new AppError(403, 'FORBIDDEN', 'Writing raw config requires proxy:raw:write scope', {
-      requiredScope: `proxy:raw:write:${id}`,
+    throw new AppError(403, 'FORBIDDEN', 'Writing raw config requires proxy:advanced scope', {
+      requiredScope: `proxy:advanced:${id}`,
     });
   }
   // Moving a route to another ingress node is creating it there: any destination
@@ -601,12 +601,12 @@ proxyRoutes.openapi(validateProxyConfigRoute, async (c) => {
     proxyHostId
       ? hasScope(scopes, `${baseScope}:${proxyHostId}`)
       : hasProxyDestinationScope(scopes, baseScope, folderId, nodeId);
-  if (!holds(mode === 'raw' ? 'proxy:raw:write' : 'proxy:advanced')) {
+  if (!holds(mode === 'raw' ? 'proxy:advanced' : 'proxy:advanced')) {
     throw new AppError(
       403,
       'FORBIDDEN',
       mode === 'raw'
-        ? 'Raw config validation requires proxy:raw:write scope'
+        ? 'Raw config validation requires proxy:advanced scope'
         : 'Advanced config requires proxy:advanced scope'
     );
   }

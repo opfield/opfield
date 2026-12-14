@@ -222,8 +222,8 @@ export async function executeNodeTool(
       return context.nodesService.update(a.nodeId, { displayName: a.displayName }, user.id);
     case 'set_node_service_creation_lock': {
       // Mirrors PATCH /nodes/{id}/service-creation-lock.
-      if (!hasScopeForResource(user.scopes, 'nodes:lock', String(a.nodeId ?? ''))) {
-        throw new Error(`PERMISSION_DENIED: Missing required scope nodes:lock:${String(a.nodeId ?? '')}`);
+      if (!hasScopeForResource(user.scopes, 'nodes:manage', String(a.nodeId ?? ''))) {
+        throw new Error(`PERMISSION_DENIED: Missing required scope nodes:manage:${String(a.nodeId ?? '')}`);
       }
       const input = UpdateNodeServiceCreationLockSchema.parse({ serviceCreationLocked: a.serviceCreationLocked });
       return context.nodesService.updateServiceCreationLock(a.nodeId, input, user.id);

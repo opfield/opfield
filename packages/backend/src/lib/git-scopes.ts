@@ -1,8 +1,8 @@
 import { hasScope, hasScopeBase, scopeMatcher } from './permissions.js';
 import { extractBaseScope } from './scopes.js';
 import {
-  GIT_TARGET_KINDS,
   type GitScopeProvider,
+  gitQualifierKinds,
   gitScopeProviderOf,
   isGitScopeBase,
   parseGitScopeQualifier,
@@ -17,6 +17,8 @@ import {
  */
 export interface GitRepositoryScopeTarget {
   connectorId: string;
+  /** The connector's provider (`integration_connectors.provider`): it decides which qualifier kinds apply. */
+  provider: GitScopeProvider;
   repositoryId?: string | null;
   containerIds?: readonly string[];
 }
@@ -27,19 +29,18 @@ function holderOf(scopes: ScopeHolder): (scope: string) => boolean {
   return typeof scopes === 'function' ? scopes : scopeMatcher(scopes);
 }
 
-function requireGitProvider(requiredScope: string): GitScopeProvider {
-  const provider = gitScopeProviderOf(requiredScope);
-  if (!provider) throw new Error(`${requiredScope} is not a Git integration scope`);
-  return provider;
+function requireGitScope(requiredScope: string): void {
+  if (!gitScopeProviderOf(requiredScope)) throw new Error(`${requiredScope} is not a Git integration scope`);
 }
 
 /**
- * The qualifiers that grant an operation on a repository, broadest first: the connector, each containing
+ * The qualifiers that grant `requiredScope` on a repository, broadest first: the connector, each containing
  * group or owner, then the exact project or repository. The unqualified scope is matched by hasScope.
  */
-export function gitRepositoryQualifiers(provider: GitScopeProvider, target: GitRepositoryScopeTarget): string[] {
+export function gitRepositoryQualifiers(requiredScope: string, target: GitRepositoryScopeTarget): string[] {
+  requireGitScope(requiredScope);
   const qualifiers = [target.connectorId];
-  const kinds = GIT_TARGET_KINDS[provider];
+  const kinds = gitQualifierKinds(requiredScope, target.provider);
   if (!kinds) return qualifiers;
   for (const id of target.containerIds ?? []) qualifiers.push(`${target.connectorId}/${kinds.container}/${id}`);
   if (target.repositoryId) qualifiers.push(`${target.connectorId}/${kinds.repository}/${target.repositoryId}`);
@@ -47,7 +48,7 @@ export function gitRepositoryQualifiers(provider: GitScopeProvider, target: GitR
 }
 
 /**
- * Whether scopes allow `requiredScope` (a Git base scope such as `integrations:gitlab:repo:read`) on a
+ * Whether scopes allow `requiredScope` (a Git base scope such as `integrations:git:repo:read`) on a
  * repository: the unqualified scope, the connector qualifier, any containing group/owner qualifier, or the
  * exact project/repository qualifier. Implied view applies per qualifier (`repo:write:<q>` grants `view:<q>`).
  */
@@ -57,9 +58,7 @@ export function hasGitRepositoryScope(
   target: GitRepositoryScopeTarget
 ): boolean {
   const holds = holderOf(scopes);
-  return gitRepositoryQualifiers(requireGitProvider(requiredScope), target).some((qualifier) =>
-    holds(`${requiredScope}:${qualifier}`)
-  );
+  return gitRepositoryQualifiers(requiredScope, target).some((qualifier) => holds(`${requiredScope}:${qualifier}`));
 }
 
 /** Connector-level operations (managing the connection): the unqualified scope or the connector qualifier. */
@@ -77,14 +76,18 @@ export interface GitConnectorGrant {
   repositoryIds: Set<string>;
 }
 
-/** Summarize the qualifiers through which scopes grant `requiredScope` on one connector. */
+/**
+ * Summarize the qualifiers through which scopes grant `requiredScope` on one connector of `provider`. Qualifier kinds
+ * the connector's provider does not have (a GitHub owner on a GitLab connector) never count.
+ */
 export function gitConnectorGrant(
   scopes: readonly string[],
   requiredScope: string,
-  connectorId: string
+  connectorId: string,
+  provider: GitScopeProvider
 ): GitConnectorGrant {
-  const provider = requireGitProvider(requiredScope);
-  const kinds = GIT_TARGET_KINDS[provider];
+  requireGitScope(requiredScope);
+  const kinds = gitQualifierKinds(requiredScope, provider);
   const grant: GitConnectorGrant = {
     connectorWide: hasGitConnectorScope(scopes, requiredScope, connectorId),
     containerIds: new Set(),
@@ -111,14 +114,19 @@ export function hasGitGrant(grant: GitConnectorGrant): boolean {
 }
 
 /** Whether scopes grant `requiredScope` on the connector or on any group, owner, project or repository in it. */
-export function hasGitScopeOnConnector(scopes: readonly string[], requiredScope: string, connectorId: string): boolean {
-  return hasGitGrant(gitConnectorGrant(scopes, requiredScope, connectorId));
+export function hasGitScopeOnConnector(
+  scopes: readonly string[],
+  requiredScope: string,
+  connectorId: string,
+  provider: GitScopeProvider
+): boolean {
+  return hasGitGrant(gitConnectorGrant(scopes, requiredScope, connectorId, provider));
 }
 
 /** Whether a grant covers a repository whose containers (groups or owner) are already known. */
 export function gitGrantCovers(
   grant: GitConnectorGrant,
-  target: Omit<GitRepositoryScopeTarget, 'connectorId'>
+  target: Pick<GitRepositoryScopeTarget, 'repositoryId' | 'containerIds'>
 ): boolean {
   if (grant.connectorWide) return true;
   if (target.repositoryId && grant.repositoryIds.has(target.repositoryId)) return true;
@@ -130,7 +138,7 @@ export function gitGrantedConnectorIds(
   scopes: readonly string[],
   requiredScope: string
 ): { all: boolean; connectorIds: Set<string> } {
-  requireGitProvider(requiredScope);
+  requireGitScope(requiredScope);
   if (hasScope(scopes, requiredScope)) return { all: true, connectorIds: new Set() };
   const connectorIds = new Set<string>();
   for (const scope of scopes) {
@@ -157,11 +165,12 @@ export function gitGrantNeedsLookup(
   scopes: readonly string[],
   requiredScopes: readonly string[],
   connectorId: string,
+  provider: GitScopeProvider,
   known: { repositoryId?: string | null } = {}
 ): boolean {
   return requiredScopes.some((requiredScope) => {
     if (!isGitScopeBase(requiredScope)) return false;
-    const grant = gitConnectorGrant(scopes, requiredScope, connectorId);
+    const grant = gitConnectorGrant(scopes, requiredScope, connectorId, provider);
     if (grant.connectorWide) return false;
     if (known.repositoryId) {
       if (grant.repositoryIds.has(known.repositoryId)) return false;
@@ -199,18 +208,20 @@ export function principalHasGitRepositoryScope(
 export function principalHasGitScopeOnConnector(
   principal: GitPrincipal,
   requiredScope: string,
-  connectorId: string
+  connectorId: string,
+  provider: GitScopeProvider
 ): boolean {
-  return scopeSetsOf(principal).every((scopes) => hasGitScopeOnConnector(scopes, requiredScope, connectorId));
+  return scopeSetsOf(principal).every((scopes) => hasGitScopeOnConnector(scopes, requiredScope, connectorId, provider));
 }
 
 /** One grant summary per scope set: a repository is covered only when every one covers it. */
 export function principalGitConnectorGrants(
   principal: GitPrincipal,
   requiredScope: string,
-  connectorId: string
+  connectorId: string,
+  provider: GitScopeProvider
 ): GitConnectorGrant[] {
-  return scopeSetsOf(principal).map((scopes) => gitConnectorGrant(scopes, requiredScope, connectorId));
+  return scopeSetsOf(principal).map((scopes) => gitConnectorGrant(scopes, requiredScope, connectorId, provider));
 }
 
 /** Whether every grant names something on the connector. */
@@ -226,7 +237,7 @@ export function gitGrantsConnectorWide(grants: readonly GitConnectorGrant[]): bo
 /** Whether every grant covers a repository whose containers are known. */
 export function gitGrantsCover(
   grants: readonly GitConnectorGrant[],
-  target: Omit<GitRepositoryScopeTarget, 'connectorId'>
+  target: Pick<GitRepositoryScopeTarget, 'repositoryId' | 'containerIds'>
 ): boolean {
   return grants.every((grant) => gitGrantCovers(grant, target));
 }
@@ -236,7 +247,10 @@ export function principalGitGrantNeedsLookup(
   principal: GitPrincipal,
   requiredScopes: readonly string[],
   connectorId: string,
+  provider: GitScopeProvider,
   known: { repositoryId?: string | null } = {}
 ): boolean {
-  return scopeSetsOf(principal).some((scopes) => gitGrantNeedsLookup(scopes, requiredScopes, connectorId, known));
+  return scopeSetsOf(principal).some((scopes) =>
+    gitGrantNeedsLookup(scopes, requiredScopes, connectorId, provider, known)
+  );
 }

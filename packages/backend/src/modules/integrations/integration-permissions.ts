@@ -8,7 +8,7 @@ import {
   hasGitScopeOnConnector,
 } from '@/lib/git-scopes.js';
 import { hasScope } from '@/lib/permissions.js';
-import { isGitScopeBase } from '@/lib/scopes-git.js';
+import { gitScopeProviderFor, isGitScopeBase } from '@/lib/scopes-git.js';
 import { AppError } from '@/middleware/error-handler.js';
 
 type RequiredScopes = string | readonly string[];
@@ -45,7 +45,7 @@ export interface ConnectorOperationAccessInput {
   requiredScope: RequiredScopes;
   scopeTarget?: ConnectorScopeTarget;
   /** The repository the operation acts on; Git scopes are then matched against its qualifiers. */
-  repository?: Omit<GitRepositoryScopeTarget, 'connectorId'> | null;
+  repository?: Omit<GitRepositoryScopeTarget, 'connectorId' | 'provider'> | null;
   capabilities?: IntegrationConnectorCapabilities | null;
   requiredCapability?: keyof IntegrationConnectorCapabilities;
   projectAllowed?: boolean;
@@ -66,7 +66,7 @@ function normalizeScopes(requiredScope: RequiredScopes): string[] {
 
 /** Whether the actor holds one required scope where the operation applies (see ConnectorScopeTarget). */
 export function holdsConnectorOperationScope(
-  input: Pick<ConnectorOperationAccessInput, 'actor' | 'connectorId' | 'scopeTarget' | 'repository'>,
+  input: Pick<ConnectorOperationAccessInput, 'actor' | 'provider' | 'connectorId' | 'scopeTarget' | 'repository'>,
   requiredScope: string
 ): boolean {
   if (!isGitScopeBase(requiredScope)) return hasScope([...input.actor.scopes], requiredScope);
@@ -76,16 +76,17 @@ export function holdsConnectorOperationScope(
 
 function holdsGitScope(
   scopes: readonly string[],
-  input: Pick<ConnectorOperationAccessInput, 'connectorId' | 'scopeTarget' | 'repository'>,
+  input: Pick<ConnectorOperationAccessInput, 'provider' | 'connectorId' | 'scopeTarget' | 'repository'>,
   requiredScope: string
 ): boolean {
   const connectorId = input.connectorId ?? null;
+  const provider = gitScopeProviderFor(input.provider);
   if (input.repository && connectorId) {
-    return hasGitRepositoryScope(scopes, requiredScope, { ...input.repository, connectorId });
+    return hasGitRepositoryScope(scopes, requiredScope, { ...input.repository, connectorId, provider });
   }
   if (input.scopeTarget === 'within-connector') {
     return connectorId
-      ? hasGitScopeOnConnector(scopes, requiredScope, connectorId)
+      ? hasGitScopeOnConnector(scopes, requiredScope, connectorId, provider)
       : hasGitScopeAnywhere(scopes, requiredScope);
   }
   return connectorId ? hasGitConnectorScope(scopes, requiredScope, connectorId) : hasScope([...scopes], requiredScope);
@@ -145,19 +146,22 @@ export function assertConnectorOperationAccess(input: ConnectorOperationAccessIn
 }
 
 /**
- * Connectors of a Git provider the caller may see: every one with the unqualified view scope, otherwise those
- * it holds any Git scope on (connector, group/owner or project/repository qualifiers, through implied view).
- * `full` is false when only narrower grants exist: connector details such as allowlists are then left out.
+ * Git connectors the caller may see: every one with the unqualified view scope, otherwise those it holds any Git
+ * scope on (connector, group/owner or project/repository qualifiers, through implied view) whose qualifier kind the
+ * connector's provider has. `full` is false when only narrower grants exist: connector details such as allowlists
+ * are then left out.
  */
 export function gitConnectorVisibility(
-  scopes: readonly string[],
-  provider: 'gitlab' | 'github' | 'git'
-): (connectorId: string) => { visible: boolean; full: boolean } {
-  const viewScope = `integrations:${provider}:view`;
+  scopes: readonly string[]
+): (connectorId: string, connectorProvider: string) => { visible: boolean; full: boolean } {
+  const viewScope = 'integrations:git:view';
   const granted = gitGrantedConnectorIds(scopes, viewScope);
-  return (connectorId) => {
+  return (connectorId, connectorProvider) => {
     if (granted.all) return { visible: true, full: true };
     if (!granted.connectorIds.has(connectorId)) return { visible: false, full: false };
+    if (!hasGitScopeOnConnector(scopes, viewScope, connectorId, gitScopeProviderFor(connectorProvider))) {
+      return { visible: false, full: false };
+    }
     return { visible: true, full: hasGitConnectorScope(scopes, viewScope, connectorId) };
   };
 }

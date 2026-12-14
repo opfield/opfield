@@ -856,7 +856,7 @@ export const ALERT_CATEGORIES: CategoryDefinition[] = [
     id: 'integration',
     label: 'Integration',
     resourceLabel: 'connectors',
-    viewScopes: ['integrations:gitlab:view', 'integrations:cloudflare:view'],
+    viewScopes: ['integrations:git:view', 'integrations:cloudflare:view'],
     metrics: [],
     events: [
       { id: 'sync.failed', label: 'Connector Sync Failed', defaultSeverity: 'warning', supportsThreshold: true },

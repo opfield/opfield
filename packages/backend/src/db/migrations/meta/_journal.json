@@ -2063,12 +2063,19 @@
     {
       "idx": 294,
       "version": "7",
+      "when": 1794850802000,
+      "tag": "0294_scope_catalog_merge",
+      "breakpoints": true
+    },
+    {
+      "idx": 295,
+      "version": "7",
       "when": 1794850862000,
       "tag": "0295_inference_limits_of_deleted_users",
       "breakpoints": true
     },
     {
-      "idx": 295,
+      "idx": 296,
       "version": "7",
       "when": 1794850922000,
       "tag": "0296_notification_webhook_alert_groups",

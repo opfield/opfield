@@ -546,7 +546,7 @@ function PagesPageGuard() {
   if (
     !hasScopedAccess("pages:view") &&
     !hasScopedAccess("pages:create") &&
-    !hasScope("pages:folders:manage")
+    !hasScope("pages:edit")
   ) {
     return <Navigate to="/" replace />;
   }
@@ -689,7 +689,7 @@ function NodesPageGuard() {
   const hasScope = useAuthStore((s) => s.hasScope);
   const hasScopedAccess = useAuthStore((s) => s.hasScopedAccess);
 
-  if (!hasScopedAccess("nodes:details") && !hasScope("nodes:folders:manage")) {
+  if (!hasScopedAccess("nodes:details") && !hasScope("nodes:manage")) {
     return <Navigate to="/" replace />;
   }
 
@@ -741,7 +741,7 @@ function DatabasesPageGuard() {
   const canAccessDatabases =
     hasScopedAccess("databases:view") ||
     hasScopedAccess("databases:create") ||
-    hasScope("databases:folders:manage");
+    hasScope("databases:edit");
 
   if (!canAccessDatabases) {
     return <Navigate to="/" replace />;
@@ -788,7 +788,7 @@ function StoragePageGuard() {
   const canAccessStorage =
     hasScopedAccess("storage:view") ||
     hasScopedAccess("storage:create") ||
-    hasScope("storage:folders:manage");
+    hasScope("storage:edit");
 
   if (!canAccessStorage) {
     return <Navigate to="/" replace />;
@@ -1029,15 +1029,15 @@ export function RealtimeBridge() {
       [auth.hasScopedAccess("proxy:templates:view"), "nginx.template.changed"],
       [auth.hasScopedAccess("acl:view"), "access-list.changed"],
       [
-        auth.hasScopedAccess("acl:view") || auth.hasScopedAccess("acl:folders:manage"),
+        auth.hasScopedAccess("acl:view") || auth.hasScopedAccess("acl:edit"),
         "access-list.folder.changed",
       ],
       [
-        auth.hasScopedAccess("nodes:details") || auth.hasScope("nodes:folders:manage"),
+        auth.hasScopedAccess("nodes:details") || auth.hasScope("nodes:manage"),
         "node.folder.changed",
       ],
       [
-        auth.hasScopedAccess("databases:view") || auth.hasScope("databases:folders:manage"),
+        auth.hasScopedAccess("databases:view") || auth.hasScope("databases:edit"),
         "database.folder.changed",
       ],
       [auth.hasScopedAccess("logs:environments:view"), "logging.environment.changed"],
@@ -1047,7 +1047,11 @@ export function RealtimeBridge() {
       [auth.hasScopedAccess("docker:images:view"), "docker.image.changed"],
       [auth.hasScopedAccess("docker:volumes:view"), "docker.volume.changed"],
       [auth.hasScopedAccess("docker:networks:view"), "docker.network.changed"],
-      [auth.hasScopedAccess("docker:tasks"), "docker.task.changed"],
+      [
+        auth.hasScopedAccess("docker:containers:view") ||
+          auth.hasScopedAccess("docker:images:view"),
+        "docker.task.changed",
+      ],
       [auth.hasScopedAccess("docker:registries:view"), "docker.registry.changed"],
       [
         auth.hasScopedAccess("docker:containers:view") ||
@@ -1070,13 +1074,13 @@ export function RealtimeBridge() {
       [auth.hasScopedAccess("notifications:alerts:view"), "notification.alert-rule.changed"],
       [
         auth.hasScopedAccess("notifications:alerts:view") ||
-          auth.hasScopedAccess("notifications:alerts:folders:manage"),
+          auth.hasScopedAccess("notifications:alerts:manage"),
         "notification.alert-rule.folder.changed",
       ],
       [auth.hasScopedAccess("notifications:webhooks:view"), "notification.webhook.changed"],
       [
         auth.hasScopedAccess("notifications:webhooks:view") ||
-          auth.hasScopedAccess("notifications:webhooks:folders:manage"),
+          auth.hasScopedAccess("notifications:webhooks:manage"),
         "notification.webhook.folder.changed",
       ],
       [auth.hasScopedAccess("admin:users"), "user.changed"],
@@ -1089,7 +1093,7 @@ export function RealtimeBridge() {
           AI_SCOPE,
           "feat:ai:use",
           "inference:providers:view",
-          "inference:models:manage",
+          "inference:providers:manage",
           "inference:limits:manage",
           "feat:ai:configure"
         ),

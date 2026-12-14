@@ -82,7 +82,7 @@ interface Draft {
   manageFolders: boolean;
   /** App lines: also the app's own permissions (false for a line read from a place limit). */
   appScopes: boolean;
-  /** `<provider>:<connectorId>`, or `<provider>:*` for every connector of the provider. */
+  /** `<provider>:<connectorId>`, or `git:*` for every Git connector of every provider. */
   connector: string;
   repositories: RepositoriesKind;
   group: string;
@@ -391,18 +391,19 @@ export function AddAccessDialog({
   );
   const connectorOptions = useMemo(
     () =>
-      PROVIDERS.flatMap((provider) => {
-        const connectors = gitConnectors[provider];
-        if (!connectors || connectors.length === 0) return [];
-        const title = GIT_PROVIDER_TITLES[provider];
-        return [
-          { value: `${provider}:*`, label: `Every ${title} connector` },
-          ...connectors.map((connector) => ({
-            value: `${provider}:${connector.id}`,
-            label: `${title} · ${connector.name}`,
-          })),
-        ];
-      }),
+      PROVIDERS.some((provider) => (gitConnectors[provider]?.length ?? 0) > 0)
+        ? [
+            // The Git scopes cover every provider: unrestricted, a line covers every connector.
+            { value: "git:*", label: "Every Git connector" },
+            ...PROVIDERS.flatMap((provider) => {
+              const title = GIT_PROVIDER_TITLES[provider];
+              return (gitConnectors[provider] ?? []).map((connector) => ({
+                value: `${provider}:${connector.id}`,
+                label: `${title} · ${connector.name}`,
+              }));
+            }),
+          ]
+        : [],
     [gitConnectors]
   );
   const apps = useMemo(() => appOptions(ctx), [ctx]);
@@ -515,7 +516,7 @@ export function AddAccessDialog({
     draft.repositories === "all"
       ? connectorId
         ? "Every repository of this connector, now and later."
-        : `Every repository of every ${GIT_PROVIDER_TITLES[provider]} connector, now and later.`
+        : "Every repository of every Git connector, now and later."
       : draft.repositories === "group"
         ? draft.group
           ? `${groupRepositoryCount ?? "Its"} repositories now, and the ones created in the ${containerNoun} later.`

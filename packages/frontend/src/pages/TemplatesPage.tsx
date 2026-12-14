@@ -23,14 +23,14 @@ const TABS = [
     label: "PKI Certificates",
     scope: "pki:templates:view",
     createScope: "pki:templates:create",
-    foldersScope: "pki:templates:folders:manage",
+    foldersScope: "pki:templates:edit",
   },
   {
     value: "nginx",
     label: "Nginx Config",
     scope: "proxy:templates:view",
     createScope: "proxy:templates:manage",
-    foldersScope: "proxy:templates:folders:manage",
+    foldersScope: "proxy:templates:manage",
   },
 ] as const;
 

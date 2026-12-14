@@ -368,18 +368,21 @@ export function registerVolumeRoutes(router: OpenAPIHono<AppEnv>) {
   );
 
   // Export volume
-  router.openapi({ ...exportVolumeRoute, middleware: requireDockerVolumeScope('docker:volumes:export') }, async (c) => {
-    const service = container.resolve(DockerManagementService);
-    const nodeId = c.req.param('nodeId')!;
-    const name = c.req.param('name')!;
-    const archive = await service.exportVolume(nodeId, name);
-    return new Response(archive, {
-      headers: {
-        'Content-Type': 'application/gzip',
-        'Content-Disposition': `attachment; filename="${sanitizeFilename(name)}.tar.gz"`,
-      },
-    });
-  });
+  router.openapi(
+    { ...exportVolumeRoute, middleware: requireDockerVolumeScope('docker:volumes:files:read') },
+    async (c) => {
+      const service = container.resolve(DockerManagementService);
+      const nodeId = c.req.param('nodeId')!;
+      const name = c.req.param('name')!;
+      const archive = await service.exportVolume(nodeId, name);
+      return new Response(archive, {
+        headers: {
+          'Content-Type': 'application/gzip',
+          'Content-Disposition': `attachment; filename="${sanitizeFilename(name)}.tar.gz"`,
+        },
+      });
+    }
+  );
 
   // Rename volume
   router.openapi(

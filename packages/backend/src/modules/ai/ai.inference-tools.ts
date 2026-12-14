@@ -214,7 +214,7 @@ async function manageProvider(user: User, args: Record<string, unknown>) {
 }
 
 async function manageModel(user: User, args: Record<string, unknown>) {
-  requireScope(user, 'inference:models:manage');
+  requireScope(user, 'inference:providers:manage');
   const operation = requiredString(args.operation, 'operation');
   if (operation === 'list') return container.resolve(InferenceModelService).listAdmin();
   if (operation === 'suggestions') {

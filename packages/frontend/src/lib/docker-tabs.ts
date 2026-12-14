@@ -65,7 +65,9 @@ export const DOCKER_TABS: readonly DockerTabDef[] = [
   {
     value: "tasks",
     label: "Tasks",
-    canAccess: ({ scopes }) => hasScopeBase(scopes, "docker:tasks"),
+    // Image pulls need docker:images:view, other tasks docker:containers:view.
+    canAccess: ({ scopes }) =>
+      hasScopeBase(scopes, "docker:containers:view") || hasScopeBase(scopes, "docker:images:view"),
   },
   {
     // The builds list answers container, Compose and Pages builds the user may view.

@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { container, TOKENS } from '@/container.js';
 import type { DrizzleClient } from '@/db/client.js';
-import { API_TOKEN_SCOPES } from '@/lib/scopes.js';
+import { API_TOKEN_SCOPES, RETIRED_SCOPE_REPLACEMENTS } from '@/lib/scopes.js';
 import { AppError, errorHandler } from '@/middleware/error-handler.js';
 import { SessionService } from '@/services/session.service.js';
 import type { AppEnv, SessionData, User } from '@/types.js';
@@ -217,12 +217,13 @@ describe('OAuth metadata routes', () => {
       expect(body.scopes_supported).toContain('nodes:details');
       expect(body.scopes_supported).toContain('integrations:cloudflare:view');
       expect(body.scopes_supported).not.toContain('integrations:cloudflare:dns:view');
-      expect(body.scopes_supported).toContain('integrations:gitlab:repo:read');
-      expect(body.scopes_supported).toContain('integrations:github:view');
+      expect(body.scopes_supported).toContain('integrations:git:repo:read');
+      expect(body.scopes_supported).not.toContain('integrations:gitlab:repo:read');
+      expect(body.scopes_supported).not.toContain('integrations:github:view');
       expect(body.scopes_supported).toContain('integrations:git:view');
       expect(body.scopes_supported).toContain('integrations:ssh:view');
-      expect(body.scopes_supported).toContain('integrations:gitlab:repo:write');
-      expect(body.scopes_supported).toContain('integrations:github:manage');
+      expect(body.scopes_supported).toContain('integrations:git:repo:write');
+      expect(body.scopes_supported).not.toContain('integrations:github:manage');
       expect(body.scopes_supported).toContain('integrations:git:manage');
       expect(body.scopes_supported).toContain('integrations:ssh:use');
       expect(body.scopes_supported).toContain('admin:users');
@@ -402,7 +403,8 @@ describe('OAuth client and token routes', () => {
   });
 
   it('registers clients that request the full advertised scope catalog', async () => {
-    const scope = API_TOKEN_SCOPES.join(' ');
+    // Older clients still send the retired names next to the catalog they cached.
+    const scope = [...API_TOKEN_SCOPES, ...Object.keys(RETIRED_SCOPE_REPLACEMENTS)].join(' ');
     expect(scope.length).toBeGreaterThan(4096);
 
     const response = await createApp().request('/api/oauth/register', {

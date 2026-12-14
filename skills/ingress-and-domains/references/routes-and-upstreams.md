@@ -41,10 +41,10 @@ A workload with Docker Availability is routed through its logical identity; Opfi
 ## Raw config and templates
 
 - `get_route_rendered_config` shows the generated server block.
-- `toggle_route_raw_mode` and `update_route_raw_config` bypass template rendering and need `proxy:raw:write`; `proxy:unrestricted` also skips dangerous-directive validation. Both are high risk and OAuth manual-approval scopes.
+- `toggle_route_raw_mode` and `update_route_raw_config` bypass template rendering and need `proxy:advanced`; `proxy:unrestricted` also skips dangerous-directive validation. Both are high risk and OAuth manual-approval scopes.
 - `list_routes` and `get_route` omit `rawConfig`; reading it needs raw-read permission.
 - `manage_proxy_template` manages reusable nginx server-block templates (`proxy`, `redirect`, `404`; `{{variable}}` syntax), assigned through `nginxTemplateId`.
 
 ## Scopes
 
-`domains:view|create|edit|delete|folders:manage`, `proxy:view|create|edit|delete|raw:read|raw:write|advanced|unrestricted|maintenance:bypass|folders:manage`, `proxy:templates:view|manage`, `ssl:cert:view|issue|renew|delete|folders:manage`, `pki:cert:deploy`, `acl:view|create|edit|delete`. `ssl:cert:issue`, `ssl:cert:delete`, `proxy:raw:write`, `proxy:unrestricted`, and `proxy:templates:manage` need explicit OAuth approval. Full table: [Scopes reference](https://docs.opfield.dev/en/identity/scopes-reference/).
+`domains:view|create|edit`, `proxy:view|create|edit|delete|raw:read|advanced|unrestricted|maintenance:bypass`, `proxy:templates:view|manage`, `ssl:cert:view|issue|renew|delete`, `pki:cert:view`, `acl:view|create|edit`; each section's edit scope (`ssl:cert:issue` for SSL) also manages its folders, and `domains:edit` and `acl:edit` also delete. `ssl:cert:issue`, `ssl:cert:delete`, `proxy:advanced`, `proxy:unrestricted`, and `proxy:templates:manage` need explicit OAuth approval. Full table: [Scopes reference](https://docs.opfield.dev/en/identity/scopes-reference/).

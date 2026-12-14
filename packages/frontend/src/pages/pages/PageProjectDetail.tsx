@@ -284,10 +284,8 @@ export function PageProjectDetail({
   const canDeploy = useAuthStore((state) => state.hasScopedAccess(`pages:deploy:${projectId}`));
   const canEdit = useAuthStore((state) => state.hasScopedAccess(`pages:edit:${projectId}`));
   const canDelete = useAuthStore((state) => state.hasScopedAccess(`pages:delete:${projectId}`));
-  // Deploy tokens are listed and changed with pages:tokens:manage on the project.
-  const canManageTokens = useAuthStore((state) =>
-    state.hasScopedAccess(`pages:tokens:manage:${projectId}`)
-  );
+  // Deploy tokens are listed and changed with pages:edit on the project.
+  const canManageTokens = useAuthStore((state) => state.hasScopedAccess(`pages:edit:${projectId}`));
   const initialProjectRef = useRef(initialProject?.id === projectId ? initialProject : undefined);
   const [project, setProject] = useState<PageProject | null>(initialProjectRef.current ?? null);
   // The open incident of the project's app environment refuses deleting it.

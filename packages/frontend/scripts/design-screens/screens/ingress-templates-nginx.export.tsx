@@ -20,7 +20,7 @@ it("ingress-templates-nginx", async () => {
     },
     notes: [
       "Three built-in templates in the read-only Built-in folder; six custom proxy and redirect templates in two folders plus ungrouped.",
-      "Folder management and drag and drop need proxy:templates:folders:manage (backend work); the fixture operator holds it.",
+      "Folder management and drag and drop need proxy:templates:manage (backend work); the fixture operator holds it.",
     ],
   });
 });

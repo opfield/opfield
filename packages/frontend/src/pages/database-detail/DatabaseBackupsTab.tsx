@@ -97,17 +97,10 @@ export interface BackupSelectionOption {
   provider?: string;
 }
 
-/** Storage nodes the user may run backup jobs on: the backup API's rule (nodes:backups:execute). */
-export function backupExecutorOptions(
-  nodes: Node[],
-  hasScope: (scope: string) => boolean
-): BackupSelectionOption[] {
+/** Storage nodes that can run backup jobs: whoever may run or restore backups picks any of them. */
+export function backupExecutorOptions(nodes: Node[]): BackupSelectionOption[] {
   return nodes
-    .filter(
-      (node) =>
-        isDatabaseBackupCandidateNode(node) &&
-        (hasScope("nodes:backups:execute") || hasScope(`nodes:backups:execute:${node.id}`))
-    )
+    .filter((node) => isDatabaseBackupCandidateNode(node))
     .map((node) => ({
       id: node.id,
       label: node.displayName || node.hostname,

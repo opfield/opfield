@@ -67,7 +67,7 @@ export function AlertsTab({
   const [editingRule, setEditingRule] = useState<AlertRule | null>(null);
   const lastHandledCreateToken = useRef(openCreateToken);
   const [categories, setCategories] = useState<AlertCategoryDef[]>([]);
-  const canManageFolders = useCanManageSomeFolders("notifications:alerts:folders:manage");
+  const canManageFolders = useCanManageSomeFolders("notifications:alerts:manage");
 
   useEffect(() => {
     if (!canRead) return;

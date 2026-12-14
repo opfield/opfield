@@ -357,7 +357,7 @@ export function InferenceOverview({ refreshToken = 0 }: { refreshToken?: number 
   const [loading, setLoading] = useState(!cachedUsage);
   const [error, setError] = useState<string | null>(null);
   const initializedRef = useRef(Boolean(cachedUsage));
-  const canManageModels = useAuthStore((state) => state.hasScope("inference:models:manage"));
+  const canManageModels = useAuthStore((state) => state.hasScope("inference:providers:manage"));
 
   const load = useCallback(async () => {
     if (!initializedRef.current) setLoading(true);

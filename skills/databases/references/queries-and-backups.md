@@ -17,7 +17,7 @@ Diagnosis and inventory requests stay read-only: use read queries and never run 
 - `run` starts a backup now; `cancel` stops one (`config.force` ends a run whose executor cannot confirm); `list_runs`.
 - `delete_run`: when files remain, `config.artifacts: "delete"` removes them first (the entry stays if that fails) and `"forget"` removes only the history entry, leaving files in storage. Ask the user which before calling.
 
-Native PostgreSQL, key-value, and ClickHouse backups use the immutable runner bundled with the Opfield release. The executor must be a Storage node that runs backup jobs (`list_nodes` with type `storage`; its capabilities include `database_backups_v1`); Opfield refuses any other node. It needs `nodes:backups:execute`.
+Native PostgreSQL, key-value, and ClickHouse backups use the immutable runner bundled with the Opfield release. The executor must be a Storage node that runs backup jobs (`list_nodes` with type `storage`; its capabilities include `database_backups_v1`); Opfield refuses any other node. Choosing it needs no scope beyond the backup policy's own.
 
 ## Restore
 
@@ -29,4 +29,4 @@ Wait for a terminal run status before claiming a backup completed. Before trusti
 
 ## Scopes
 
-`databases:view|create|edit|delete|folders:manage`, `databases:query:read|write|admin`, `databases:credentials:reveal`, `databases:backups:view|manage|run|restore`, and `nodes:backups:execute` for the executor. Full table: [Scopes reference](https://docs.opfield.dev/en/identity/scopes-reference/).
+`databases:view|create|edit|delete` (`edit` also manages folders), `databases:query:read|write|admin`, `databases:credentials:reveal`, `databases:backups:view|manage|run|restore`, and `storage:objects:write` (`storage:objects:read` to restore) on the backup storage. Full table: [Scopes reference](https://docs.opfield.dev/en/identity/scopes-reference/).

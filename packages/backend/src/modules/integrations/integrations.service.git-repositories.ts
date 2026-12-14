@@ -69,12 +69,12 @@ export abstract class IntegrationsGitRepositoryService extends IntegrationsGitHu
   }
 
   /**
-   * Repositories the caller may read: integrations:github:repo:read on the connector lists everything the
+   * Repositories the caller may read: integrations:git:repo:read on the connector lists everything the
    * credential sees; owner- and repo-qualified grants list only the repositories they cover.
    */
   async githubListRepositories(user: User, input: { connectorId: string }) {
     const { connector, token, systemCredentialLimit } = await this.resolveGitHubAccount(user, input.connectorId);
-    const readGrants = principalGitConnectorGrants(user, 'integrations:github:repo:read', connector.id);
+    const readGrants = principalGitConnectorGrants(user, 'integrations:git:repo:read', connector.id, 'github');
     const response = await this.githubConnectorRequest(
       connector,
       token,
@@ -296,9 +296,9 @@ export abstract class IntegrationsGitRepositoryService extends IntegrationsGitHu
   }
 
   private assertGitHubRepositoryWrite(user: User, connectorId: string): void {
-    if (!principalHasGitScopeOnConnector(user, 'integrations:github:repo:write', connectorId)) {
+    if (!principalHasGitScopeOnConnector(user, 'integrations:git:repo:write', connectorId, 'github')) {
       throw new AppError(403, 'PERMISSION_DENIED', 'GitHub repository write scope is required', {
-        requiredScope: 'integrations:github:repo:write',
+        requiredScope: 'integrations:git:repo:write',
       });
     }
   }
@@ -401,9 +401,9 @@ export abstract class IntegrationsGitRepositoryService extends IntegrationsGitHu
       content: string;
     }
   ) {
-    if (!principalHasGitScopeOnConnector(user, 'integrations:github:repo:write', input.connectorId)) {
+    if (!principalHasGitScopeOnConnector(user, 'integrations:git:repo:write', input.connectorId, 'github')) {
       throw new AppError(403, 'PERMISSION_DENIED', 'GitHub repository write scope is required', {
-        requiredScope: 'integrations:github:repo:write',
+        requiredScope: 'integrations:git:repo:write',
       });
     }
     const { connector, repositoryUrl, token } = await this.resolveGitRepository(
@@ -458,9 +458,9 @@ export abstract class IntegrationsGitRepositoryService extends IntegrationsGitHu
     user: User,
     input: { connectorId: string; repositoryUrl: string; name: string; value: string }
   ) {
-    if (!principalHasGitScopeOnConnector(user, 'integrations:github:repo:write', input.connectorId)) {
+    if (!principalHasGitScopeOnConnector(user, 'integrations:git:repo:write', input.connectorId, 'github')) {
       throw new AppError(403, 'PERMISSION_DENIED', 'GitHub repository write scope is required', {
-        requiredScope: 'integrations:github:repo:write',
+        requiredScope: 'integrations:git:repo:write',
       });
     }
     const context = await this.resolveGitRepository(user, 'github', input.connectorId, input.repositoryUrl, 'write');
@@ -491,9 +491,9 @@ export abstract class IntegrationsGitRepositoryService extends IntegrationsGitHu
     user: User,
     input: { connectorId: string; repositoryUrl: string; name: string; value: string }
   ) {
-    if (!principalHasGitScopeOnConnector(user, 'integrations:github:repo:write', input.connectorId)) {
+    if (!principalHasGitScopeOnConnector(user, 'integrations:git:repo:write', input.connectorId, 'github')) {
       throw new AppError(403, 'PERMISSION_DENIED', 'GitHub repository write scope is required', {
-        requiredScope: 'integrations:github:repo:write',
+        requiredScope: 'integrations:git:repo:write',
       });
     }
     const context = await this.resolveGitRepository(user, 'github', input.connectorId, input.repositoryUrl, 'write');
@@ -662,7 +662,7 @@ export abstract class IntegrationsGitRepositoryService extends IntegrationsGitHu
   }
 
   private assertGenericGitRepositoryWrite(user: User, connectorId: string): void {
-    if (!principalHasGitScopeOnConnector(user, 'integrations:git:repo:write', connectorId)) {
+    if (!principalHasGitScopeOnConnector(user, 'integrations:git:repo:write', connectorId, 'git')) {
       throw new AppError(403, 'PERMISSION_DENIED', 'Git repository write scope is required', {
         requiredScope: 'integrations:git:repo:write',
       });
@@ -722,7 +722,7 @@ export abstract class IntegrationsGitRepositoryService extends IntegrationsGitHu
       content: string;
     }
   ) {
-    if (!principalHasGitScopeOnConnector(user, 'integrations:git:repo:write', input.connectorId)) {
+    if (!principalHasGitScopeOnConnector(user, 'integrations:git:repo:write', input.connectorId, 'git')) {
       throw new AppError(403, 'PERMISSION_DENIED', 'Git repository write scope is required', {
         requiredScope: 'integrations:git:repo:write',
       });

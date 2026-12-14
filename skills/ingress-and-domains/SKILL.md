@@ -55,7 +55,7 @@ Return a verified URL only after the relevant layers pass. Certificate issuance 
 
 - Moving a Domain to another Ingress Node is an explicit migration: the Domain and all its Routes move together, and external DNS must be repointed first.
 - Domains used by a Route, and system Domains, cannot be deleted.
-- Raw config (`proxy:raw:write`), `proxy:unrestricted`, and `proxy:templates:manage` are OAuth manual-approval scopes; expect them to be missing unless explicitly granted, and treat raw mode as high risk.
+- Advanced and raw config (`proxy:advanced`), `proxy:unrestricted`, and `proxy:templates:manage` are OAuth manual-approval scopes; expect them to be missing unless explicitly granted, and treat raw mode as high risk.
 - ACME production limits are 5 duplicate certificates per week and 50 certificates per registered domain per week. Use staging while testing.
 - Ingress Secure Links (nginx to a destination) differ from database and storage workload links; use `databases` or `storage` for those.
 

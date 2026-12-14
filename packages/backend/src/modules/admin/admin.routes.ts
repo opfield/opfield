@@ -137,144 +137,113 @@ adminRoutes.openapi({ ...listDeletedAdminUsersRoute, middleware: requireScope('a
 });
 
 adminRoutes.openapi(
-  { ...listAdminUserFoldersRoute, middleware: requireAnyAdminScope('admin:users', 'admin:users:folders:manage') },
+  { ...listAdminUserFoldersRoute, middleware: requireAnyAdminScope('admin:users', 'admin:users') },
   async (c) => {
     const service = container.resolve(AdminUserFolderService);
     const scopes = c.get('effectiveScopes') || [];
     const data = await service.getFolderTree(
-      hasScope(scopes, 'admin:users') || hasScope(scopes, 'admin:users:folders:manage')
+      hasScope(scopes, 'admin:users') || hasScope(scopes, 'admin:users')
         ? { includeAllFolders: true }
         : {
             allowedResourceIds: getResourceScopedIds(scopes, 'admin:users'),
-            allowedFolderIds: getFolderScopedIds(scopes, ['admin:users', 'admin:users:folders:manage']),
+            allowedFolderIds: getFolderScopedIds(scopes, ['admin:users']),
           }
     );
     return c.json({ data });
   }
 );
 
-adminRoutes.openapi(
-  { ...createAdminUserFolderRoute, middleware: requireScopeBase('admin:users:folders:manage') },
-  async (c) => {
-    const service = container.resolve(AdminUserFolderService);
-    const user = c.get('user')!;
-    const input = CreateResourceFolderSchema.parse(await c.req.json());
-    assertFolderManage(c.get('effectiveScopes') || [], 'admin:users:folders:manage', input.parentId ?? null);
-    const data = await service.createFolder(input, user.id);
-    return c.json({ data }, 201);
-  }
-);
+adminRoutes.openapi({ ...createAdminUserFolderRoute, middleware: requireScopeBase('admin:users') }, async (c) => {
+  const service = container.resolve(AdminUserFolderService);
+  const user = c.get('user')!;
+  const input = CreateResourceFolderSchema.parse(await c.req.json());
+  assertFolderManage(c.get('effectiveScopes') || [], 'admin:users', input.parentId ?? null);
+  const data = await service.createFolder(input, user.id);
+  return c.json({ data }, 201);
+});
 
-adminRoutes.openapi(
-  { ...reorderAdminUserFoldersRoute, middleware: requireScopeBase('admin:users:folders:manage') },
-  async (c) => {
-    const service = container.resolve(AdminUserFolderService);
-    const input = ReorderResourceFoldersSchema.parse(await c.req.json());
-    await assertFolderManageForFolders(
-      service,
-      c.get('effectiveScopes') || [],
-      'admin:users:folders:manage',
-      input.items.map((item) => item.id)
-    );
-    await service.reorderFolders(input);
-    return c.json({ success: true });
-  }
-);
+adminRoutes.openapi({ ...reorderAdminUserFoldersRoute, middleware: requireScopeBase('admin:users') }, async (c) => {
+  const service = container.resolve(AdminUserFolderService);
+  const input = ReorderResourceFoldersSchema.parse(await c.req.json());
+  await assertFolderManageForFolders(
+    service,
+    c.get('effectiveScopes') || [],
+    'admin:users',
+    input.items.map((item) => item.id)
+  );
+  await service.reorderFolders(input);
+  return c.json({ success: true });
+});
 
-adminRoutes.openapi(
-  { ...moveAdminUsersToFolderRoute, middleware: requireScopeBase('admin:users:folders:manage') },
-  async (c) => {
-    const service = container.resolve(AdminUserFolderService);
-    const user = c.get('user')!;
-    const input = MoveResourcesToFolderSchema.parse(await c.req.json());
-    const scopes = c.get('effectiveScopes') || [];
-    await assertFolderManageForResources(service, scopes, 'admin:users:folders:manage', input.ids, input.folderId);
-    for (const id of input.ids)
-      if (!hasScope(scopes, `admin:users:${id}`))
-        throw new AppError(403, 'FORBIDDEN', 'User is outside your permissions', {
-          requiredScope: `admin:users:${id}`,
-        });
-    if (!hasScopeForCreation(scopes, 'admin:users', input.folderId))
-      throw new AppError(403, 'FORBIDDEN', 'Destination folder is outside your permissions', {
-        requiredScope: input.folderId ? `admin:users:folder/${input.folderId}` : 'admin:users',
+adminRoutes.openapi({ ...moveAdminUsersToFolderRoute, middleware: requireScopeBase('admin:users') }, async (c) => {
+  const service = container.resolve(AdminUserFolderService);
+  const user = c.get('user')!;
+  const input = MoveResourcesToFolderSchema.parse(await c.req.json());
+  const scopes = c.get('effectiveScopes') || [];
+  await assertFolderManageForResources(service, scopes, 'admin:users', input.ids, input.folderId);
+  for (const id of input.ids)
+    if (!hasScope(scopes, `admin:users:${id}`))
+      throw new AppError(403, 'FORBIDDEN', 'User is outside your permissions', {
+        requiredScope: `admin:users:${id}`,
       });
-    await service.moveResourcesToFolder(input, user.id);
-    return c.json({ success: true });
-  }
-);
+  if (!hasScopeForCreation(scopes, 'admin:users', input.folderId))
+    throw new AppError(403, 'FORBIDDEN', 'Destination folder is outside your permissions', {
+      requiredScope: input.folderId ? `admin:users:folder/${input.folderId}` : 'admin:users',
+    });
+  await service.moveResourcesToFolder(input, user.id);
+  return c.json({ success: true });
+});
 
-adminRoutes.openapi(
-  { ...reorderAdminUsersRoute, middleware: requireScopeBase('admin:users:folders:manage') },
-  async (c) => {
-    const service = container.resolve(AdminUserFolderService);
-    const input = ReorderResourcesSchema.parse(await c.req.json());
-    await assertFolderManageForResources(
-      service,
-      c.get('effectiveScopes') || [],
-      'admin:users:folders:manage',
-      input.items.map((item) => item.id),
-      undefined
-    );
-    for (const item of input.items)
-      if (!hasScope(c.get('effectiveScopes') || [], `admin:users:${item.id}`))
-        throw new AppError(403, 'FORBIDDEN', 'User is outside your permissions', {
-          requiredScope: `admin:users:${item.id}`,
-        });
-    await service.reorderResources(input);
-    return c.json({ success: true });
-  }
-);
+adminRoutes.openapi({ ...reorderAdminUsersRoute, middleware: requireScopeBase('admin:users') }, async (c) => {
+  const service = container.resolve(AdminUserFolderService);
+  const input = ReorderResourcesSchema.parse(await c.req.json());
+  await assertFolderManageForResources(
+    service,
+    c.get('effectiveScopes') || [],
+    'admin:users',
+    input.items.map((item) => item.id),
+    undefined
+  );
+  for (const item of input.items)
+    if (!hasScope(c.get('effectiveScopes') || [], `admin:users:${item.id}`))
+      throw new AppError(403, 'FORBIDDEN', 'User is outside your permissions', {
+        requiredScope: `admin:users:${item.id}`,
+      });
+  await service.reorderResources(input);
+  return c.json({ success: true });
+});
 
-adminRoutes.openapi(
-  { ...updateAdminUserFolderRoute, middleware: requireScopeBase('admin:users:folders:manage') },
-  async (c) => {
-    const service = container.resolve(AdminUserFolderService);
-    const user = c.get('user')!;
-    const input = UpdateResourceFolderSchema.parse(await c.req.json());
-    await assertFolderManageForFolder(
-      service,
-      c.get('effectiveScopes') || [],
-      'admin:users:folders:manage',
-      c.req.param('id')!
-    );
-    const data = await service.updateFolder(c.req.param('id')!, input, user.id);
-    return c.json({ data });
-  }
-);
+adminRoutes.openapi({ ...updateAdminUserFolderRoute, middleware: requireScopeBase('admin:users') }, async (c) => {
+  const service = container.resolve(AdminUserFolderService);
+  const user = c.get('user')!;
+  const input = UpdateResourceFolderSchema.parse(await c.req.json());
+  await assertFolderManageForFolder(service, c.get('effectiveScopes') || [], 'admin:users', c.req.param('id')!);
+  const data = await service.updateFolder(c.req.param('id')!, input, user.id);
+  return c.json({ data });
+});
 
-adminRoutes.openapi(
-  { ...moveAdminUserFolderRoute, middleware: requireScopeBase('admin:users:folders:manage') },
-  async (c) => {
-    const service = container.resolve(AdminUserFolderService);
-    const user = c.get('user')!;
-    const input = MoveResourceFolderSchema.parse(await c.req.json());
-    const scopes = c.get('effectiveScopes') || [];
-    const data = await service.moveFolder(
-      c.req.param('id')!,
-      input,
-      user.id,
-      { scopes, editScope: 'admin:users' },
-      { scopes, manageScope: 'admin:users:folders:manage' }
-    );
-    return c.json({ data });
-  }
-);
+adminRoutes.openapi({ ...moveAdminUserFolderRoute, middleware: requireScopeBase('admin:users') }, async (c) => {
+  const service = container.resolve(AdminUserFolderService);
+  const user = c.get('user')!;
+  const input = MoveResourceFolderSchema.parse(await c.req.json());
+  const scopes = c.get('effectiveScopes') || [];
+  const data = await service.moveFolder(
+    c.req.param('id')!,
+    input,
+    user.id,
+    { scopes, editScope: 'admin:users' },
+    { scopes, manageScope: 'admin:users' }
+  );
+  return c.json({ data });
+});
 
-adminRoutes.openapi(
-  { ...deleteAdminUserFolderRoute, middleware: requireScopeBase('admin:users:folders:manage') },
-  async (c) => {
-    const service = container.resolve(AdminUserFolderService);
-    const user = c.get('user')!;
-    await assertFolderManageForFolder(
-      service,
-      c.get('effectiveScopes') || [],
-      'admin:users:folders:manage',
-      c.req.param('id')!
-    );
-    await service.deleteFolder(c.req.param('id')!, user.id);
-    return c.json({ success: true });
-  }
-);
+adminRoutes.openapi({ ...deleteAdminUserFolderRoute, middleware: requireScopeBase('admin:users') }, async (c) => {
+  const service = container.resolve(AdminUserFolderService);
+  const user = c.get('user')!;
+  await assertFolderManageForFolder(service, c.get('effectiveScopes') || [], 'admin:users', c.req.param('id')!);
+  await service.deleteFolder(c.req.param('id')!, user.id);
+  return c.json({ success: true });
+});
 
 adminRoutes.openapi({ ...getAuthSettingsRoute, middleware: requireScope('settings:opfield:view') }, async (c) =>
   c.json(

@@ -24,7 +24,7 @@ export function getDomainPermissions(
       ? hasScopedAccess("domains:create")
       : hasScope("domains:create"),
     canEditDomain: grants("domains:edit"),
-    canDeleteDomain: grants("domains:delete"),
+    canDeleteDomain: grants("domains:edit"),
     canInspectCloudflare:
       hasScope("integrations:cloudflare:view") || hasScope("integrations:cloudflare:manage"),
   };

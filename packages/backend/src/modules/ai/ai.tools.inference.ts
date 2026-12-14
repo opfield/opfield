@@ -228,7 +228,7 @@ export const INFERENCE_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'Inference',
-    requiredScope: 'inference:models:manage',
+    requiredScope: 'inference:providers:manage',
     invalidateStores: ['settings'],
     historyRetention: { mode: 'summary_only' },
   },

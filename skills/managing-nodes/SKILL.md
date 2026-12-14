@@ -41,7 +41,7 @@ Never delete a Node record while its old daemon might still reconnect: deletion 
 
 ## Operate Nodes
 
-- `list_nodes`, `get_node` (`nodes:details`); `rename_node` (`nodes:rename`); `delete_node` (`nodes:delete`).
+- `list_nodes`, `get_node` (`nodes:details`); `rename_node` (`nodes:manage`); `delete_node` (`nodes:delete`).
 - `manage_node_config` reads (`nodes:config:view`), updates, or tests (`nodes:manage`) the global nginx configuration. Test before update.
 - `set_node_service_creation_lock` locks or unlocks creation of new services on a Node; `manage_relay_pool` manages relay Nodes.
 - A Docker, database, or storage Node can set an explicit `serviceAddress` for cross-node and upstream reachability (`nodes:manage`); otherwise Opfield uses the first reported local address, then a public one.

@@ -114,7 +114,7 @@ Its `nextOffset` must equal the `offset` Opfield returns.
 { "operation": "cancel", "uploadId": "<upload.id>" }
 ```
 
-Stops an upload you have not finalized, removes the bytes received so far, and deletes its Deployment. Returns `{ cancelled: true, deployment }`. A finalized Deployment is removed with `manage_pages({ operation: "deployment_delete", projectId, deploymentId })` instead, which also cancels an upload still in progress (it needs `pages:deployments:manage`).
+Stops an upload you have not finalized, removes the bytes received so far, and deletes its Deployment. Returns `{ cancelled: true, deployment }`. A finalized Deployment is removed with `manage_pages({ operation: "deployment_delete", projectId, deploymentId })` instead, which also cancels an upload still in progress (it needs `pages:deploy`).
 
 ## finalize
 

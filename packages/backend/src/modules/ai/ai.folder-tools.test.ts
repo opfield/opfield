@@ -23,23 +23,23 @@ const OTHER = '33333333-3333-4333-8333-333333333333';
 const PARENTS: Record<string, string | null> = { [TEAM]: null, [SUB]: TEAM, [OTHER]: null };
 
 const FAMILIES = [
-  { resourceType: 'databases', manageScope: 'databases:folders:manage', service: DatabaseFolderService },
-  { resourceType: 'storage', manageScope: 'storage:folders:manage', service: ObjectStorageFolderService },
-  { resourceType: 'pages', manageScope: 'pages:folders:manage', service: PageProjectFolderService },
+  { resourceType: 'databases', manageScope: 'databases:edit', service: DatabaseFolderService },
+  { resourceType: 'storage', manageScope: 'storage:edit', service: ObjectStorageFolderService },
+  { resourceType: 'pages', manageScope: 'pages:edit', service: PageProjectFolderService },
   {
     resourceType: 'logging_environments',
-    manageScope: 'logs:environments:folders:manage',
+    manageScope: 'logs:environments:edit',
     service: LoggingEnvironmentFolderService,
   },
-  { resourceType: 'logging_schemas', manageScope: 'logs:schemas:folders:manage', service: LoggingSchemaFolderService },
+  { resourceType: 'logging_schemas', manageScope: 'logs:schemas:edit', service: LoggingSchemaFolderService },
   {
     resourceType: 'notification_alert_rules',
-    manageScope: 'notifications:alerts:folders:manage',
+    manageScope: 'notifications:alerts:manage',
     service: NotificationAlertRuleFolderService,
   },
   {
     resourceType: 'notification_webhooks',
-    manageScope: 'notifications:webhooks:folders:manage',
+    manageScope: 'notifications:webhooks:manage',
     service: NotificationWebhookFolderService,
   },
 ] as const;

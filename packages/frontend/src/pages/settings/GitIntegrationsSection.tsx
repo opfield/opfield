@@ -101,8 +101,8 @@ function GitConnectorPanel({
   icon: typeof Github;
 }) {
   const hasScope = useAuthStore((state) => state.hasScope);
-  const canManage = hasScope(`integrations:${provider}:manage`);
-  const canView = canManage || hasScope(`integrations:${provider}:view`);
+  const canManage = hasScope("integrations:git:manage");
+  const canView = canManage || hasScope("integrations:git:view");
   const cacheKey = `settings:${provider}-connectors`;
   const [connectors, setConnectors] = useState<GitConnector[]>(
     () => api.getCached<GitConnector[]>(cacheKey) ?? []

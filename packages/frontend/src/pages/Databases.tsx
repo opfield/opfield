@@ -326,7 +326,7 @@ function DatabasesContent({
   const canCreate =
     !embedded &&
     hasCreationDestination(globalAccess.scopes, "databases:create", { nodeGrants: true });
-  const canManageSomeFolders = useCanManageSomeFolders("databases:folders:manage");
+  const canManageSomeFolders = useCanManageSomeFolders("databases:edit");
   const canManageFolders = !embedded && canManageSomeFolders;
 
   // The server already filters the list by view grants, including folder grants that cover

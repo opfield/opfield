@@ -1,5 +1,3 @@
-import { ALL_SCOPES } from './scopes-base.js';
-
 /**
  * Scope names retired by the v2.11 catalog cleanup, mapped to their replacements.
  *
@@ -12,8 +10,11 @@ import { ALL_SCOPES } from './scopes-base.js';
  * `new:<suffix>`. An empty replacement list drops the scope.
  *
  * Never consult this table while checking permissions: `hasScope` stays on the canonical catalog and
- * a stored retired name grants nothing (`isValidBaseScope` rejects it). Remove the table, and the
- * retired names from stored grants, two releases after v2.11.
+ * a stored retired name grants nothing (`isValidBaseScope` rejects it).
+ *
+ * This table mirrors migration 0200 as it was written. Some of its targets were retired again in v2.14
+ * (`integrations:gitlab:*`, `logs:tokens:*`, ...); RETIRED_SCOPE_REPLACEMENTS resolves every chain to
+ * the current names.
  */
 export const MIGRATION_0200_RETIRED_SCOPES: Readonly<Record<string, readonly string[]>> = {
   // Never enforced.
@@ -29,8 +30,23 @@ export const MIGRATION_0200_RETIRED_SCOPES: Readonly<Record<string, readonly str
   'notifications:webhooks:edit': ['notifications:webhooks:manage'],
   'notifications:webhooks:delete': ['notifications:webhooks:manage'],
   'notifications:deliveries:view': ['notifications:webhooks:view'],
-  // The logging catch-all expands to every logging scope.
-  'logs:manage': ALL_SCOPES.filter((scope) => scope.startsWith('logs:')),
+  // The logging catch-all expands to every logging scope of v2.11.
+  'logs:manage': [
+    'logs:environments:view',
+    'logs:environments:create',
+    'logs:environments:edit',
+    'logs:environments:delete',
+    'logs:environments:folders:manage',
+    'logs:tokens:view',
+    'logs:tokens:create',
+    'logs:tokens:delete',
+    'logs:schemas:view',
+    'logs:schemas:create',
+    'logs:schemas:edit',
+    'logs:schemas:delete',
+    'logs:schemas:folders:manage',
+    'logs:read',
+  ],
   // Duplicate and recreate require environment and secrets; node addresses require nodes:manage.
   'docker:containers:config': [],
   // General node control: nginx config, secure runtime, service address, hosting power and restore.
@@ -67,7 +83,96 @@ export const MIGRATION_0200_RETIRED_SCOPES: Readonly<Record<string, readonly str
 };
 
 /**
- * Names retired after v2.11, without a migration of their own: inbound scope lists rewrite or drop them like the
+ * Scope names merged into others in v2.14 (migration 0294_scope_catalog_merge), mapped to their replacements. Like
+ * the v2.11 names, stored grants keep them next to their replacements so a v2.13 release an updater rolls back to
+ * still reads its own names, and inbound scope lists rewrite them (qualifiers preserved). An empty list drops the
+ * name: the capability is now checked on the resource itself.
+ */
+export const MIGRATION_0294_MERGED_SCOPES: Readonly<Record<string, readonly string[]>> = {
+  // Writing objects covers handing a bucket to a backup; reads (restore, staging, copy source) check objects:read.
+  'storage:credentials:use': ['storage:objects:write'],
+  // The backup runner is chosen by whoever manages backups; storage copies check their source and destination.
+  'nodes:backups:execute': [],
+  // Whoever edits a section manages its folders.
+  'storage:folders:manage': ['storage:edit'],
+  'pki:ca:folders:manage': ['pki:ca:edit'],
+  'pki:templates:folders:manage': ['pki:templates:edit'],
+  'domains:folders:manage': ['domains:edit'],
+  'proxy:folders:manage': ['proxy:edit'],
+  'proxy:templates:folders:manage': ['proxy:templates:manage'],
+  'pages:folders:manage': ['pages:edit'],
+  'ssl:cert:folders:manage': ['ssl:cert:issue'],
+  'acl:folders:manage': ['acl:edit'],
+  'nodes:folders:manage': ['nodes:manage'],
+  'apps:folders:manage': ['apps:edit'],
+  'admin:users:folders:manage': ['admin:users'],
+  'admin:groups:folders:manage': ['admin:groups'],
+  'databases:folders:manage': ['databases:edit'],
+  'notifications:alerts:folders:manage': ['notifications:alerts:manage'],
+  'notifications:webhooks:folders:manage': ['notifications:webhooks:manage'],
+  'logs:environments:folders:manage': ['logs:environments:edit'],
+  'logs:schemas:folders:manage': ['logs:schemas:edit'],
+  // Deleting is part of editing.
+  'pki:templates:delete': ['pki:templates:edit'],
+  'domains:delete': ['domains:edit'],
+  'acl:delete': ['acl:edit'],
+  'docker:networks:delete': ['docker:networks:edit'],
+  'docker:registries:delete': ['docker:registries:edit'],
+  'logs:environments:delete': ['logs:environments:edit'],
+  'logs:schemas:delete': ['logs:schemas:edit'],
+  // Linking an internal certificate needs its view (the key is never handed out) and the Route or SSL edit.
+  'pki:cert:deploy': ['pki:cert:view'],
+  // One scope for everything written into nginx by hand: snippets and raw config.
+  'proxy:raw:write': ['proxy:advanced'],
+  'pages:deployments:manage': ['pages:deploy'],
+  'pages:tags:manage': ['pages:deploy'],
+  'pages:tokens:manage': ['pages:edit'],
+  'nodes:rename': ['nodes:manage'],
+  'nodes:lock': ['nodes:manage'],
+  'nodes:firewall:view': ['nodes:details'],
+  'nodes:firewall:manage': ['nodes:manage'],
+  'integrations:cloudflare:sync': ['integrations:cloudflare:view'],
+  'hosting:resources:power': ['hosting:resources:manage'],
+  'hosting:resources:resize': ['hosting:resources:manage'],
+  'hosting:resources:recover': ['hosting:resources:manage'],
+  'hosting:snapshots:create': ['hosting:snapshots:manage'],
+  'hosting:snapshots:delete': ['hosting:snapshots:manage'],
+  'hosting:snapshots:folders:manage': ['hosting:snapshots:manage'],
+  'housekeeping:run': ['housekeeping:manage'],
+  'housekeeping:configure': ['housekeeping:manage'],
+  'ai:skills:manage': ['feat:ai:configure'],
+  'ai:sandbox:tier:medium': ['ai:sandbox:use'],
+  'ai:sandbox:manage': ['feat:ai:configure'],
+  'inference:models:manage': ['inference:providers:manage'],
+  'docker:containers:export': ['docker:containers:files:read'],
+  'docker:containers:migrate': ['docker:containers:manage'],
+  'docker:volumes:export': ['docker:volumes:files:read'],
+  // A Docker task is visible and cancellable through the resource it acts on.
+  'docker:tasks': [],
+  'docker:tasks:manage': [],
+  // The token list is part of the environment view; issuing and revoking is one scope.
+  'logs:tokens:view': ['logs:environments:view'],
+  'logs:tokens:create': ['logs:tokens:manage'],
+  'logs:tokens:delete': ['logs:tokens:manage'],
+  'status-page:incidents:create': ['status-page:incidents:manage'],
+  'status-page:incidents:update': ['status-page:incidents:manage'],
+  'status-page:incidents:resolve': ['status-page:incidents:manage'],
+  'status-page:incidents:delete': ['status-page:incidents:manage'],
+  // One set of Git scopes for every provider; the connector tells the provider. The GitLab sandbox clone stays.
+  'integrations:gitlab:view': ['integrations:git:view'],
+  'integrations:gitlab:manage': ['integrations:git:manage'],
+  'integrations:gitlab:use': ['integrations:git:use'],
+  'integrations:gitlab:repo:read': ['integrations:git:repo:read'],
+  'integrations:gitlab:repo:write': ['integrations:git:repo:write'],
+  'integrations:github:view': ['integrations:git:view'],
+  'integrations:github:manage': ['integrations:git:manage'],
+  'integrations:github:use': ['integrations:git:use'],
+  'integrations:github:repo:read': ['integrations:git:repo:read'],
+  'integrations:github:repo:write': ['integrations:git:repo:write'],
+};
+
+/**
+ * Names retired after v2.11 without a migration of their own: inbound scope lists rewrite or drop them like the
  * v2.11 names, and a stored grant of one grants nothing (it is not in the catalog).
  */
 const LATER_RETIRED_SCOPES: Readonly<Record<string, readonly string[]>> = {
@@ -75,46 +180,32 @@ const LATER_RETIRED_SCOPES: Readonly<Record<string, readonly string[]>> = {
   'hosting:billing:topup': [],
 };
 
-/** Every retired name with its replacements: the v2.11 cleanup (migration 0200) and the names retired since. */
-export const RETIRED_SCOPE_REPLACEMENTS: Readonly<Record<string, readonly string[]>> = {
-  ...MIGRATION_0200_RETIRED_SCOPES,
-  ...LATER_RETIRED_SCOPES,
-};
+const RETIRED_TABLES: ReadonlyArray<Readonly<Record<string, readonly string[]>>> = [
+  MIGRATION_0200_RETIRED_SCOPES,
+  LATER_RETIRED_SCOPES,
+  MIGRATION_0294_MERGED_SCOPES,
+];
 
-/**
- * Additional grants migration 0200 gave holders of a still-canonical scope so nobody lost access
- * that used to hide behind it (see `scopeCleanupAdditions` for qualifier handling). New API tokens and
- * OAuth requests receive them too, limited to what the requester holds, so older scripts that mint a
- * token with `integrations:github:manage` keep repository writes.
- */
-export const SCOPE_CLEANUP_MIGRATION_ADDITIONS: Readonly<Record<string, readonly string[]>> = {
-  // CA key export and CA edits used to require pki:ca:create:root.
-  'pki:ca:create:root': ['pki:ca:edit', 'pki:ca:export'],
-  // GitHub and generic Git repository reads used to require view, and writes manage.
-  'integrations:github:view': ['integrations:github:repo:read'],
-  'integrations:github:manage': ['integrations:github:repo:read', 'integrations:github:repo:write'],
-  'integrations:git:view': ['integrations:git:repo:read'],
-  'integrations:git:manage': ['integrations:git:repo:read', 'integrations:git:repo:write'],
-  // Volume resize and adoption used to require the create scope (broad or on the volume's node).
-  'docker:volumes:create': ['docker:volumes:edit'],
-};
-
-/**
- * The additions for one scope. An unqualified trigger adds unqualified scopes; a qualified trigger
- * passes its qualifier on only when it names a resource or a bare Docker node ID. Folder and `node/`
- * destinations never receive additions: a destination-only creation grant must not turn into access to
- * the resources already there.
- */
-export function scopeCleanupAdditions(scope: string): string[] {
-  for (const [trigger, additions] of Object.entries(SCOPE_CLEANUP_MIGRATION_ADDITIONS)) {
-    if (scope === trigger) return [...additions];
-    if (!scope.startsWith(`${trigger}:`)) continue;
-    const qualifier = scope.slice(trigger.length + 1);
-    if (!qualifier || qualifier.startsWith('folder/') || qualifier.startsWith('node/')) return [];
-    return additions.map((addition) => `${addition}:${qualifier}`);
+/** Rewrite one name through every table until it is current (a v2.11 target merged again in v2.14). */
+function resolveReplacements(scope: string, seen: ReadonlySet<string> = new Set()): string[] {
+  for (const table of [...RETIRED_TABLES].reverse()) {
+    if (!Object.hasOwn(table, scope)) continue;
+    if (seen.has(scope)) throw new Error(`Retired scope cycle at ${scope}`);
+    const next = new Set([...seen, scope]);
+    return [...new Set(table[scope].flatMap((replacement) => resolveReplacements(replacement, next)))];
   }
-  return [];
+  return [scope];
 }
+
+/**
+ * Every retired name with its current replacements: the v2.11 cleanup (migration 0200), the names retired since,
+ * and the v2.14 merge (migration 0294), each chain resolved to names in today's catalog.
+ */
+export const RETIRED_SCOPE_REPLACEMENTS: Readonly<Record<string, readonly string[]>> = Object.freeze(
+  Object.fromEntries(
+    RETIRED_TABLES.flatMap((table) => Object.keys(table)).map((scope) => [scope, resolveReplacements(scope)])
+  )
+);
 
 const RETIRED_SCOPES_BY_LENGTH = Object.keys(RETIRED_SCOPE_REPLACEMENTS).sort((a, b) => b.length - a.length);
 
@@ -143,19 +234,10 @@ export function replaceRetiredScopes(scopes: readonly string[]): string[] {
 }
 
 /**
- * What migration 0200 does to a stored scope list: retired names stay and gain their replacements
- * (qualifiers preserved), and scopes whose capabilities moved gain their additions. Nothing is removed,
- * so a release before v2.11 still finds its own names after a rollback, and a second run changes nothing.
+ * What migrations 0200 and 0294 do to a stored grant list: retired names stay and gain their current replacements
+ * (qualifiers preserved). Nothing is removed and nothing else is added, so an older release still finds its own
+ * names after a rollback, and a second run changes nothing.
  */
 export function withRetiredScopeReplacements(scopes: readonly string[]): string[] {
-  const current = replaceRetiredScopes(scopes);
-  return [...new Set([...scopes, ...current, ...current.flatMap(scopeCleanupAdditions)])];
+  return [...new Set([...scopes, ...replaceRetiredScopes(scopes)])];
 }
-
-/**
- * Migration 0197 gave custom groups holding a connector's manage scope its sync scope. 0200 retired the
- * Git providers' sync scopes again, so only Cloudflare's still stands on its own.
- */
-export const PLATFORM_HARDENING_GROUP_ADDITIONS: Readonly<Record<string, string>> = {
-  'integrations:cloudflare:manage': 'integrations:cloudflare:sync',
-};

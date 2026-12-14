@@ -12,6 +12,7 @@ import {
   extractBaseScope,
   FOLDER_MANAGE_SCOPES,
   FOLDER_SCOPABLE,
+  FOLDER_TREE_ONLY_SCOPES,
   GUEST_SCOPES,
   getBootstrapBuiltinGroups,
   isApiTokenScope,
@@ -97,10 +98,8 @@ describe('canonical scope definitions', () => {
     expect(MCP_TOKEN_SCOPES).not.toContain('mcp:use');
     expect(MCP_TOKEN_SCOPES).toEqual(
       expect.arrayContaining([
-        'integrations:gitlab:repo:write',
-        'integrations:gitlab:use',
-        'integrations:github:manage',
-        'integrations:github:repo:write',
+        'integrations:git:repo:write',
+        'integrations:git:use',
         'integrations:git:manage',
         'integrations:ssh:use',
         'integrations:ssh:manage',
@@ -114,22 +113,23 @@ describe('canonical scope definitions', () => {
     expect(isMcpTokenScope('mcp:use')).toBe(false);
   });
 
-  it('gives every Git provider the same delegable verbs', () => {
-    for (const provider of ['gitlab', 'github', 'git']) {
-      for (const verb of ['view', 'manage', 'use', 'repo:read', 'repo:write']) {
-        const scope = `integrations:${provider}:${verb}`;
-        expect(ALL_SCOPES, scope).toContain(scope);
-        expect(isApiTokenScope(scope), scope).toBe(true);
-        expect(isMcpTokenScope(scope), scope).toBe(true);
+  it('gives every Git provider one set of delegable verbs', () => {
+    for (const verb of ['view', 'manage', 'use', 'repo:read', 'repo:write']) {
+      const scope = `integrations:git:${verb}`;
+      expect(ALL_SCOPES, scope).toContain(scope);
+      expect(isApiTokenScope(scope), scope).toBe(true);
+      expect(isMcpTokenScope(scope), scope).toBe(true);
+      for (const provider of ['gitlab', 'github']) {
+        expect(ALL_SCOPES).not.toContain(`integrations:${provider}:${verb}`);
       }
-      // Sync is part of manage; the system credential is `use`.
-      expect(ALL_SCOPES).not.toContain(`integrations:${provider}:sync`);
-      expect(ALL_SCOPES).not.toContain(`integrations:${provider}:system`);
-      expect(MANUAL_APPROVAL_SCOPES).toEqual(
-        expect.arrayContaining([`integrations:${provider}:use`, `integrations:${provider}:repo:write`])
-      );
     }
-    for (const scope of ['integrations:ssh:manage', 'integrations:ssh:use', 'integrations:cloudflare:sync']) {
+    // Sync is part of manage; the system credential is `use`.
+    expect(ALL_SCOPES).not.toContain('integrations:git:sync');
+    expect(ALL_SCOPES).not.toContain('integrations:git:system');
+    expect(MANUAL_APPROVAL_SCOPES).toEqual(
+      expect.arrayContaining(['integrations:git:use', 'integrations:git:repo:read', 'integrations:git:repo:write'])
+    );
+    for (const scope of ['integrations:ssh:manage', 'integrations:ssh:use', 'integrations:cloudflare:view']) {
       expect(isApiTokenScope(scope), scope).toBe(true);
       expect(isMcpTokenScope(scope), scope).toBe(true);
     }
@@ -137,15 +137,14 @@ describe('canonical scope definitions', () => {
     expect(ALL_SCOPES).not.toContain('integrations:ssh:sync');
   });
 
-  it('gives built-in groups the Cloudflare sync scope when they manage Cloudflare', () => {
+  it('folds Cloudflare sync into Cloudflare view', () => {
+    expect(ALL_SCOPES).not.toContain('integrations:cloudflare:sync');
+    expect(RETIRED_SCOPE_REPLACEMENTS['integrations:cloudflare:sync']).toEqual(['integrations:cloudflare:view']);
     for (const group of BUILTIN_GROUPS) {
       if (group.scopes.includes('integrations:cloudflare:manage')) {
-        expect(group.scopes, group.name).toContain('integrations:cloudflare:sync');
+        expect(group.scopes, group.name).toContain('integrations:cloudflare:view');
       }
     }
-    expect(DEMO_ADMIN_SCOPES.filter((scope) => scope.endsWith(':sync') && scope.startsWith('integrations:'))).toEqual(
-      []
-    );
   });
 
   it('applies the v2.11 catalog cleanup decisions', () => {
@@ -155,14 +154,12 @@ describe('canonical scope definitions', () => {
     // A: never-enforced SSL scopes are gone.
     expect(ALL_SCOPES).not.toContain('ssl:cert:revoke');
     expect(ALL_SCOPES).not.toContain('ssl:cert:export');
-    // B: one view and one manage scope per notification area (plus folder management of each).
+    // B: one view and one manage scope per notification area (manage also manages the area's folders).
     expect(ALL_SCOPES.filter((scope) => scope.startsWith('notifications:'))).toEqual([
       'notifications:alerts:view',
       'notifications:alerts:manage',
-      'notifications:alerts:folders:manage',
       'notifications:webhooks:view',
       'notifications:webhooks:manage',
-      'notifications:webhooks:folders:manage',
     ]);
     // C, D, I: logging catch-all and container config are removed; Docker folders are one scope.
     expect(ALL_SCOPES).not.toContain('logs:manage');
@@ -189,15 +186,9 @@ describe('canonical scope definitions', () => {
     expect(ALL_SCOPES.filter((scope) => scope.startsWith('proxy:templates:'))).toEqual([
       'proxy:templates:view',
       'proxy:templates:manage',
-      'proxy:templates:folders:manage',
     ]);
     // K, L: logging tokens and availability grants can target folders.
-    for (const scope of [
-      'logs:tokens:view',
-      'logs:tokens:create',
-      'logs:tokens:delete',
-      'docker:availability:manage',
-    ]) {
+    for (const scope of ['logs:tokens:manage', 'docker:availability:manage']) {
       expect(FOLDER_SCOPABLE, scope).toContain(scope);
     }
   });
@@ -212,7 +203,7 @@ describe('canonical scope definitions', () => {
     }
     expect(DEMO_ADMIN_SCOPES).not.toContain('pki:ca:export');
     expect(DEMO_ADMIN_SCOPES).not.toContain('proxy:unrestricted');
-    expect(DEMO_ADMIN_SCOPES).not.toContain('integrations:gitlab:repo:read');
+    expect(DEMO_ADMIN_SCOPES).not.toContain('integrations:git:repo:read');
     expect(OPERATOR_SCOPES).not.toContain('proxy:templates:manage');
     expect(ADMIN_SCOPES).toEqual(expect.arrayContaining(['pki:ca:edit', 'pki:ca:export', 'nodes:manage']));
     // Ingress groups have their own scopes: admins hold them, operators view them to place routes and domains on
@@ -224,8 +215,8 @@ describe('canonical scope definitions', () => {
 
   it('keeps system-admin on every canonical scope', () => {
     expect(SYSTEM_ADMIN_SCOPES).toEqual([...ALL_SCOPES]);
-    expect(SYSTEM_ADMIN_SCOPES).toContain('ai:skills:manage');
-    expect(OPERATOR_SCOPES).not.toContain('ai:skills:manage');
+    expect(SYSTEM_ADMIN_SCOPES).toContain('feat:ai:configure');
+    expect(OPERATOR_SCOPES).not.toContain('feat:ai:configure');
   });
 
   it('keeps the public scope reference aligned with canonical scope contracts', () => {
@@ -242,12 +233,11 @@ describe('canonical scope definitions', () => {
   it('keeps built-in admin broad while excluding protected operational scopes', () => {
     expect(ADMIN_SCOPES).toContain('settings:opfield:view');
     expect(ADMIN_SCOPES).not.toContain('settings:opfield:edit');
-    expect(ADMIN_SCOPES).toContain('housekeeping:run');
-    expect(ADMIN_SCOPES).not.toContain('housekeeping:configure');
+    // Running housekeeping is housekeeping management now, configuration included.
+    expect(ADMIN_SCOPES).toContain('housekeeping:manage');
     expect(ADMIN_SCOPES).toContain('docker:registries:view');
     expect(ADMIN_SCOPES).not.toContain('docker:registries:create');
     expect(ADMIN_SCOPES).not.toContain('docker:registries:edit');
-    expect(ADMIN_SCOPES).not.toContain('docker:registries:delete');
     expect(ADMIN_SCOPES).toContain('docker:containers:mounts');
     expect(ADMIN_SCOPES).toContain('proxy:unrestricted');
     expect(ADMIN_SCOPES).toContain('audit:siem:view');
@@ -273,7 +263,7 @@ describe('canonical scope definitions', () => {
     expect(DEMO_ADMIN_SCOPES).not.toContain('docker:containers:secrets');
     expect(DEMO_ADMIN_SCOPES).not.toContain('docker:containers:environment');
     expect(DEMO_ADMIN_SCOPES).not.toContain('docker:containers:webhooks');
-    expect(DEMO_ADMIN_SCOPES).not.toContain('logs:tokens:view');
+    expect(DEMO_ADMIN_SCOPES).not.toContain('logs:tokens:manage');
     expect(DEMO_ADMIN_SCOPES).not.toContain('notifications:webhooks:view');
     expect(DEMO_ADMIN_SCOPES).not.toContain('admin:audit');
     expect(DEMO_ADMIN_SCOPES).not.toContain('audit:siem:view');
@@ -343,36 +333,18 @@ describe('canonical scope definitions', () => {
   });
 
   it('applies the Pages built-in, resource, folder, and API-token scope contract', () => {
-    const operatorPages = [
-      'pages:view',
-      'pages:create',
-      'pages:edit',
-      'pages:deploy',
-      'pages:deployments:manage',
-      'pages:tags:manage',
-      'pages:folders:manage',
-      'pages:settings:view',
-    ];
+    const operatorPages = ['pages:view', 'pages:create', 'pages:edit', 'pages:deploy', 'pages:settings:view'];
     for (const scope of operatorPages) {
       expect(SYSTEM_ADMIN_SCOPES).toContain(scope);
       expect(ADMIN_SCOPES).toContain(scope);
       expect(OPERATOR_SCOPES).toContain(scope);
     }
     expect(OPERATOR_SCOPES).not.toContain('pages:delete');
-    expect(OPERATOR_SCOPES).not.toContain('pages:tokens:manage');
     expect(OPERATOR_SCOPES).not.toContain('pages:settings:edit');
     expect(VIEWER_SCOPES).toEqual(expect.arrayContaining(['pages:view', 'pages:settings:view']));
     expect(VIEWER_SCOPES).not.toContain('pages:edit');
 
-    const projectScopes = [
-      'pages:view',
-      'pages:edit',
-      'pages:delete',
-      'pages:deploy',
-      'pages:deployments:manage',
-      'pages:tags:manage',
-      'pages:tokens:manage',
-    ];
+    const projectScopes = ['pages:view', 'pages:edit', 'pages:delete', 'pages:deploy'];
     for (const scope of projectScopes) {
       expect(RESOURCE_SCOPABLE).toContain(scope);
       expect(FOLDER_SCOPABLE).toContain(scope);
@@ -384,81 +356,54 @@ describe('canonical scope definitions', () => {
       expect(RESOURCE_SCOPABLE).not.toContain(scope);
       expect(FOLDER_SCOPABLE).not.toContain(scope);
     }
-    // Folder management takes a folder qualifier only (it manages that folder's subfolders).
-    expect(FOLDER_SCOPABLE).toContain('pages:folders:manage');
+    // Folder management is pages:edit: a folder grant manages that folder's subfolders.
+    expect(FOLDER_MANAGE_SCOPES).toContain('pages:edit');
     expect(canonicalizeScopes(['pages:view:project-2', 'pages:view:project-1'])).toEqual([
       'pages:view:project-1',
       'pages:view:project-2',
     ]);
-    expect(extractBaseScope('pages:deployments:manage:project-1')).toBe('pages:deployments:manage');
+    expect(extractBaseScope('pages:deploy:project-1')).toBe('pages:deploy');
   });
 
-  it('grants Docker migrations only to admin tiers and requires manual approval', () => {
-    expect(SYSTEM_ADMIN_SCOPES).toContain('docker:containers:migrate');
-    expect(ADMIN_SCOPES).toContain('docker:containers:migrate');
-    expect(OPERATOR_SCOPES).not.toContain('docker:containers:migrate');
-    expect(RESOURCE_SCOPABLE).toContain('docker:containers:migrate');
-    expect(MANUAL_APPROVAL_SCOPES).toContain('docker:containers:migrate');
-    expect(hasScopeForResource([...ADMIN_SCOPES], 'docker:containers:migrate', 'node-1')).toBe(true);
-    expect(hasScopeForResource(['docker:containers:migrate:node-1'], 'docker:containers:migrate', 'node-1')).toBe(true);
-    expect(hasScopeForResource(['docker:containers:migrate:node-1'], 'docker:containers:migrate', 'node-2')).toBe(
-      false
-    );
+  it('folds Docker migration into container management, which needs manual approval', () => {
+    expect(ALL_SCOPES).not.toContain('docker:containers:migrate');
+    expect(RETIRED_SCOPE_REPLACEMENTS['docker:containers:migrate']).toEqual(['docker:containers:manage']);
+    expect(MANUAL_APPROVAL_SCOPES).toContain('docker:containers:manage');
+    expect(hasScopeForResource(['docker:containers:manage:node-1'], 'docker:containers:manage', 'node-1')).toBe(true);
+    expect(hasScopeForResource(['docker:containers:manage:node-1'], 'docker:containers:manage', 'node-2')).toBe(false);
   });
 
-  it('protects Docker archive export with a resource-scoped manual-approval permission', () => {
-    expect(SYSTEM_ADMIN_SCOPES).toContain('docker:containers:export');
-    expect(ADMIN_SCOPES).toContain('docker:containers:export');
-    expect(OPERATOR_SCOPES).not.toContain('docker:containers:export');
-    expect(RESOURCE_SCOPABLE).toContain('docker:containers:export');
-    expect(MANUAL_APPROVAL_SCOPES).toContain('docker:containers:export');
+  it('folds Docker archive export into file reads', () => {
+    for (const [retired, target] of [
+      ['docker:containers:export', 'docker:containers:files:read'],
+      ['docker:volumes:export', 'docker:volumes:files:read'],
+    ] as const) {
+      expect(ALL_SCOPES).not.toContain(retired);
+      expect(RETIRED_SCOPE_REPLACEMENTS[retired]).toEqual([target]);
+      expect(RESOURCE_SCOPABLE).toContain(target);
+    }
     expect(
       hasScopeForResource(
-        ['docker:containers:export:node-1/container-1'],
-        'docker:containers:export',
-        'node-1/container-1'
-      )
-    ).toBe(true);
-    expect(
-      hasScopeForResource(
-        ['docker:containers:export:node-1/container-1'],
-        'docker:containers:export',
+        ['docker:containers:files:read:node-1/container-1'],
+        'docker:containers:files:read',
         'node-1/container-2'
       )
     ).toBe(false);
   });
 
-  it('protects Docker volume archive export with a resource-scoped manual-approval permission', () => {
-    expect(SYSTEM_ADMIN_SCOPES).toContain('docker:volumes:export');
-    expect(ADMIN_SCOPES).toContain('docker:volumes:export');
-    expect(OPERATOR_SCOPES).not.toContain('docker:volumes:export');
-    expect(RESOURCE_SCOPABLE).toContain('docker:volumes:export');
-    expect(MANUAL_APPROVAL_SCOPES).toContain('docker:volumes:export');
-    expect(hasScopeForResource(['docker:volumes:export:node-1'], 'docker:volumes:export', 'node-1')).toBe(true);
-    expect(hasScopeForResource(['docker:volumes:export:node-1'], 'docker:volumes:export', 'node-2')).toBe(false);
-  });
-
   it('lets the operator group run backups without revealing storage credentials or administering buckets', () => {
-    // What backup policy create/run and retention need on the storage side.
-    for (const scope of ['storage:objects:write', 'storage:credentials:use']) {
-      expect(hasScopeForResource([...OPERATOR_SCOPES], scope, 'storage-1'), scope).toBe(true);
-    }
-    for (const scope of ['databases:backups:manage', 'databases:backups:run', 'nodes:backups:execute']) {
+    // What backup policy create/run and retention need on the storage side: writing to the destination.
+    expect(hasScopeForResource([...OPERATOR_SCOPES], 'storage:objects:write', 'storage-1')).toBe(true);
+    for (const scope of ['databases:backups:manage', 'databases:backups:run']) {
       expect(OPERATOR_SCOPES).toContain(scope);
     }
     expect(OPERATOR_SCOPES).not.toContain('storage:credentials:reveal');
     expect(OPERATOR_SCOPES).not.toContain('storage:objects:admin');
-    expect(ADMIN_SCOPES).toContain('storage:credentials:use');
-    expect(MANUAL_APPROVAL_SCOPES).not.toContain('storage:credentials:use');
-    // Existing custom groups keep working: reveal implies use, globally and per resource.
-    expect(hasScopeForResource(['storage:credentials:reveal'], 'storage:credentials:use', 'storage-1')).toBe(true);
-    expect(hasScopeForResource(['storage:credentials:reveal:storage-1'], 'storage:credentials:use', 'storage-1')).toBe(
-      true
-    );
-    expect(hasScopeForResource(['storage:credentials:reveal:storage-1'], 'storage:credentials:use', 'storage-2')).toBe(
-      false
-    );
-    expect(hasScope(['storage:credentials:use'], 'storage:credentials:reveal')).toBe(false);
+    // The backup runner and executor scopes are gone: storage:credentials:use became storage:objects:write and
+    // nodes:backups:execute was dropped (whoever may run backups picks the Storage node).
+    expect(RETIRED_SCOPE_REPLACEMENTS['storage:credentials:use']).toEqual(['storage:objects:write']);
+    expect(RETIRED_SCOPE_REPLACEMENTS['nodes:backups:execute']).toEqual([]);
+    expect(hasScope(['storage:objects:write'], 'storage:credentials:reveal')).toBe(false);
   });
 
   it('requires explicit grants for high-risk host node consoles', () => {
@@ -502,15 +447,15 @@ describe('canonical scope definitions', () => {
       'admin:groups',
       'settings:opfield:view',
       'settings:opfield:edit',
-      'integrations:gitlab:manage',
-      'integrations:gitlab:use',
+      'integrations:git:manage',
+      'integrations:git:use',
       'integrations:hosting:manage',
       'hosting:resources:create',
       'hosting:resources:delete',
       'hosting:snapshots:restore',
       'hosting:billing:view',
       'proxy:raw:read',
-      'proxy:raw:write',
+      'proxy:advanced',
       'proxy:unrestricted',
       'proxy:maintenance:bypass',
       'nodes:config:view',
@@ -521,14 +466,13 @@ describe('canonical scope definitions', () => {
       'feat:ai:use',
       'inference:providers:view',
       'inference:providers:manage',
-      'inference:models:manage',
       'inference:limits:manage',
       'inference:usage:view',
     ]) {
       expect(API_TOKEN_SCOPES, scope).toContain(scope);
       expect(isApiTokenScope(scope), scope).toBe(true);
     }
-    expect(isApiTokenScope('proxy:raw:write:host-1')).toBe(true);
+    expect(isApiTokenScope('proxy:advanced:host-1')).toBe(true);
     expect(isApiTokenScope('proxy:unrestricted:host-1')).toBe(true);
     expect(isApiTokenScope('nodes:manage:node-1')).toBe(true);
     expect(isApiTokenScope('admin:users:team-1')).toBe(true);
@@ -538,7 +482,6 @@ describe('canonical scope definitions', () => {
     for (const scope of [
       'inference:providers:view',
       'inference:providers:manage',
-      'inference:models:manage',
       'inference:limits:manage',
       'inference:usage:view',
     ]) {
@@ -575,11 +518,11 @@ describe('canonical scope definitions', () => {
       'ssl:cert:issue',
       'ssl:cert:delete',
       'proxy:edit',
-      'proxy:raw:write',
+      'proxy:advanced',
       'proxy:unrestricted',
       'proxy:templates:manage',
       'pages:delete',
-      'pages:tokens:manage',
+      'pages:edit',
       'pages:settings:edit',
       'nodes:create',
       'nodes:manage',
@@ -588,29 +531,22 @@ describe('canonical scope definitions', () => {
       'nodes:files:write',
       'docker:containers:create',
       'docker:containers:edit',
+      'docker:containers:manage',
       'docker:containers:console',
       'docker:containers:files:read',
       'docker:containers:files:write',
-      'docker:containers:export',
       'docker:containers:secrets',
       'docker:containers:mounts',
-      'docker:containers:migrate',
-      'docker:volumes:export',
       'docker:volumes:files:read',
       'docker:volumes:files:write',
       'databases:query:read',
       'databases:query:write',
       'databases:query:admin',
       'databases:credentials:reveal',
-      'integrations:gitlab:manage',
-      'integrations:gitlab:use',
-      'integrations:gitlab:repo:write',
       'integrations:gitlab:sandbox:clone',
-      'integrations:github:manage',
-      'integrations:github:use',
-      'integrations:github:repo:write',
       'integrations:git:manage',
       'integrations:git:use',
+      'integrations:git:repo:read',
       'integrations:git:repo:write',
       'integrations:ssh:manage',
       'integrations:ssh:use',
@@ -619,7 +555,7 @@ describe('canonical scope definitions', () => {
       'hosting:resources:create',
       'hosting:resources:delete',
       'hosting:snapshots:restore',
-      'logs:tokens:create',
+      'logs:tokens:manage',
       'notifications:webhooks:manage',
       'feat:ai:use',
       'admin:audit',
@@ -721,32 +657,39 @@ describe('canonical scope definitions', () => {
         'proxy:view:host-1',
         'unknown:scope',
       ])
-    ).toEqual(['proxy:advanced:bypasser', 'proxy:advanced:host-1', 'proxy:raw:write:host-1', 'proxy:view']);
+    ).toEqual(['proxy:advanced:bypasser', 'proxy:advanced:host-1', 'proxy:view']);
   });
 });
 
 describe('folder management scopes', () => {
   const FOLDER_ID = '22222222-2222-4222-8222-222222222222';
 
-  it('accept a folder qualifier only', async () => {
+  it('are the edit scope of each section, with folder-tree-only scopes taking a folder qualifier only', async () => {
     const { delegatedScopeIssue } = await import('./scopes-schemas.js');
     for (const scope of FOLDER_MANAGE_SCOPES) {
       expect(delegatedScopeIssue(`${scope}:folder/${FOLDER_ID}`), scope).toBeNull();
-      expect(delegatedScopeIssue(`${scope}:${FOLDER_ID}`), scope).toContain('can only be restricted to a folder');
       expect(extractBaseScope(`${scope}:folder/${FOLDER_ID}`)).toBe(scope);
+    }
+    for (const scope of FOLDER_TREE_ONLY_SCOPES) {
+      expect(FOLDER_MANAGE_SCOPES as readonly string[]).toContain(scope);
+      expect(delegatedScopeIssue(`${scope}:${FOLDER_ID}`), scope).toContain('can only be restricted to a folder');
     }
     for (const scope of [
       'docker:folders:manage',
-      'databases:folders:manage',
-      'storage:folders:manage',
-      'pages:folders:manage',
-      'logs:environments:folders:manage',
-      'logs:schemas:folders:manage',
+      'databases:edit',
+      'storage:edit',
+      'pages:edit',
+      'logs:environments:edit',
+      'logs:schemas:edit',
+      'admin:users',
+      'nodes:manage',
     ]) {
       expect(FOLDER_MANAGE_SCOPES as readonly string[]).toContain(scope);
     }
+    // Resource qualifiers of edit scopes keep working; only the folder tree is managed through a folder grant.
+    expect(delegatedScopeIssue('databases:edit:db-1')).toBeNull();
     // Snapshot folders stay qualified by their hosting resource.
-    expect(FOLDER_MANAGE_SCOPES as readonly string[]).not.toContain('hosting:snapshots:folders:manage');
+    expect(FOLDER_MANAGE_SCOPES as readonly string[]).not.toContain('hosting:snapshots:manage');
     expect(delegatedScopeIssue('docker:folders:manage:node/node-1')).toContain('can only be restricted to a folder');
   });
 });

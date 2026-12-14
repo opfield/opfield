@@ -185,7 +185,7 @@ export abstract class IntegrationsSourceService extends IntegrationsGitLabSuppor
   /**
    * Repositories a Docker or Pages build source can be picked from. The workload scopes authorize the
    * picker; the list holds only repositories the caller may save as a source: those its
-   * integrations:<provider>:use covers (unqualified, the connector, a containing group or owner, or the exact
+   * integrations:git:use covers (unqualified, the connector, a containing group or owner, or the exact
    * repository), the same check assertBuildSourceRepositoryAccess applies on save. Discovery itself uses the
    * connector credential, like source resolution and queued builds.
    */
@@ -216,7 +216,7 @@ export abstract class IntegrationsSourceService extends IntegrationsGitLabSuppor
     }
     if (!connector.enabled) throw new AppError(409, 'CONNECTOR_DISABLED', `${connector.name} is disabled`);
     const provider = connector.provider as SourceProvider;
-    const usable = principalGitConnectorGrants(user, `integrations:${provider}:use`, connector.id);
+    const usable = principalGitConnectorGrants(user, 'integrations:git:use', connector.id, provider);
     if (!hasGitGrants(usable)) return { repositories: [] };
     if (needle || !sourceRepositoryListCached(provider, usable)) {
       return this.listSourceRepositories(user, connector, provider, usable, needle);
@@ -242,13 +242,7 @@ export abstract class IntegrationsSourceService extends IntegrationsGitLabSuppor
     // Repository discovery uses the connector credential, never the caller's personal one.
     const sourceActor: User = {
       ...user,
-      scopes: [
-        'integrations:gitlab:repo:read',
-        'integrations:github:repo:read',
-        'integrations:github:use',
-        'integrations:git:repo:read',
-        'integrations:git:use',
-      ],
+      scopes: ['integrations:git:repo:read', 'integrations:git:use'],
     };
 
     if (provider === 'gitlab') {
@@ -256,7 +250,7 @@ export abstract class IntegrationsSourceService extends IntegrationsGitLabSuppor
         actor: { userId: sourceActor.id, scopes: sourceActor.scopes },
         provider: 'gitlab',
         operation: 'repository.read',
-        requiredScope: 'integrations:gitlab:repo:read',
+        requiredScope: 'integrations:git:repo:read',
         capabilities: connector.capabilities,
         requiredCapability: 'repoRead',
         connectorId: connector.id,
@@ -368,7 +362,7 @@ export abstract class IntegrationsSourceService extends IntegrationsGitLabSuppor
 
   /**
    * Approving a repository for a Docker or Pages build source (creating the source, or changing its connector,
-   * repository or branch) needs integrations:<provider>:use on the repository (unqualified, the connector, a
+   * repository or branch) needs integrations:git:use on the repository (unqualified, the connector, a
    * GitLab group or GitHub owner containing it, or the exact project or repository), next to the workload's own
    * permissions. Neither repo:read, an unqualified view nor a personal credential is needed: the build runs with
    * the connector's own credential. Builds and saves that keep the approved repository do not check it again.
@@ -393,7 +387,7 @@ export abstract class IntegrationsSourceService extends IntegrationsGitLabSuppor
     }
     const { connector, project } = joined;
     const provider = connector.provider as SourceProvider;
-    const useScope = `integrations:${provider}:use`;
+    const useScope = 'integrations:git:use';
     const repository = await this.sourceRepositoryScopeTarget(user, provider, connector, project, [useScope]);
     assertConnectorOperationAccess({
       actor: { userId: user.id, scopes: user.scopes, accountScopes: user.accountScopes },
@@ -419,10 +413,12 @@ export abstract class IntegrationsSourceService extends IntegrationsGitLabSuppor
     if (provider === 'gitlab') {
       return this.gitLabRepositoryScopeTarget(user, connector, project, requiredScopes, { fresh: true });
     }
-    if (provider === 'git') return { connectorId: connector.id };
+    if (provider === 'git') return { connectorId: connector.id, provider };
     // GitHub source rows store the repository ID; owner grants need the owner ID from the API.
-    const target: GitRepositoryScopeTarget = { connectorId: connector.id, repositoryId: project.remoteId };
-    if (!principalGitGrantNeedsLookup(user, requiredScopes, connector.id, { repositoryId: project.remoteId })) {
+    const target: GitRepositoryScopeTarget = { connectorId: connector.id, provider, repositoryId: project.remoteId };
+    if (
+      !principalGitGrantNeedsLookup(user, requiredScopes, connector.id, provider, { repositoryId: project.remoteId })
+    ) {
       return target;
     }
     if (!connector.encryptedToken) return target;
@@ -469,7 +465,7 @@ export abstract class IntegrationsSourceService extends IntegrationsGitLabSuppor
         actor: { userId: user.id, scopes: user.scopes, accountScopes: user.accountScopes },
         provider: 'gitlab',
         operation: 'repository.read',
-        requiredScope: 'integrations:gitlab:repo:read',
+        requiredScope: 'integrations:git:repo:read',
         capabilities: connector.capabilities,
         requiredCapability: 'repoRead',
         connectorId: connector.id,

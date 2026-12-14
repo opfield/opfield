@@ -15,11 +15,9 @@ export function canViewHostingFinance(scopes: string[], connectorId: string): bo
   return hasScope(scopes, `hosting:billing:view:${connectorId}`);
 }
 
+/** Deleting a VM has its own scope; power, resize and recovery are VM management. */
 export function hostingActionScope(action: HostingAction): string {
-  if (action === 'delete') return 'hosting:resources:delete';
-  if (action === 'resize') return 'hosting:resources:resize';
-  if (action === 'recover') return 'hosting:resources:recover';
-  return 'hosting:resources:power';
+  return action === 'delete' ? 'hosting:resources:delete' : 'hosting:resources:manage';
 }
 
 /** Check every hosted role before returning any affected node names or dispatching the action. */

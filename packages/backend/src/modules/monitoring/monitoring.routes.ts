@@ -430,7 +430,7 @@ monitoringRoutes.openapi(dashboardBootstrapRoute, async (c) => {
         })
     : Promise.resolve(null);
   // Models whose recent requests ran on an API source with no price: a warning for whoever can set prices.
-  const unpricedInferencePromise = hasScope(scopes, 'inference:models:manage')
+  const unpricedInferencePromise = hasScope(scopes, 'inference:providers:manage')
     ? container
         .resolve(InferenceUsageService)
         .unpricedModels()

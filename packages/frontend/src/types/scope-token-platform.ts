@@ -7,15 +7,9 @@ export const PLATFORM_TOKEN_SCOPES = [
     group: "Housekeeping",
   },
   {
-    value: "housekeeping:run",
-    label: "Run Housekeeping",
-    desc: "Manually run housekeeping tasks",
-    group: "Housekeeping",
-  },
-  {
-    value: "housekeeping:configure",
-    label: "Configure Housekeeping",
-    desc: "Edit housekeeping configuration and schedule",
+    value: "housekeeping:manage",
+    label: "Manage Housekeeping",
+    desc: "Run housekeeping manually and change its configuration and schedule",
     group: "Housekeeping",
   },
   // Opfield diagnostics
@@ -54,13 +48,7 @@ export const PLATFORM_TOKEN_SCOPES = [
   {
     value: "notifications:alerts:manage",
     label: "Manage Alert Rules",
-    desc: "Create, edit, and delete notification alert rules",
-    group: "Notifications",
-  },
-  {
-    value: "notifications:alerts:folders:manage",
-    label: "Manage Alert Rule Folders",
-    desc: "Organize custom alert rules into folders",
+    desc: "Create, edit, and delete notification alert rules and manage their folders",
     group: "Notifications",
   },
   {
@@ -72,13 +60,7 @@ export const PLATFORM_TOKEN_SCOPES = [
   {
     value: "notifications:webhooks:manage",
     label: "Manage Webhooks",
-    desc: "Create, edit, test, and delete notification webhooks",
-    group: "Notifications",
-  },
-  {
-    value: "notifications:webhooks:folders:manage",
-    label: "Manage Webhook Folders",
-    desc: "Organize notification webhooks into folders",
+    desc: "Create, edit, test, and delete notification webhooks and manage their folders",
     group: "Notifications",
   },
   // Status Page
@@ -95,27 +77,9 @@ export const PLATFORM_TOKEN_SCOPES = [
     group: "Status Page",
   },
   {
-    value: "status-page:incidents:create",
-    label: "Create Incidents",
-    desc: "Create manual incidents and promote automatic incidents",
-    group: "Status Page",
-  },
-  {
-    value: "status-page:incidents:update",
-    label: "Update Incidents",
-    desc: "Edit incident details and post incident timeline updates",
-    group: "Status Page",
-  },
-  {
-    value: "status-page:incidents:resolve",
-    label: "Resolve Incidents",
-    desc: "Resolve active status page incidents",
-    group: "Status Page",
-  },
-  {
-    value: "status-page:incidents:delete",
-    label: "Delete Past Incidents",
-    desc: "Delete resolved status page incidents",
+    value: "status-page:incidents:manage",
+    label: "Manage Incidents",
+    desc: "Create, update, resolve and delete incidents",
     group: "Status Page",
   },
   // Features
@@ -134,37 +98,19 @@ export const PLATFORM_TOKEN_SCOPES = [
   {
     value: "feat:ai:configure",
     label: "Configure AI",
-    desc: "Configure AI settings and providers",
-    group: "Features",
-  },
-  {
-    value: "ai:skills:manage",
-    label: "Manage AI Skills",
-    desc: "Create, edit, enable, disable, and delete AI Workspace skills",
+    desc: "Configure AI settings and providers, AI skills, and the sandbox runner",
     group: "Features",
   },
   {
     value: "ai:sandbox:use",
     label: "Use Sandbox Runner",
-    desc: "Run bounded AI sandbox jobs",
-    group: "Features",
-  },
-  {
-    value: "ai:sandbox:tier:medium",
-    label: "Use Medium Sandbox Tier",
-    desc: "Run AI sandbox jobs with medium resource limits",
+    desc: "Run bounded AI sandbox jobs, including medium-tier jobs",
     group: "Features",
   },
   {
     value: "ai:sandbox:tier:high",
     label: "Use High Sandbox Tier",
     desc: "Run AI sandbox jobs with high resource limits",
-    group: "Features",
-  },
-  {
-    value: "ai:sandbox:manage",
-    label: "Manage Sandbox Jobs",
-    desc: "View and kill AI sandbox jobs",
     group: "Features",
   },
   {
@@ -183,13 +129,7 @@ export const PLATFORM_TOKEN_SCOPES = [
   {
     value: "inference:providers:manage",
     label: "Manage Inference Providers",
-    desc: "Connect, update, synchronize, route, and disconnect inference providers",
-    group: "Inference",
-  },
-  {
-    value: "inference:models:manage",
-    label: "Manage Inference Models",
-    desc: "Create, publish, replace, and delete inference models",
+    desc: "Connect, update, synchronize, route, and disconnect inference providers and manage their models",
     group: "Inference",
   },
   {

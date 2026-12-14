@@ -66,7 +66,7 @@ export const CreateTemplateSchema = z.object({
   authorityInfoAccess: AuthorityInfoAccessSchema.optional(),
   certificatePolicies: z.array(CertificatePolicySchema).default([]),
   customExtensions: z.array(CustomExtensionSchema).default([]),
-  /** Destination template folder; needs pki:templates:folders:manage, like moving the template there. */
+  /** Destination template folder; needs pki:templates:edit, like moving the template there. */
   folderId: z.string().uuid().nullable().optional(),
 });
 

@@ -172,8 +172,8 @@ export function CreateProxyHostDialog({
   const environment = appEnvironment.environment;
   const hasScope = useAuthStore((state) => state.hasScope);
   const scopes = useAuthStore((state) => state.user?.scopes ?? NO_SCOPES);
-  // Raw mode is toggled under proxy:raw:write (it seeds and then serves the raw config).
-  const canToggleRawConfig = !!existingHost && hasScope(`proxy:raw:write:${existingHost.id}`);
+  // Raw mode is toggled under proxy:advanced (it seeds and then serves the raw config).
+  const canToggleRawConfig = !!existingHost && hasScope(`proxy:advanced:${existingHost.id}`);
   const maintenanceLocked = !!existingHost?.maintenanceEnabled;
 
   // Step navigation

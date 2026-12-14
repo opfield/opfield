@@ -63,7 +63,7 @@ const DEVELOPER_SCOPES = [
   "integrations:git:use",
   "feat:ai:use",
   "ai:workspace:use",
-  "logs:tokens:view",
+  "logs:environments:view",
 ];
 
 const AUDITOR_SCOPES = [
@@ -90,9 +90,7 @@ const ON_CALL_SCOPES = [
   "proxy:maintenance:bypass",
   "databases:query:write",
   "notifications:alerts:manage",
-  "status-page:incidents:create",
-  "status-page:incidents:update",
-  "status-page:incidents:resolve",
+  "status-page:incidents:manage",
 ];
 
 // ── Groups ──────────────────────────────────────────────────────────

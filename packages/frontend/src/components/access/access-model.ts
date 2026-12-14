@@ -73,7 +73,8 @@ export interface AccessType {
   delete: readonly string[];
   /**
    * Folder management scope that a folder line may add ("Manage subfolders"): create, rename,
-   * move and delete folders inside that folder. Absent where folder management is global only.
+   * move and delete folders inside that folder. Only where a scope manages folders alone (Docker);
+   * elsewhere whoever edits the type manages its folders.
    */
   foldersManage?: string;
 }
@@ -136,7 +137,6 @@ export const ACCESS_TYPES: readonly AccessType[] = [
       operator: ["proxy:view", "proxy:create", "proxy:edit", "proxy:maintenance:bypass"],
     },
     delete: ["proxy:delete"],
-    foldersManage: "proxy:folders:manage",
   },
   {
     id: "domains",
@@ -149,8 +149,8 @@ export const ACCESS_TYPES: readonly AccessType[] = [
       developer: ["domains:view"],
       operator: ["domains:view", "domains:create", "domains:edit"],
     },
-    delete: ["domains:delete"],
-    foldersManage: "domains:folders:manage",
+    // Editing a domain also deletes it: Operator may always delete, so the type adds nothing.
+    delete: [],
   },
   {
     id: "ssl",
@@ -164,7 +164,6 @@ export const ACCESS_TYPES: readonly AccessType[] = [
       operator: ["ssl:cert:view", "ssl:cert:issue", "ssl:cert:renew"],
     },
     delete: ["ssl:cert:delete"],
-    foldersManage: "ssl:cert:folders:manage",
   },
   {
     id: "databases",
@@ -186,7 +185,6 @@ export const ACCESS_TYPES: readonly AccessType[] = [
       ],
     },
     delete: ["databases:delete"],
-    foldersManage: "databases:folders:manage",
   },
   {
     id: "storage",
@@ -201,13 +199,11 @@ export const ACCESS_TYPES: readonly AccessType[] = [
         "storage:view",
         "storage:create",
         "storage:edit",
-        "storage:credentials:use",
         "storage:objects:read",
         "storage:objects:write",
       ],
     },
     delete: ["storage:delete"],
-    foldersManage: "storage:folders:manage",
   },
   {
     id: "pages",
@@ -217,24 +213,10 @@ export const ACCESS_TYPES: readonly AccessType[] = [
     roles: {
       viewer: ["pages:view"],
       deployer: ["pages:view", "pages:deploy"],
-      developer: [
-        "pages:view",
-        "pages:deploy",
-        "pages:create",
-        "pages:deployments:manage",
-        "pages:tags:manage",
-      ],
-      operator: [
-        "pages:view",
-        "pages:deploy",
-        "pages:create",
-        "pages:deployments:manage",
-        "pages:tags:manage",
-        "pages:edit",
-      ],
+      developer: ["pages:view", "pages:deploy", "pages:create"],
+      operator: ["pages:view", "pages:deploy", "pages:create", "pages:edit"],
     },
     delete: ["pages:delete"],
-    foldersManage: "pages:folders:manage",
   },
 ];
 
@@ -339,8 +321,6 @@ const GIT_LEVEL_ACTIONS: Readonly<Record<GitLevel, readonly string[]>> = {
   write: ["view", "use", "repo:read", "repo:write"],
 };
 
-const GIT_PROVIDERS: readonly GitScopeProvider[] = ["gitlab", "github", "git"];
-
 export const GIT_PROVIDER_TITLES: Record<GitScopeProvider, string> = {
   gitlab: "GitLab",
   github: "GitHub",
@@ -357,19 +337,19 @@ export const GIT_TARGET_KINDS: Record<
   git: null,
 };
 
-export function gitLevelScopes(provider: GitScopeProvider, level: GitLevel): string[] {
-  return GIT_LEVEL_ACTIONS[level].map((action) => `integrations:${provider}:${action}`);
+/**
+ * The scopes of a Git level. One set of scopes covers every provider: the connector (and the group,
+ * owner, project or repository in it) decides which provider a grant applies to.
+ */
+export function gitLevelScopes(level: GitLevel): string[] {
+  return GIT_LEVEL_ACTIONS[level].map((action) => `integrations:git:${action}`);
 }
 
 export function gitLevelLabel(level: GitLevel) {
   return GIT_LEVELS.find((item) => item.value === level)?.label ?? level;
 }
 
-const GIT_LINE_SCOPES = new Map<string, GitScopeProvider>(
-  GIT_PROVIDERS.flatMap((provider) =>
-    gitLevelScopes(provider, "write").map((scope) => [scope, provider] as const)
-  )
-);
+const GIT_LINE_SCOPES = new Set<string>(gitLevelScopes("write"));
 
 export type AccessWhere =
   | { kind: "everywhere" }
@@ -408,8 +388,9 @@ export type GitRepositories =
 
 export interface GitAccessLine {
   kind: "git";
+  /** The provider of the connector (its qualifier kinds); "git" for every connector. */
   provider: GitScopeProvider;
-  /** null: every connector of the provider (unqualified scopes). */
+  /** null: every Git connector of every provider (unqualified scopes). */
   connectorId: string | null;
   repositories: GitRepositories;
   level: GitLevel;
@@ -429,6 +410,8 @@ export type AccessLine = ResourceAccessLine | GitAccessLine | CustomAccessLine;
 export interface AccessContext {
   folders: readonly FolderOption[];
   apps?: readonly AppScopeApp[];
+  /** The provider of a Git connector, when known: a connector-wide Git line shows it. */
+  gitConnectorProvider?: (connectorId: string) => GitScopeProvider | undefined;
 }
 
 export const EMPTY_ACCESS_CONTEXT: AccessContext = { folders: [], apps: [] };
@@ -525,7 +508,6 @@ function appFolderScopes(line: ResourceAccessLine, path: string, ctx: AccessCont
   return [
     ...APP_FOLDER_ROLE_SCOPES[line.role],
     ...(line.mayDelete && roleCanDelete(line.role) ? ["apps:delete"] : []),
-    ...(line.manageFolders ? ["apps:folders:manage"] : []),
   ].map((scope) => `${scope}:folder/${id}`);
 }
 
@@ -647,7 +629,7 @@ function gitQualifiers(line: GitAccessLine): (string | null)[] {
 export function lineScopes(line: AccessLine, ctx: AccessContext): string[] {
   if (line.kind === "custom") return [...line.scopes];
   if (line.kind === "git") {
-    const scopes = gitLevelScopes(line.provider, line.level);
+    const scopes = gitLevelScopes(line.level);
     return gitQualifiers(line).flatMap((qualifier) =>
       scopes.map((scope) => (qualifier ? `${scope}:${qualifier}` : scope))
     );
@@ -797,6 +779,11 @@ function matchType(
  * `available` types of the place, the way such a line is usually added; a line on some types
  * stays as it is.
  */
+/** A type with no delete scopes fits a line with or without "may delete". */
+function deleteNeutral(match: TypeMatch) {
+  return match.type.delete.length === 0;
+}
+
 function groupMatches(
   matches: TypeMatch[],
   available = 0
@@ -809,7 +796,8 @@ function groupMatches(
     for (const role of ROLE_IDS) {
       for (const mayDelete of [false, true]) {
         const covered = left.filter(
-          (match) => match.mayDelete === mayDelete && match.roles.includes(role)
+          (match) =>
+            (match.mayDelete === mayDelete || deleteNeutral(match)) && match.roles.includes(role)
         );
         if (covered.length > (pick?.matches.length ?? 0))
           pick = { role, mayDelete, matches: covered };
@@ -818,7 +806,9 @@ function groupMatches(
     if (!pick) break;
     const chosen = pick;
     const holding = spare.filter(
-      (match) => match.roles.includes(chosen.role) && (!chosen.mayDelete || match.mayDelete)
+      (match) =>
+        match.roles.includes(chosen.role) &&
+        (!chosen.mayDelete || match.mayDelete || deleteNeutral(match))
     );
     const joining = chosen.matches.length + holding.length === available ? holding : [];
     spare = spare.filter((match) => !joining.includes(match));
@@ -958,7 +948,7 @@ export function scopesToLines(scopes: readonly string[], ctx: AccessContext): Ac
     });
   }
 
-  for (const line of parseGitLines(remaining)) consume(line);
+  for (const line of parseGitLines(remaining, ctx)) consume(line);
 
   if (remaining.size > 0) lines.push({ kind: "custom", scopes: [...remaining].sort() });
   return lines;
@@ -1036,15 +1026,20 @@ function appLine(
     return match?.roles.includes(role) ? [match] : [];
   });
   const own = matches.filter((match) => !match.covered);
-  const deleting = roleCanDelete(role) ? own.filter((match) => match.mayDelete) : [];
-  const plain = own.filter((match) => !deleting.includes(match));
+  const neutral = own.filter(deleteNeutral);
+  const deleting = roleCanDelete(role)
+    ? own.filter((match) => match.mayDelete && !deleteNeutral(match))
+    : [];
+  const plain = own.filter((match) => !deleting.includes(match) && !deleteNeutral(match));
   const mayDelete = deleting.length > plain.length;
-  const chosen = mayDelete ? deleting : plain;
+  const chosen = [...(mayDelete ? deleting : plain), ...neutral];
   const available = APP_ACCESS_TYPE_IDS.filter(
     (typeId) => appLineFolderIds(ctx, where, typeId).length > 0
   ).length;
   // Types held through broad scopes join when the line then covers every type, as it is added.
-  const holding = matches.filter((match) => match.covered && (!mayDelete || match.mayDelete));
+  const holding = matches.filter(
+    (match) => match.covered && (!mayDelete || match.mayDelete || deleteNeutral(match))
+  );
   const types = [...chosen, ...(chosen.length + holding.length === available ? holding : [])]
     .map((match) => match.type.id)
     .sort(typeOrder);
@@ -1052,31 +1047,34 @@ function appLine(
   return { kind: "resources", role, types, where, mayDelete };
 }
 
-function parseGitLines(remaining: ReadonlySet<string>): GitAccessLine[] {
-  const groups = new Map<
-    string,
-    { provider: GitScopeProvider; qualifier: string | null; bases: Set<string> }
-  >();
+/** The provider a Git qualifier names: its group/owner or project/repository kind, else the connector's. */
+function gitQualifierProvider(qualifier: string | null, ctx: AccessContext): GitScopeProvider {
+  if (qualifier === null) return "git";
+  const [connectorId, kind] = qualifier.split("/");
+  if (kind === "group" || kind === "project") return "gitlab";
+  if (kind === "owner" || kind === "repo") return "github";
+  return (connectorId && ctx.gitConnectorProvider?.(connectorId)) || "git";
+}
+
+function parseGitLines(remaining: ReadonlySet<string>, ctx: AccessContext): GitAccessLine[] {
+  const groups = new Map<string, { qualifier: string | null; bases: Set<string> }>();
   for (const scope of remaining) {
     const base = extractBaseScope(scope);
-    const provider = GIT_LINE_SCOPES.get(base);
-    if (!provider) continue;
+    if (!GIT_LINE_SCOPES.has(base)) continue;
     const qualifier = base === scope ? null : scope.slice(base.length + 1);
-    const key = `${GIT_PROVIDERS.indexOf(provider)}|${qualifier ?? ""}`;
-    const group = groups.get(key) ?? { provider, qualifier, bases: new Set<string>() };
+    const key = qualifier ?? "";
+    const group = groups.get(key) ?? { qualifier, bases: new Set<string>() };
     group.bases.add(base);
     groups.set(key, group);
   }
   const lines: GitAccessLine[] = [];
   for (const key of [...groups.keys()].sort()) {
-    const { provider, qualifier, bases } = groups.get(key)!;
+    const { qualifier, bases } = groups.get(key)!;
     const level = [...GIT_LEVELS]
       .reverse()
-      .find((item) =>
-        gitLevelScopes(provider, item.value).every((scope) => bases.has(scope))
-      )?.value;
+      .find((item) => gitLevelScopes(item.value).every((scope) => bases.has(scope)))?.value;
     if (!level) continue;
-    const line = gitLineFor(provider, qualifier, level);
+    const line = gitLineFor(gitQualifierProvider(qualifier, ctx), qualifier, level);
     if (!line) continue;
     const previous = lines.find(
       (candidate) =>
@@ -1240,9 +1238,8 @@ export function gitConnectorLabel(
   connectorId: string | null,
   labels: AccessLabels = {}
 ) {
-  const providerTitle = GIT_PROVIDER_TITLES[provider];
-  if (connectorId === null) return `Every ${providerTitle} connector`;
-  return `${providerTitle} · ${labels.connector?.(provider, connectorId) ?? connectorId}`;
+  if (connectorId === null) return "Every Git connector";
+  return `${GIT_PROVIDER_TITLES[provider]} · ${labels.connector?.(provider, connectorId) ?? connectorId}`;
 }
 
 const SCOPE_LABELS = new Map<string, string>(
@@ -1392,7 +1389,7 @@ export function boundAccessScopes(
 /**
  * The scopes a token saves as: its lines' scopes the owner holds, a wider line narrowed to the
  * owner's part (the backend refuses scopes the owner lacks), in stored form. The token dialog asks
- * Opfield to store exactly these (`exactScopes`), so nothing is added for older scripts.
+ * Opfield to store exactly these; the backend adds nothing to a token's scopes.
  */
 export function tokenStoredScopes(
   scopes: readonly string[],

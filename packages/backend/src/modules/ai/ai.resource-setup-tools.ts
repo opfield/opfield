@@ -349,23 +349,23 @@ async function manageManagedDatabase(user: User, args: Record<string, unknown>) 
 
 /**
  * Mirrors the Docker migration routes: preflight and start are authorized by the
- * service against source, target and dependencies (docker:containers:migrate);
- * list and get need docker:tasks, cancel, retry_cleanup and resolve need
- * docker:tasks:manage, and the service narrows every one to the migration nodes.
+ * service against source, target and dependencies (docker:containers:manage);
+ * list and get need docker:containers:view, cancel, retry_cleanup and resolve need
+ * docker:containers:manage, and the service narrows every one to the migrated container.
  */
 async function manageDockerMigration(user: User, args: Record<string, unknown>) {
   const operation = requiredString(args.operation);
   const service = container.resolve(DockerMigrationService);
   if (operation === 'preflight') {
-    ensureAnyScopeBase(user, ['docker:containers:migrate']);
+    ensureAnyScopeBase(user, ['docker:containers:manage']);
     return service.preflightMigration(DockerMigrationPreflightInputSchema.parse(args), user.scopes);
   }
   if (operation === 'start') {
-    ensureAnyScopeBase(user, ['docker:containers:migrate']);
+    ensureAnyScopeBase(user, ['docker:containers:manage']);
     return service.create(DockerMigrationCreateInputSchema.parse(args), user.id, user.scopes);
   }
   if (operation === 'list') {
-    ensureAnyScopeBase(user, ['docker:tasks']);
+    ensureAnyScopeBase(user, ['docker:containers:view']);
     return service.list(
       user.scopes,
       DockerMigrationListQuerySchema.parse({ status: args.status, nodeId: args.nodeId, limit: args.limit })
@@ -373,19 +373,19 @@ async function manageDockerMigration(user: User, args: Record<string, unknown>) 
   }
   const migrationId = requiredString(args.migrationId);
   if (operation === 'get') {
-    ensureAnyScopeBase(user, ['docker:tasks']);
+    ensureAnyScopeBase(user, ['docker:containers:view']);
     return service.get(migrationId, user.scopes);
   }
   if (operation === 'cancel') {
-    ensureAnyScopeBase(user, ['docker:tasks:manage']);
+    ensureAnyScopeBase(user, ['docker:containers:manage']);
     return service.cancel(migrationId, user.id, user.scopes);
   }
   if (operation === 'retry_cleanup') {
-    ensureAnyScopeBase(user, ['docker:tasks:manage']);
+    ensureAnyScopeBase(user, ['docker:containers:manage']);
     return service.retryCleanup(migrationId, user.id, user.scopes);
   }
   if (operation === 'resolve') {
-    ensureAnyScopeBase(user, ['docker:tasks:manage']);
+    ensureAnyScopeBase(user, ['docker:containers:manage']);
     return service.resolve(
       migrationId,
       DockerMigrationResolveInputSchema.parse({ authoritativeSide: args.authoritativeSide }),

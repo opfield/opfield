@@ -205,7 +205,7 @@ function StorageContent() {
   const canCreate = hasCreationDestination(globalAccess.scopes, "storage:create", {
     nodeGrants: true,
   });
-  const canManageFolders = useCanManageSomeFolders("storage:folders:manage");
+  const canManageFolders = useCanManageSomeFolders("storage:edit");
 
   // The server already filters the list by view grants, including folder grants that cover
   // resources created after the cached scopes were loaded, and leaves app members out (they live on

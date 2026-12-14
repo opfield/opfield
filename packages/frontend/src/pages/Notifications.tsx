@@ -55,8 +55,8 @@ export function Notifications() {
     user?.scopes ?? [],
     "notifications:webhooks:manage"
   );
-  const canManageAlertFolders = useCanManageSomeFolders("notifications:alerts:folders:manage");
-  const canManageWebhookFolders = useCanManageSomeFolders("notifications:webhooks:folders:manage");
+  const canManageAlertFolders = useCanManageSomeFolders("notifications:alerts:manage");
+  const canManageWebhookFolders = useCanManageSomeFolders("notifications:webhooks:manage");
   const [createAlertFolder, setCreateAlertFolder] = useState<(() => void) | null>(null);
   const [createWebhookFolder, setCreateWebhookFolder] = useState<(() => void) | null>(null);
   const receiveAlertFolderAction = useCallback(

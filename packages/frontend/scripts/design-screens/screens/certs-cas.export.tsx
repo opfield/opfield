@@ -17,7 +17,7 @@ it("certs-cas", async () => {
     notes: [
       "CA hierarchies in folders: Production (root, two intermediates) and Partners (root, two nested levels); the lab chain is ungrouped.",
       "The 2021 lab root and its issuing CA expire in 25 days.",
-      "Folder management and drag and drop need pki:ca:folders:manage (backend work); the fixture operator holds it.",
+      "Folder management and drag and drop need pki:ca:edit (backend work); the fixture operator holds it.",
     ],
   });
 });

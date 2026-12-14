@@ -174,12 +174,16 @@ function DatabaseDetailContent({
         if (!current) return;
         setBackupDestinations(
           storage.data
-            // Same storage check as the backup API: the runner uses the saved credentials
-            // (storage:credentials:reveal implies it); no object browser access is needed.
-            .filter((item) => hasScope(`storage:credentials:use:${item.id}`))
+            // Same storage check as the backup API: the runner writes with the saved credentials
+            // (storage:objects:write, or storage:credentials:reveal).
+            .filter(
+              (item) =>
+                hasScope(`storage:objects:write:${item.id}`) ||
+                hasScope(`storage:credentials:reveal:${item.id}`)
+            )
             .map((item) => ({ id: item.id, label: item.name, provider: item.provider }))
         );
-        setBackupExecutors(backupExecutorOptions(nodes, hasScope));
+        setBackupExecutors(backupExecutorOptions(nodes));
       })
       .catch((error) => toastApiError(error, "Failed to load backup destinations"))
       .finally(() => {

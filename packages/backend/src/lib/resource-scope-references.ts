@@ -1,4 +1,4 @@
-import { extractBaseScope, isGitScopeBase, isResourceScoped } from './scopes.js';
+import { extractBaseScope, isGitScopeBase, isResourceScoped, isRetiredScope, replaceRetiredScopes } from './scopes.js';
 
 /** Tables whose rows a resource-qualified scope can name. `folder` stands for every resource folder table. */
 export type ScopeResourceKind =
@@ -85,6 +85,12 @@ function bareTargetKinds(base: string): readonly ScopeResourceKind[] | null {
  * stored IDs name nothing, so a scope is only ever judged by rows it provably refers to.
  */
 export function scopeResourceReferences(scope: string): ScopeResourceReference[] {
+  // A retired name kept next to its replacement for older releases names what its replacement names, so it leaves
+  // with the resource too. One without a replacement names nothing here.
+  if (isRetiredScope(scope)) {
+    const [replacement] = replaceRetiredScopes([scope]);
+    return replacement && !isRetiredScope(replacement) ? scopeResourceReferences(replacement) : [];
+  }
   if (!isResourceScoped(scope)) return [];
   const base = extractBaseScope(scope);
   const qualifier = scope.slice(base.length + 1);

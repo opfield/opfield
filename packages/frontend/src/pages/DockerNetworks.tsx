@@ -484,10 +484,10 @@ export function DockerNetworks({
         renderCell: (net) => {
           const count = containerCount(net);
           const canRemove =
-            (hasScope("docker:networks:delete") ||
-              hasScope(`docker:networks:delete:${net._nodeId}`) ||
+            (hasScope("docker:networks:edit") ||
+              hasScope(`docker:networks:edit:${net._nodeId}`) ||
               (net.scopeResourceId &&
-                hasScope(`docker:networks:delete:${net._nodeId}/${net.scopeResourceId}`))) &&
+                hasScope(`docker:networks:edit:${net._nodeId}/${net.scopeResourceId}`))) &&
             count === 0 &&
             net.availability !== "unavailable";
           if (!canRemove) return null;
@@ -529,7 +529,7 @@ export function DockerNetworks({
   );
   const networkColumns = allNetworkColumns.filter((c) => {
     if (fixedNodeId && c.id === "node") return false;
-    if (!hasScopedAccess("docker:networks:delete") && c.id === "actions") return false;
+    if (!hasScopedAccess("docker:networks:edit") && c.id === "actions") return false;
     return true;
   });
   const detailContainerColumns = useMemo<SimpleTableColumn<NetworkContainerRow>[]>(

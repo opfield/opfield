@@ -34,9 +34,7 @@ import type { PageDeployment, PageTag } from "@/types";
 import { pagePreviewLinkReason, pageStatusLabel, pageStatusVariant } from "./page-format";
 
 export function PageTagsTab({ projectId }: { projectId: string }) {
-  const canManage = useAuthStore((state) =>
-    state.hasScopedAccess(`pages:tags:manage:${projectId}`)
-  );
+  const canManage = useAuthStore((state) => state.hasScopedAccess(`pages:deploy:${projectId}`));
   const [tags, setTags] = useState<PageTag[]>([]);
   const [deployments, setDeployments] = useState<PageDeployment[]>([]);
   const [loading, setLoading] = useState(true);

@@ -33,7 +33,7 @@ Opfield ingests structured logs from external services into ClickHouse-backed **
 
 Schemas: `schemaMode` is `loose` (accept unknown labels and fields), `strip` (drop them), or `reject` (reject the event). `fieldSchema` entries have `key`, `location` (`label` or `field`), `type` (labels are `string`; fields may be `string`, `number`, `boolean`, `datetime`, or `json`), and `required`.
 
-Ingest tokens (`opfl_`) are shown once by `create` (`payload: { name, expiresAt? }`), and `logs:tokens:create` is a manual-approval scope. Prefer letting the user create the token in the Console; if you create one to configure an ingest client, write it straight into that client's secret store and never print it.
+Ingest tokens (`opfl_`) are shown once by `create` (`payload: { name, expiresAt? }`), and `logs:tokens:manage` is a manual-approval scope. Prefer letting the user create the token in the Console; if you create one to configure an ingest client, write it straight into that client's secret store and never print it.
 
 Retention is a per-environment TTL plus optional Housekeeping caps on rows and disk size. Enable "ClickHouse Internals" cleanup only for a ClickHouse instance dedicated to Opfield.
 
@@ -47,7 +47,7 @@ Outbound push of privacy-reduced audit events to up to five HTTPS collectors, en
 
 ## Status pages
 
-`manage_status_page({ resource, operation, ... })`: `settings` (`get`, `update`), `proxy_templates` (`list`), `services` (`list`, `create`, `update`, `delete`), `incidents` (`list`, `create`, `update`, `delete`, `resolve`, `promote`), `incident_updates` (`create_update`), and `preview`. Updating settings and services needs `status-page:manage`; incidents are split across `status-page:incidents:create|update|resolve|delete`. A status page is public: `preview` and check the exposed services and wording before telling the user it is live.
+`manage_status_page({ resource, operation, ... })`: `settings` (`get`, `update`), `proxy_templates` (`list`), `services` (`list`, `create`, `update`, `delete`), `incidents` (`list`, `create`, `update`, `delete`, `resolve`, `promote`), `incident_updates` (`create_update`), and `preview`. Updating settings and services needs `status-page:manage`; incidents need `status-page:incidents:manage`. A status page is public: `preview` and check the exposed services and wording before telling the user it is live.
 
 The status page is served by Opfield through its ingress Node, which keeps the last good copy of the page, its assets and the status data it polls. While Opfield restarts, updates or is unreachable, visitors get that copy, the last one fetched while Opfield answered; a page that was never loaded before shows a short "Back in a moment" page that reloads by itself. Browsers never store the page themselves, so live data shows again as soon as Opfield answers.
 

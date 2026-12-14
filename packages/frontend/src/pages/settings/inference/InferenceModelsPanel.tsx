@@ -111,7 +111,7 @@ export async function loadInferenceModelsPanelData(
 }
 
 export function InferenceModelsPanel({ refreshToken = 0 }: { refreshToken?: number }) {
-  const canManage = useAuthStore((state) => state.hasScope("inference:models:manage"));
+  const canManage = useAuthStore((state) => state.hasScope("inference:providers:manage"));
   const canViewProviders = useAuthStore((state) => state.hasScope("inference:providers:view"));
   const canListGroups = useAuthStore((state) => state.hasScope("admin:groups"));
   const canListUsers = useAuthStore((state) => state.hasScope("admin:users"));

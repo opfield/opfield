@@ -1,34 +1,31 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import type { DrizzleClient } from '@/db/client.js';
-import { permissionGroups } from '@/db/schema/index.js';
+import { aiRunToolCalls, permissionGroups, sandboxJobs } from '@/db/schema/index.js';
 import { INGRESS_GROUP_SCOPE_SOURCES, withIngressGroupScopes } from './ingress-group-scope-mirror.js';
 import { logger } from './logger.js';
-import { NODE_FIREWALL_SCOPE_SOURCES, withNodeFirewallScopes } from './node-firewall-scope-mirror.js';
 import { rewritePersistedScopesNaming } from './persisted-scopes.js';
 import {
   canonicalizeScopes,
   getBootstrapBuiltinGroups,
   isRetiredScope,
   isValidInboundScope,
-  PLATFORM_HARDENING_GROUP_ADDITIONS,
   RETIRED_SCOPE_REPLACEMENTS,
-  SCOPE_CLEANUP_MIGRATION_ADDITIONS,
+  replaceRetiredScopes,
   withRetiredScopeReplacements,
 } from './scopes.js';
 
 // Given to the built-in admin groups together with migration 0228; a release before it rewrites them without it.
 const INGRESS_GROUP_MANAGE_SCOPE = 'ingress:groups:manage';
-// The same signal for migration 0288 (node firewall scopes).
-const NODE_FIREWALL_MANAGE_SCOPE = 'nodes:firewall:manage';
 
 /**
  * Upsert the built-in groups (creates on fresh install, syncs scopes on upgrade) and sanitize every group's scopes.
  *
- * Retired scope names a release before v2.11 can read stay in custom groups: an updater that rolls back to that
- * release does not restore the database, and that release drops every scope it does not know from custom groups
- * and rewrites the built-in groups with its own catalog on each start. A built-in group holding a retired name
- * therefore means such a release (or migration 0200 itself) wrote the grants since this release last started, and
- * every stored grant is converted again the way migrations 0197 and 0200 did, restoring what the rollback stripped.
+ * Retired scope names an older release can read stay in custom groups: an updater that rolls back to a release
+ * before v2.11 or before v2.14 does not restore the database, and that release drops every scope it does not know
+ * from custom groups and rewrites the built-in groups with its own catalog on each start. A built-in group holding a
+ * retired name therefore means such a release (or migration 0200 or 0294 itself) wrote the grants since this release
+ * last started, and every stored grant is converted again the way migrations 0200 and 0294 did, restoring what the
+ * rollback stripped.
  * Everything runs in one transaction, so that signal is never lost before the conversion committed.
  */
 export async function syncPermissionGroupsAtStartup(
@@ -65,19 +62,20 @@ export async function syncPermissionGroupsAtStartup(
         return current.includes(scope) && !scopes.includes(scope);
       });
     const missingIngressGroupScopes = writtenWithout(INGRESS_GROUP_MANAGE_SCOPE);
-    // Likewise a release before migration 0288 drops the node firewall scopes from custom groups: grant them again.
-    const missingNodeFirewallScopes = writtenWithout(NODE_FIREWALL_MANAGE_SCOPE);
 
     // Before the built-in groups are rewritten, so they end up exactly this release's set.
     if (writtenByOlderRelease) {
       const changes = await rewritePersistedScopesNaming(
         tx,
-        [...Object.keys(RETIRED_SCOPE_REPLACEMENTS), ...Object.keys(SCOPE_CLEANUP_MIGRATION_ADDITIONS)],
+        Object.keys(RETIRED_SCOPE_REPLACEMENTS),
         withRetiredScopeReplacements
       );
-      logger.info('Converted permissions written by a release before v2.11', {
+      const work = await rewritePendingRequiredScopes(tx);
+      logger.info('Converted permissions written by an older release', {
         users: changes.userIds.length,
         groups: changes.groupIds.length,
+        toolCalls: work.toolCalls,
+        sandboxJobs: work.sandboxJobs,
       });
     }
 
@@ -88,14 +86,6 @@ export async function syncPermissionGroupsAtStartup(
         withIngressGroupScopes
       );
       logger.info('Granted ingress group permissions to node permission holders', {
-        users: changes.userIds.length,
-        groups: changes.groupIds.length,
-      });
-    }
-
-    if (missingNodeFirewallScopes) {
-      const changes = await rewritePersistedScopesNaming(tx, NODE_FIREWALL_SCOPE_SOURCES, withNodeFirewallScopes);
-      logger.info('Granted node firewall permissions to node permission holders', {
         users: changes.userIds.length,
         groups: changes.groupIds.length,
       });
@@ -119,7 +109,7 @@ export async function syncPermissionGroupsAtStartup(
     const groups = await tx.select().from(permissionGroups).orderBy(permissionGroups.id).for('update');
     for (const group of groups) {
       const originalScopes = Array.isArray(group.scopes) ? group.scopes : [];
-      const canonicalScopes = sanitizeGroupScopes(originalScopes, writtenByOlderRelease && !group.isBuiltin);
+      const canonicalScopes = sanitizeGroupScopes(originalScopes);
       const originalKey = [...originalScopes].sort().join('\0');
       const canonicalKey = [...canonicalScopes].sort().join('\0');
       if (originalKey === canonicalKey) continue;
@@ -133,21 +123,53 @@ export async function syncPermissionGroupsAtStartup(
   });
 }
 
+/** Tool calls that can still run, as migrations 0200 and 0294 select them; finished history keeps its names. */
+const PENDING_TOOL_CALL_STATUSES = ['created', 'pending_approval', 'approved', 'running'] as const;
+
+type ScopeSyncTx = Parameters<Parameters<DrizzleClient['transaction']>[0]>[0];
+
 /**
- * A group's scopes on the current catalog, plus the retired names an older release still reads (never granting
- * anything here). `platformHardening` re-applies migration 0197's custom-group additions.
+ * The required-scope lists of pending tool calls and sandbox jobs an older release queued, on the current names, as
+ * migration 0294 rewrites them: the core checks them against the caller's current scopes, which hold only the current
+ * names, so a list left on retired names would cancel work the caller may still do.
  */
-function sanitizeGroupScopes(scopes: readonly string[], platformHardening = false): string[] {
-  const hardened = platformHardening
-    ? [
-        ...scopes,
-        ...scopes.flatMap((scope) =>
-          Object.hasOwn(PLATFORM_HARDENING_GROUP_ADDITIONS, scope) ? [PLATFORM_HARDENING_GROUP_ADDITIONS[scope]] : []
-        ),
-      ]
-    : scopes;
+async function rewritePendingRequiredScopes(tx: ScopeSyncTx): Promise<{ toolCalls: number; sandboxJobs: number }> {
+  const needsRewrite = (scopes: unknown): scopes is string[] =>
+    Array.isArray(scopes) && scopes.some((scope) => typeof scope === 'string' && isRetiredScope(scope));
+  let toolCalls = 0;
+  const calls = await tx
+    .select({ id: aiRunToolCalls.id, requiredScopes: aiRunToolCalls.requiredScopes })
+    .from(aiRunToolCalls)
+    .where(inArray(aiRunToolCalls.status, [...PENDING_TOOL_CALL_STATUSES]))
+    .for('update');
+  for (const call of calls) {
+    if (!needsRewrite(call.requiredScopes)) continue;
+    await tx
+      .update(aiRunToolCalls)
+      .set({ requiredScopes: replaceRetiredScopes(call.requiredScopes) })
+      .where(eq(aiRunToolCalls.id, call.id));
+    toolCalls += 1;
+  }
+  let jobs = 0;
+  const sandbox = await tx
+    .select({ id: sandboxJobs.id, requiredScopes: sandboxJobs.requiredScopes })
+    .from(sandboxJobs)
+    .for('update');
+  for (const job of sandbox) {
+    if (!needsRewrite(job.requiredScopes)) continue;
+    await tx
+      .update(sandboxJobs)
+      .set({ requiredScopes: replaceRetiredScopes(job.requiredScopes) })
+      .where(eq(sandboxJobs.id, job.id));
+    jobs += 1;
+  }
+  return { toolCalls, sandboxJobs: jobs };
+}
+
+/** A group's scopes on the current catalog, plus the retired names an older release still reads (never granting anything here). */
+function sanitizeGroupScopes(scopes: readonly string[]): string[] {
   const retired = scopes
     .map((scope) => scope.trim())
     .filter((scope) => isRetiredScope(scope) && isValidInboundScope(scope));
-  return [...new Set([...canonicalizeScopes(hardened), ...retired])].sort();
+  return [...new Set([...canonicalizeScopes(scopes), ...retired])].sort();
 }

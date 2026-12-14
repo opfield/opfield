@@ -62,7 +62,7 @@ export async function manageDockerNetworkForAgent(
     return dockerService.createNetwork(nodeId, network, user.id);
   }
   if (operation === 'delete') {
-    await assertNetworkScope(user, 'docker:networks:delete', nodeId, String(input.networkId));
+    await assertNetworkScope(user, 'docker:networks:edit', nodeId, String(input.networkId));
     // The network routes' Compose guards: a Compose project's network changes only through the project.
     await assertComposeNetworkMutationAllowed(nodeId, String(input.networkId));
     await dockerService.removeNetwork(nodeId, String(input.networkId), user.id);

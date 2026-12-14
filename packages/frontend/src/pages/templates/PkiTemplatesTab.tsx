@@ -72,8 +72,8 @@ export function PkiTemplatesTab({
   const canListTemplates = hasScope("pki:templates:view");
   const canCreateTemplates = hasScope("pki:templates:create");
   const canEditTemplates = hasScope("pki:templates:edit");
-  const canDeleteTemplates = hasScope("pki:templates:delete");
-  const canManageFolders = useCanManageSomeFolders("pki:templates:folders:manage");
+  const canDeleteTemplates = hasScope("pki:templates:edit");
+  const canManageFolders = useCanManageSomeFolders("pki:templates:edit");
   const [folderId, setFolderId] = useState("");
   const templateFolders = useResourceFolderStore((state) => state.foldersByType["pki-template"]);
   const foldersLoading = useResourceFolderStore((state) => state.loadingByType["pki-template"]);

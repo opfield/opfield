@@ -210,7 +210,7 @@ function withoutOpfieldNetworks(plan: ArchiveImportPlan): ArchiveImportPlan {
 
 /**
  * Open a container archive export stream. The caller already holds
- * docker:containers:export for the container; environment, secrets and
+ * docker:containers:files:read for the container; environment, secrets and
  * portable image contents need their own container scopes. Compose
  * containers are refused before anything is read or streamed.
  */

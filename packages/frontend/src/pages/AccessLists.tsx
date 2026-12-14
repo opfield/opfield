@@ -51,8 +51,8 @@ export function AccessLists() {
   // Creating needs acl:create broadly or on a destination folder.
   const canCreateAccessList = hasCreationDestination(user?.scopes ?? [], "acl:create");
   const canEditAccessList = (id: string) => hasScope(`acl:edit:${id}`);
-  const canDeleteAccessList = (id: string) => hasScope(`acl:delete:${id}`);
-  const canManageFolders = useCanManageSomeFolders("acl:folders:manage");
+  const canDeleteAccessList = (id: string) => hasScope(`acl:edit:${id}`);
+  const canManageFolders = useCanManageSomeFolders("acl:edit");
   // Sign-in settings: the domain and providers need admin:system, service tokens acl:edit.
   const canOpenSignInSettings = hasScope("admin:system") || hasScope("acl:edit");
   const [signInSettingsOpen, setSignInSettingsOpen] = useState(false);

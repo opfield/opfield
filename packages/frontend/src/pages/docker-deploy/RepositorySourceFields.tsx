@@ -80,7 +80,7 @@ export function RepositorySourceFields({
           searchPlaceholder="Search integrations..."
           emptyMessage={
             loadErrors?.connectors ??
-            "No enabled Git integrations you may connect (needs integrations:<provider>:use)."
+            "No enabled Git integrations you may connect (needs integrations:git:use)."
           }
         />
         {loadErrors?.connectors && (
@@ -116,7 +116,7 @@ export function RepositorySourceFields({
             searchPlaceholder="Search repositories..."
             emptyMessage={
               loadErrors?.repositories ??
-              "No allowlisted repositories you may connect (needs integrations:<provider>:use on them)."
+              "No allowlisted repositories you may connect (needs integrations:git:use on them)."
             }
             disabled={!connectorId || repositoriesLoading}
             onQueryChange={onRepositorySearch}

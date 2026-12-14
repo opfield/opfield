@@ -36,7 +36,7 @@ export async function manageStatusPageTool(user: User, args: Record<string, unkn
     }
     if (operation === 'update') {
       ensureToolScope(user, 'status-page:manage');
-      // The route passes the caller scopes: a custom upstream change requires proxy:raw:write.
+      // The route passes the caller scopes: a custom upstream change requires proxy:advanced.
       const input = StatusPageSettingsSchema.parse(payload);
       // As PUT /status-page/settings: a managed installation keeps its upstream.
       await assertStatusPageUpstreamUnchanged(input);
@@ -87,29 +87,29 @@ export async function manageStatusPageTool(user: User, args: Record<string, unkn
       return service.listIncidents(IncidentListQuerySchema.parse(args));
     }
     if (operation === 'create') {
-      ensureToolScope(user, 'status-page:incidents:create');
+      ensureToolScope(user, 'status-page:incidents:manage');
       return service.createManualIncident(CreateStatusPageIncidentSchema.parse(payload), user.id);
     }
     if (operation === 'update') {
-      ensureToolScope(user, 'status-page:incidents:update');
+      ensureToolScope(user, 'status-page:incidents:manage');
       return service.updateIncident(String(args.incidentId), UpdateStatusPageIncidentSchema.parse(payload), user.id);
     }
     if (operation === 'delete') {
-      ensureToolScope(user, 'status-page:incidents:delete');
+      ensureToolScope(user, 'status-page:incidents:manage');
       await service.deleteIncident(String(args.incidentId), user.id);
       return { success: true };
     }
     if (operation === 'resolve') {
-      ensureToolScope(user, 'status-page:incidents:resolve');
+      ensureToolScope(user, 'status-page:incidents:manage');
       return service.resolveIncident(String(args.incidentId), user.id);
     }
     if (operation === 'promote') {
-      ensureToolScope(user, 'status-page:incidents:create');
+      ensureToolScope(user, 'status-page:incidents:manage');
       return service.promoteIncident(String(args.incidentId), user.id);
     }
   }
   if (resource === 'incident_updates' && operation === 'create_update') {
-    ensureToolScope(user, 'status-page:incidents:update');
+    ensureToolScope(user, 'status-page:incidents:manage');
     return service.createIncidentUpdate(
       String(args.incidentId),
       CreateStatusPageIncidentUpdateSchema.parse(payload),

@@ -84,7 +84,11 @@ export async function resolveGitScopePathQualifiers(
       if (!target) return scope;
       const { base, qualifier, parsed } = target;
       const issue = gitScopePathQualifierIssue(base, qualifier);
-      const provider = gitScopeProviderOf(base);
+      // integrations:git:* names no provider: the kind does (groups and projects are GitLab's, owners and
+      // repositories GitHub's), and the lookup refuses a connector of another provider.
+      const named = gitScopeProviderOf(base);
+      const provider =
+        named === 'git' ? (parsed.kind === 'group' || parsed.kind === 'project' ? 'gitlab' : 'github') : named;
       if (issue || (provider !== 'gitlab' && provider !== 'github')) {
         const reason = issue ?? `${base} cannot be restricted to a path`;
         throw new AppError(400, 'INVALID_SCOPE_TARGET', `${reason}: ${scope}`);

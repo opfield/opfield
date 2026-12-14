@@ -97,7 +97,7 @@ export function getStatusPreviewUrl() {
 export function StatusPageSection({ nodesList }: StatusPageSectionProps) {
   const { hasScope } = useAuthStore();
   const canManage = hasScope("status-page:manage");
-  const canManageUpstream = hasScope("proxy:raw:write");
+  const canManageUpstream = hasScope("proxy:advanced");
   const [config, setConfig] = useState<StatusPageConfig>(
     () => api.getCached<StatusPageConfig>("settings:status-page-config") ?? DEFAULT_CONFIG
   );

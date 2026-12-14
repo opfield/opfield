@@ -144,7 +144,7 @@ export function parseScopesForForm(scopes: readonly string[]) {
 
   for (const scope of scopes) {
     // A complete scope wins over prefix matching, like extractBaseScope does:
-    // "admin:users:folders:manage" is its own scope, not "admin:users"
+    // "admin:users" is its own scope, not "admin:users"
     // restricted to a resource named "folders:manage".
     if (restrictableScopeSet.has(scope) || ALL_SCOPE_VALUES.has(scope)) {
       if (!baseScopes.includes(scope)) baseScopes.push(scope);

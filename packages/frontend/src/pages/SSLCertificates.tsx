@@ -351,7 +351,7 @@ export function SSLCertificates() {
 
   const hasActiveFilters =
     filters.type !== "all" || filters.status !== "active" || filters.search !== "";
-  const canManageFolders = useCanManageSomeFolders("ssl:cert:folders:manage");
+  const canManageFolders = useCanManageSomeFolders("ssl:cert:issue");
 
   const handleRenew = async (cert: SSLCertificate) => {
     setRenewingCert({

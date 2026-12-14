@@ -36,7 +36,7 @@ PKI certificates and SSL certificates live in separate stores. `issue_certificat
 
 When a Route has both, the `sslCertificateId` one is served. `get_route` returns both ids and `certificate`, the one served (`source` `ssl` or `pki`). Never put a PKI certificate ID in `sslCertificateId`.
 
-Linking needs `ssl:cert:issue` on the destination and `pki:cert:deploy` on the PKI certificate or its issuing CA (`pki:cert:export` also works). Setting the PKI certificate directly as the Route's `internalCertificateId` needs the same `pki:cert:deploy`. Either way the private key goes to nginx, never to the caller.
+Linking needs `ssl:cert:issue` on the destination and `pki:cert:view` on the PKI certificate or its issuing CA. Setting the PKI certificate directly as the Route's `internalCertificateId` needs the same `pki:cert:deploy`. Either way the private key goes to nginx, never to the caller.
 
 When Opfield holds the private key, a linked or directly attached certificate reissues automatically from the same CA and template once two thirds of its lifetime has passed (shown as "Reissue" under auto-renew). A certificate signed from an external CSR only alerts: issue a new one and re-link it.
 

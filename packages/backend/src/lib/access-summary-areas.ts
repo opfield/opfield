@@ -133,10 +133,8 @@ export const ACCESS_AREAS: readonly AccessAreaDefinition[] = [
   },
   {
     id: 'docker_tasks',
-    title: 'Docker tasks and folder layout',
+    title: 'Docker folder layout',
     action: exact({
-      'docker:tasks': 'tasks:view',
-      'docker:tasks:manage': 'tasks:manage',
       'docker:folders:manage': 'folders:manage',
     }),
   },
@@ -329,7 +327,6 @@ export const ACCESS_AREAS: readonly AccessAreaDefinition[] = [
     title: 'Users',
     action: exact({
       'admin:users': 'manage',
-      'admin:users:folders:manage': 'folders:manage',
       'admin:users:impersonate': 'impersonate',
     }),
     viewScope: 'admin:users',
@@ -338,7 +335,7 @@ export const ACCESS_AREAS: readonly AccessAreaDefinition[] = [
   {
     id: 'groups',
     title: 'Permission groups',
-    action: exact({ 'admin:groups': 'manage', 'admin:groups:folders:manage': 'folders:manage' }),
+    action: exact({ 'admin:groups': 'manage' }),
     viewScope: 'admin:groups',
     folderResourceType: 'permission_groups',
   },

@@ -81,12 +81,13 @@ describe('SSL certificate event channel access', () => {
     }
   });
   it('separates folder layout events from certificate lifecycle metadata', () => {
-    expect(hasChannelAccess(['ssl:cert:folders:manage'], 'ssl.cert.folder.changed')).toBe(true);
-    expect(hasChannelAccess(['ssl:cert:folders:manage'], 'ssl.cert.changed')).toBe(false);
+    // Issuing manages certificate folders, and still reveals no certificate.
+    expect(hasChannelAccess(['ssl:cert:issue'], 'ssl.cert.folder.changed')).toBe(true);
+    expect(hasChannelAccess(['ssl:cert:issue'], 'ssl.cert.changed')).toBe(false);
     expect(hasChannelAccess(['ssl:cert:view'], 'ssl.cert.folder.changed')).toBe(true);
     // A folder-limited folder manager gets live layout events of that list.
-    expect(hasChannelAccess(['ssl:cert:folders:manage:folder/f1'], 'ssl.cert.folder.changed')).toBe(true);
-    expect(hasChannelAccess(['domains:folders:manage:folder/f1'], 'domain.changed')).toBe(true);
+    expect(hasChannelAccess(['ssl:cert:issue:folder/f1'], 'ssl.cert.folder.changed')).toBe(true);
+    expect(hasChannelAccess(['domains:edit:folder/f1'], 'domain.changed')).toBe(true);
     expect(hasChannelAccess(['ssl:cert:view'], 'ssl.cert.changed')).toBe(true);
   });
 });
@@ -122,7 +123,7 @@ describe('integration connector events', () => {
   const OTHER = '22222222-2222-4222-8222-222222222222';
 
   it('delivers a connector event only to callers who may see that connector', () => {
-    const narrow = [`integrations:gitlab:repo:read:${C}/project/42`];
+    const narrow = [`integrations:git:repo:read:${C}/project/42`];
     // The narrow grant still subscribes to the channel...
     expect(hasChannelAccess(narrow, 'integration.connector.changed')).toBe(true);
     // ...but only receives its own connector.
@@ -134,9 +135,9 @@ describe('integration connector events', () => {
     expect(hasIntegrationConnectorEventAccess(narrow, { id: 'host-1', provider: 'hosting' })).toBe(false);
   });
 
-  it('keeps provider-wide viewers on every connector of their providers', () => {
+  it('keeps unqualified viewers on every connector of their providers', () => {
     const scopes = [
-      'integrations:github:view',
+      'integrations:git:view',
       'integrations:cloudflare:view',
       'integrations:ssh:manage',
       'integrations:hosting:view:host-1',
@@ -146,7 +147,9 @@ describe('integration connector events', () => {
     expect(hasIntegrationConnectorEventAccess(scopes, { id: 'ssh-1', provider: 'ssh' })).toBe(true);
     expect(hasIntegrationConnectorEventAccess(scopes, { id: 'host-1', provider: 'hosting' })).toBe(true);
     expect(hasIntegrationConnectorEventAccess(scopes, { id: 'host-2', provider: 'hosting' })).toBe(false);
-    expect(hasIntegrationConnectorEventAccess(scopes, { id: C, provider: 'gitlab' })).toBe(false);
+    // One Git view scope covers every Git provider.
+    expect(hasIntegrationConnectorEventAccess(scopes, { id: C, provider: 'gitlab' })).toBe(true);
+    expect(hasIntegrationConnectorEventAccess(scopes, { id: C, provider: 'git' })).toBe(true);
     expect(hasIntegrationConnectorEventAccess(scopes, { provider: 'github' })).toBe(false);
     expect(hasIntegrationConnectorEventAccess(scopes, { id: 'x', provider: 'unknown' })).toBe(false);
   });

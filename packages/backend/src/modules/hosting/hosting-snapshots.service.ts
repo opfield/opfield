@@ -119,6 +119,11 @@ export function assertSnapshotSelection(
   }
   return snapshot;
 }
+/** The scope of a snapshot action: restore keeps its own, create and delete are snapshot management. */
+function snapshotActionScope(action: HostingSnapshotAction): string {
+  return action === 'snapshot_restore' ? 'hosting:snapshots:restore' : 'hosting:snapshots:manage';
+}
+
 export class HostingSnapshotsService {
   readonly readModel: HostingSnapshotReadModel;
   readonly entities: HostingSnapshotEntities;
@@ -198,13 +203,14 @@ export class HostingSnapshotsService {
       resource.snapshot.incarnation !== resource.incarnation
     )
       throw new AppError(409, 'HOSTING_RESOURCE_UNMANAGED', 'Snapshots require an unchanged managed VM');
-    const connector = await this.connectors.get(resource.connectorId, user, true);
+    // The VM's snapshot scopes decide; the hosting account itself (integrations:hosting:view) is not needed.
+    const connector = await this.connectors.get(resource.connectorId, undefined, true);
     const settings = this.connectors.settings(connector);
     if (settings.resourceIds.length && !settings.resourceIds.includes(resource.remoteId))
       throw new AppError(403, 'HOSTING_RESOURCE_OUT_OF_SCOPE', 'VM is outside the hosting connector scope');
     assertHostingScope(user.scopes, 'hosting:resources:view', resource.id);
     assertHostingScope(user.scopes, 'hosting:snapshots:view', resource.id);
-    if (action) assertHostingScope(user.scopes, `hosting:snapshots:${action.slice('snapshot_'.length)}`, resource.id);
+    if (action) assertHostingScope(user.scopes, snapshotActionScope(action), resource.id);
     const bindings = await this.db
       .select()
       .from(hostingNodeBindings)
@@ -222,11 +228,10 @@ export class HostingSnapshotsService {
       if (action && node.status === 'pending')
         throw new AppError(409, 'HOSTING_NODE_NOT_READY', 'Wait for node provisioning to finish');
     }
-    // Seeing every bound node is the VM visibility baseline, as in the hosting resource list. Snapshot create,
-    // delete and folder layout act on the provider VM only; restoring rewrites the node's disk, which is node control.
-    for (const binding of bindings) {
-      assertHostingScope(user.scopes, 'nodes:details', binding.nodeId);
-      if (action === 'snapshot_restore') assertHostingScope(user.scopes, 'nodes:manage', binding.nodeId);
+    // Snapshot view, create, delete and folder layout act on the provider VM only and need no node scope; restoring
+    // rewrites the node's disk, which is node control.
+    if (action === 'snapshot_restore') {
+      for (const binding of bindings) assertHostingScope(user.scopes, 'nodes:manage', binding.nodeId);
     }
     return { resource, connector, nodeIds: bindings.map((b) => b.nodeId).sort() };
   }
@@ -277,10 +282,10 @@ export class HostingSnapshotsService {
         observedAt: matches ? (cached?.observedAt ?? null) : null,
       },
       snapshots: await snapshotPlacements(this.db, resourceId, snapshots),
-      canManageFolders: hasScope(user.scopes, `hosting:snapshots:folders:manage:${resourceId}`),
+      canManageFolders: hasScope(user.scopes, `hosting:snapshots:manage:${resourceId}`),
       operation: visibleOperation,
-      canCreate: supported && hasScope(user.scopes, `hosting:snapshots:create:${resource.id}`),
-      canDelete: supported && hasScope(user.scopes, `hosting:snapshots:delete:${resource.id}`),
+      canCreate: supported && hasScope(user.scopes, `hosting:snapshots:manage:${resource.id}`),
+      canDelete: supported && hasScope(user.scopes, `hosting:snapshots:manage:${resource.id}`),
       canRestore:
         supported &&
         canRestorePower(connector.provider, powerState) &&
@@ -297,7 +302,7 @@ export class HostingSnapshotsService {
   async folderAction(resourceId: string, user: User, operation: string, input: unknown, folderId?: string) {
     const target = await this.target(resourceId, user);
     // Snapshot assignments are catalog metadata, never provider mutations: the snapshot folder scope is enough.
-    assertHostingScope(user.scopes, 'hosting:snapshots:folders:manage', resourceId);
+    assertHostingScope(user.scopes, 'hosting:snapshots:manage', resourceId);
     let selected: HostingVmSnapshot[] = [];
     let move: ReturnType<typeof MoveResourcesToFolderSchema.parse> | undefined;
     let reorder: ReturnType<typeof ReorderResourcesSchema.parse> | undefined;

@@ -345,7 +345,7 @@ export const PKI_AI_TOOLS: AIToolDefinition[] = [
         folderId: {
           type: ['string', 'null'],
           description:
-            'Destination template folder UUID (list_resource_folders pki_templates); needs pki:templates:folders:manage.',
+            'Destination template folder UUID (list_resource_folders pki_templates); needs pki:templates:edit.',
         },
       },
       required: ['name', 'keyAlgorithm', 'validityDays'],
@@ -367,7 +367,7 @@ export const PKI_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'PKI - Templates',
-    requiredScope: 'pki:templates:delete',
+    requiredScope: 'pki:templates:edit',
     invalidateStores: ['templates'],
   },
   {

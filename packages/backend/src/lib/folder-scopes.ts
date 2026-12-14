@@ -54,16 +54,16 @@ import {
   canonicalizeScopes,
   extractBaseScope,
   FOLDER_CREATION_SCOPES,
-  FOLDER_MANAGE_SCOPES,
   FOLDER_SCOPABLE,
+  FOLDER_TREE_ONLY_SCOPES,
 } from './scopes.js';
 
 export const FOLDER_SCOPE_TARGET_PREFIX = 'folder/';
 
 const FOLDER_SCOPABLE_SET = new Set(FOLDER_SCOPABLE);
 const CREATION_SCOPES = new Set<string>(FOLDER_CREATION_SCOPES);
-/** Folder management grants cover the folder's subfolders, never the resources in them. */
-const FOLDER_MANAGE_SCOPE_SET = new Set<string>(FOLDER_MANAGE_SCOPES);
+/** Folder-tree-only grants cover the folder's subfolders, never the resources in them. */
+const FOLDER_TREE_ONLY_SCOPE_SET = new Set<string>(FOLDER_TREE_ONLY_SCOPES);
 
 export interface FolderScopedGrant {
   scope: string;
@@ -145,7 +145,7 @@ async function expandSimpleFamily(
     const folderIds = descendantsByGrant.get(grant.scope)!;
     return [
       ...[...folderIds].map((folderId) => folderScopedScope(grant.baseScope, folderId)),
-      ...(FOLDER_MANAGE_SCOPE_SET.has(grant.baseScope) ||
+      ...(FOLDER_TREE_ONLY_SCOPE_SET.has(grant.baseScope) ||
       (CREATION_SCOPES.has(grant.baseScope) && grant.baseScope !== 'ssl:cert:issue')
         ? []
         : resourceRows
@@ -271,7 +271,7 @@ async function expandDockerFamily(db: DrizzleClient, grants: FolderScopedGrant[]
     return [
       ...[...folderIds].map((folderId) => folderScopedScope(grant.baseScope, folderId)),
       ...assignments.flatMap((assignment) => {
-        if (CREATION_SCOPES.has(grant.baseScope) || FOLDER_MANAGE_SCOPE_SET.has(grant.baseScope)) return [];
+        if (CREATION_SCOPES.has(grant.baseScope) || FOLDER_TREE_ONLY_SCOPE_SET.has(grant.baseScope)) return [];
         if (!assignment.folderId || !folderIds.has(assignment.folderId)) return [];
         const expectedType = folderTypeByGrant.get(grant.scope);
         if (assignment.resourceType !== expectedType) return [];
@@ -341,14 +341,9 @@ function dockerFolderType(baseScope: string): string {
 }
 
 function familyForBaseScope(baseScope: string) {
-  if (baseScope === 'admin:groups' || baseScope === 'admin:groups:folders:manage') return 'groups';
-  if (
-    baseScope === 'admin:users' ||
-    baseScope === 'admin:users:impersonate' ||
-    baseScope === 'admin:users:folders:manage'
-  )
-    return 'users';
-  if (baseScope === 'pki:templates:folders:manage') return 'pki-templates';
+  if (baseScope === 'admin:groups') return 'groups';
+  if (baseScope === 'admin:users' || baseScope === 'admin:users:impersonate') return 'users';
+  if (baseScope === 'pki:templates:edit') return 'pki-templates';
   if (baseScope.startsWith('domains:')) return 'domains';
   if (baseScope.startsWith('proxy:templates:')) return 'nginx-templates';
   if (baseScope.startsWith('proxy:')) return 'proxy';

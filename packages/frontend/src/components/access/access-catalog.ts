@@ -190,11 +190,16 @@ function gitTargetQualifiers(scopes: readonly string[]) {
   const byProvider = new Map<GitScopeProvider, Set<string>>();
   for (const scope of scopes) {
     const base = extractBaseScope(scope);
-    const provider = base.split(":")[1] as GitScopeProvider;
-    if (base === scope || !base.startsWith("integrations:") || !GIT_TARGET_KINDS[provider])
-      continue;
+    if (base === scope || !base.startsWith("integrations:")) continue;
     const qualifier = scope.slice(base.length + 1);
-    if (qualifier.split("/").length !== 3) continue;
+    const parts = qualifier.split("/");
+    if (parts.length !== 3) continue;
+    // integrations:git:* names no provider: the qualifier kind does.
+    const provider = PROVIDERS.find((candidate) => {
+      const kinds = GIT_TARGET_KINDS[candidate];
+      return !!kinds && (kinds.container === parts[1] || kinds.repository === parts[1]);
+    });
+    if (!provider) continue;
     byProvider.set(provider, new Set([...(byProvider.get(provider) ?? []), qualifier]));
   }
   return byProvider;
@@ -297,8 +302,15 @@ export function useAccessCatalog(open: boolean, scopes: readonly string[]): Acce
   }, [open, scopesKey, loadResources]);
 
   const ctx = useMemo<AccessContext>(
-    () => ({ folders: folders ?? [], apps: apps ?? [] }),
-    [apps, folders]
+    () => ({
+      folders: folders ?? [],
+      apps: apps ?? [],
+      gitConnectorProvider: (connectorId) =>
+        PROVIDERS.find((provider) =>
+          gitConnectors?.[provider]?.some((connector) => connector.id === connectorId)
+        ),
+    }),
+    [apps, folders, gitConnectors]
   );
   const labels = useMemo<AccessLabels>(() => {
     const resourceNames = new Map(
@@ -307,8 +319,10 @@ export function useAccessCatalog(open: boolean, scopes: readonly string[]): Acce
     return {
       ...contextLabels(ctx),
       resource: (type, id) => resourceNames.get(`${type}:${id}`),
-      connector: (provider, connectorId) =>
-        gitConnectors?.[provider]?.find((connector) => connector.id === connectorId)?.name,
+      connector: (_provider, connectorId) =>
+        Object.values(gitConnectors ?? {})
+          .flat()
+          .find((connector) => connector?.id === connectorId)?.name,
       gitTarget: (provider, qualifier) => {
         const entry = gitLabels[gitLabelKey(provider, qualifier)];
         return entry && !entry.missing ? entry.label : undefined;

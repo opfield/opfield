@@ -526,9 +526,7 @@ export function AdminNodeDetail({
       hosting.resourceId &&
       hosting.connectorId &&
       firewallProvider &&
-      canViewNodeDetails &&
-      (!!(id && hasScope(`nodes:firewall:view:${id}`)) || hasScope("nodes:firewall:view")) &&
-      hasScope(`integrations:hosting:view:${hosting.connectorId}`)
+      canViewNodeDetails
   );
   const firewallMutationLocked = Boolean(
     node?.status === "pending" ||
@@ -570,8 +568,8 @@ export function AdminNodeDetail({
   const canManageServiceCreationLock =
     !!node &&
     nodeSupportsServiceCreationLock(node.type) &&
-    (hasScope("nodes:lock") || hasScope(`nodes:lock:${node.id}`));
-  const canRenameNode = !!id && hasScope(`nodes:rename:${id}`);
+    (hasScope("nodes:manage") || hasScope(`nodes:manage:${node.id}`));
+  const canRenameNode = !!id && hasScope(`nodes:manage:${id}`);
   const canOpenNodeSettings = canRenameNode || canEditBuilderSettings;
   const daemonUpdate = useMemo(() => {
     if (!id || !node) return { available: false, latestVersion: null };

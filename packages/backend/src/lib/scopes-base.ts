@@ -12,19 +12,16 @@ export const ALL_SCOPES = [
   'storage:edit',
   'storage:delete',
   'storage:credentials:reveal',
-  'storage:credentials:use',
   'storage:iam',
   'storage:objects:read',
   'storage:objects:write',
   'storage:objects:admin',
-  'storage:folders:manage',
   // Link a workload to managed storage (a bucket-scoped key of its own); issuing access keys stays storage:iam.
   'storage:bind',
   'databases:backups:view',
   'databases:backups:manage',
   'databases:backups:run',
   'databases:backups:restore',
-  'nodes:backups:execute',
 
   // ── PKI: Certificate Authorities ─────────────────────────────────
   'pki:ca:view',
@@ -34,71 +31,53 @@ export const ALL_SCOPES = [
   'pki:ca:export',
   'pki:ca:revoke:root',
   'pki:ca:revoke:intermediate',
-  'pki:ca:folders:manage',
   // ── PKI: Certificates ────────────────────────────────────────────
   'pki:cert:view',
   'pki:cert:issue',
   'pki:cert:revoke',
   'pki:cert:export',
-  // Lets nginx serve the certificate on a Route; the private key never reaches the caller. Implied by export.
-  'pki:cert:deploy',
   'pki:cert:folders:manage',
   // ── PKI: Certificate Templates ───────────────────────────────────
   'pki:templates:view',
   'pki:templates:create',
   'pki:templates:edit',
-  'pki:templates:delete',
-  'pki:templates:folders:manage',
   // ── Domains ──────────────────────────────────────────────────────
   'domains:view',
   'domains:create',
   'domains:edit',
-  'domains:delete',
-  'domains:folders:manage',
   // ── Ingress Routes (proxy-host API resources) ────────────────────
   'proxy:view',
   'proxy:create',
   'proxy:edit',
   'proxy:delete',
   'proxy:raw:read',
-  'proxy:raw:write',
   'proxy:advanced',
   'proxy:unrestricted',
   'proxy:maintenance:bypass',
-  'proxy:folders:manage',
   // ── Pages ─────────────────────────────────────────────────────────
   'pages:view',
   'pages:create',
   'pages:edit',
   'pages:delete',
   'pages:deploy',
-  'pages:deployments:manage',
-  'pages:tags:manage',
-  'pages:tokens:manage',
-  'pages:folders:manage',
   'pages:settings:view',
   'pages:settings:edit',
   // ── Proxy Templates ──────────────────────────────────────────────
   'proxy:templates:view',
   'proxy:templates:manage',
-  'proxy:templates:folders:manage',
   // ── SSL Certificates ─────────────────────────────────────────────
   'ssl:cert:view',
   'ssl:cert:issue',
   // Renews, reissues, and completes the ACME challenge of an existing certificate. Implied by issue.
   'ssl:cert:renew',
-  'ssl:cert:folders:manage',
   'ssl:cert:delete',
   // ── Access Control Lists ─────────────────────────────────────────
   'acl:view',
   'acl:create',
   'acl:edit',
-  'acl:delete',
-  'acl:folders:manage',
   // ── Nodes ────────────────────────────────────────────────────────
   'nodes:details',
   'nodes:create',
-  'nodes:rename',
   'nodes:delete',
   'nodes:manage',
   'nodes:config:view',
@@ -106,10 +85,6 @@ export const ALL_SCOPES = [
   'nodes:console',
   'nodes:files:read',
   'nodes:files:write',
-  'nodes:lock',
-  'nodes:firewall:view',
-  'nodes:firewall:manage',
-  'nodes:folders:manage',
   // ── Ingress Groups ───────────────────────────────────────────────
   // Groups live in node folders: both scopes are broad or limited to a node folder (`folder/<id>`).
   'ingress:groups:view',
@@ -124,13 +99,10 @@ export const ALL_SCOPES = [
   'apps:env:manage',
   'apps:promote',
   'apps:operate',
-  'apps:folders:manage',
   // ── Administration ───────────────────────────────────────────────
   'admin:users',
   'admin:users:impersonate',
-  'admin:users:folders:manage',
   'admin:groups',
-  'admin:groups:folders:manage',
   'admin:audit',
   'audit:siem:view',
   'audit:siem:manage',
@@ -141,21 +113,12 @@ export const ALL_SCOPES = [
   // ── Opfield Settings ─────────────────────────────────────────────
   'settings:opfield:view',
   'settings:opfield:edit',
-  // ── Integrations: Git providers (GitLab, GitHub, generic Git) ────
-  // Every Git provider uses the same verbs: view connectors, manage (and sync) them, use the
+  // ── Integrations: Git (GitLab, GitHub, generic Git) ──────────────
+  // One set of scopes for every Git connector: view connectors, manage (and sync) them, use the
   // connector's system credential, and read or write repository content (files, CI, variables,
-  // secrets, webhooks, registry).
-  'integrations:gitlab:view',
-  'integrations:gitlab:manage',
-  'integrations:gitlab:use',
-  'integrations:gitlab:repo:read',
-  'integrations:gitlab:repo:write',
+  // secrets, webhooks, registry). The connector's own provider decides which qualifiers apply.
+  // Cloning into the AI sandbox stays GitLab-only.
   'integrations:gitlab:sandbox:clone',
-  'integrations:github:view',
-  'integrations:github:manage',
-  'integrations:github:use',
-  'integrations:github:repo:read',
-  'integrations:github:repo:write',
   'integrations:git:view',
   'integrations:git:manage',
   'integrations:git:use',
@@ -168,26 +131,23 @@ export const ALL_SCOPES = [
   // ── Integrations: Cloudflare ─────────────────────────────────────
   'integrations:cloudflare:view',
   'integrations:cloudflare:manage',
-  'integrations:cloudflare:sync',
   // Hosting account access is separate from VM control and account finances.
   'integrations:hosting:view',
   'integrations:hosting:manage',
   'hosting:resources:view',
   'hosting:resources:create',
-  'hosting:resources:power',
-  'hosting:resources:resize',
+  // Power, resize, and daemon recovery through the provider. Installing Opfield on a VM stays with create.
+  'hosting:resources:manage',
   'hosting:snapshots:view',
-  'hosting:snapshots:create',
-  'hosting:snapshots:delete',
+  // Create and delete snapshots and arrange them in folders; rollback stays separate (restore).
+  'hosting:snapshots:manage',
   'hosting:snapshots:restore',
-  'hosting:snapshots:folders:manage',
   'hosting:resources:delete',
-  'hosting:resources:recover',
   'hosting:billing:view',
   // ── Housekeeping ─────────────────────────────────────────────────
   'housekeeping:view',
-  'housekeeping:run',
-  'housekeeping:configure',
+  // Run housekeeping and change its settings and schedule.
+  'housekeeping:manage',
   // ── Opfield diagnostics ──────────────────────────────────────────
   // Opfield's own state (host, process, database, cache, stack containers, background jobs, API
   // latency and its history) and, separately, the logs of Opfield's own containers.
@@ -200,16 +160,12 @@ export const ALL_SCOPES = [
   'ai:workspace:use',
   'feat:ai:use',
   'feat:ai:configure',
-  'ai:skills:manage',
   'ai:sandbox:use',
-  'ai:sandbox:tier:medium',
   'ai:sandbox:tier:high',
-  'ai:sandbox:manage',
   'mcp:use',
   // ── Inference ────────────────────────────────────────────────────
   'inference:providers:view',
   'inference:providers:manage',
-  'inference:models:manage',
   'inference:limits:manage',
   'inference:usage:view',
   // ── Docker: Containers ───────────────────────────────────────────
@@ -224,11 +180,9 @@ export const ALL_SCOPES = [
   'docker:containers:console',
   'docker:containers:files:read',
   'docker:containers:files:write',
-  'docker:containers:export',
   'docker:containers:secrets',
   'docker:containers:webhooks',
   'docker:containers:mounts',
-  'docker:containers:migrate',
   'docker:availability:manage',
   // Folders for containers, deployments, Compose projects, networks, volumes, and images.
   'docker:folders:manage',
@@ -246,26 +200,20 @@ export const ALL_SCOPES = [
   'docker:volumes:create',
   'docker:volumes:edit',
   'docker:volumes:delete',
-  'docker:volumes:export',
   'docker:volumes:files:read',
   'docker:volumes:files:write',
   // ── Docker: Networks ─────────────────────────────────────────────
   'docker:networks:view',
   'docker:networks:create',
   'docker:networks:edit',
-  'docker:networks:delete',
   // ── Docker: Registries ───────────────────────────────────────────
   'docker:registries:view',
   'docker:registries:create',
   'docker:registries:edit',
-  'docker:registries:delete',
   // Legacy: internal registry access belongs to API tokens now (modules/tokens/token-registry-access.ts). A user who
   // holds these still lets their tokens pull or push the repositories they cover without access to any workload.
   'docker:registries:internal:pull',
   'docker:registries:internal:push',
-  // ── Docker: Tasks ────────────────────────────────────────────────
-  'docker:tasks',
-  'docker:tasks:manage',
   // ── Databases ────────────────────────────────────────────────────
   'databases:view',
   'databases:create',
@@ -275,38 +223,28 @@ export const ALL_SCOPES = [
   'databases:query:write',
   'databases:query:admin',
   'databases:credentials:reveal',
-  'databases:folders:manage',
   // Link a workload to a managed database (a database identity of its own) without editing the database.
   'databases:bind',
   // ── Notifications ────────────────────────────────────────────────
   'notifications:alerts:view',
   'notifications:alerts:manage',
-  'notifications:alerts:folders:manage',
   'notifications:webhooks:view',
   'notifications:webhooks:manage',
-  'notifications:webhooks:folders:manage',
   // ── External Logging ─────────────────────────────────────────────
   'logs:environments:view',
   'logs:environments:create',
   'logs:environments:edit',
-  'logs:environments:delete',
-  'logs:environments:folders:manage',
-  'logs:tokens:view',
-  'logs:tokens:create',
-  'logs:tokens:delete',
+  // Issue and revoke ingest tokens; the token list is part of the environment view.
+  'logs:tokens:manage',
   'logs:schemas:view',
   'logs:schemas:create',
   'logs:schemas:edit',
-  'logs:schemas:delete',
-  'logs:schemas:folders:manage',
   'logs:read',
   // ── Status Page ──────────────────────────────────────────────────
   'status-page:view',
   'status-page:manage',
-  'status-page:incidents:create',
-  'status-page:incidents:update',
-  'status-page:incidents:resolve',
-  'status-page:incidents:delete',
+  // Create, update, resolve, and delete incidents.
+  'status-page:incidents:manage',
 ] as const;
 
 export type Scope = (typeof ALL_SCOPES)[number];
@@ -318,11 +256,8 @@ export type Scope = (typeof ALL_SCOPES)[number];
 export const USER_ONLY_SCOPES = [
   'ai:workspace:use',
   'feat:ai:configure',
-  'ai:skills:manage',
   'ai:sandbox:use',
-  'ai:sandbox:tier:medium',
   'ai:sandbox:tier:high',
-  'ai:sandbox:manage',
   'mcp:use',
 ] as const;
 /**

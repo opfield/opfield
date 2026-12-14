@@ -207,7 +207,10 @@ describe.skipIf(!url)('PKI and template folders on disposable PostgreSQL', () =>
     await expect(templates.assertCreateFolder(['pki:templates:create'], templateFolder.id)).rejects.toMatchObject({
       statusCode: 403,
     });
-    await templates.assertCreateFolder(['pki:templates:folders:manage'], templateFolder.id);
+    await templates.assertCreateFolder(['pki:templates:edit'], templateFolder.id);
+    await expect(
+      templates.assertCreateFolder(['pki:templates:folders:manage'], templateFolder.id)
+    ).rejects.toMatchObject({ statusCode: 403 });
 
     // Nginx templates: proxy:templates:manage broadly, or on the destination folder only.
     const nginx = new NginxTemplateFolderService(db, audit);

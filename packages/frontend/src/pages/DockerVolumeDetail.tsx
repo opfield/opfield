@@ -172,7 +172,7 @@ export function DockerVolumeDetail({
   // Rename, labels and resize edit this one volume: the volume edit scope, never a per-volume create scope.
   const canEditVolume = canEditDockerVolume(hasScope, nodeId, volumeScopeId);
   const canDeleteVolume = hasVolumeScope("docker:volumes:delete");
-  const canExportVolume = hasVolumeScope("docker:volumes:export");
+  const canExportVolume = hasVolumeScope("docker:volumes:files:read");
   const canRenameVolume = canEditVolume;
   const isAnonymousVolume = isAnonymousVolumeName(decodedVolumeName);
   const isCleanupProtected =

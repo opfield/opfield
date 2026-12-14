@@ -119,8 +119,8 @@ describe('folder-scoped permissions', () => {
 
   it('expands hosting node grants to binding identities without granting node access', async () => {
     const select = vi.fn(() => ({ from: vi.fn(() => ({ where: vi.fn().mockResolvedValue([{ id: 'vm-1' }]) })) }));
-    const scopes = await expandFolderScopes({ select } as never, ['hosting:resources:power:node/node-1']);
-    expect(scopes).toEqual(['hosting:resources:power:node/node-1', 'hosting:resources:power:vm-1']);
+    const scopes = await expandFolderScopes({ select } as never, ['hosting:resources:manage:node/node-1']);
+    expect(scopes).toEqual(['hosting:resources:manage:node/node-1', 'hosting:resources:manage:vm-1']);
     expect(isScopeSubset(['nodes:details:node-1'], scopes)).toBe(false);
   });
 
@@ -155,18 +155,8 @@ describe('folder-scoped permissions', () => {
   });
 
   it.each([
-    'domains:folders:manage',
-    'proxy:folders:manage',
-    'admin:users:folders:manage',
-    'admin:groups:folders:manage',
-    'pki:templates:folders:manage',
-    'databases:folders:manage',
-    'storage:folders:manage',
-    'pages:folders:manage',
-    'logs:environments:folders:manage',
-    'logs:schemas:folders:manage',
-    'notifications:alerts:folders:manage',
-    'notifications:webhooks:folders:manage',
+    'pki:cert:folders:manage',
+    'pki:templates:edit',
   ])('expands a %s folder grant to the folder and its subfolders only', async (base) => {
     const folderRows = [
       { id: 'folder-1', parentId: null },
@@ -185,6 +175,43 @@ describe('folder-scoped permissions', () => {
 
     expect(parseFolderScopedGrant(`${base}:folder/folder-1`)).toMatchObject({ baseScope: base, folderId: 'folder-1' });
     expect(scopes).toEqual([`${base}:folder/folder-1`, `${base}:folder/folder-2`]);
+    expect(hasScopeForCreation(scopes, base, 'folder-2')).toBe(true);
+    expect(hasScopeForCreation(scopes, base, 'folder-3')).toBe(false);
+    expect(hasScopeForCreation(scopes, base, null)).toBe(false);
+  });
+
+  it.each([
+    'domains:edit',
+    'proxy:edit',
+    'admin:users',
+    'admin:groups',
+    'databases:edit',
+    'storage:edit',
+    'pages:edit',
+    'logs:environments:edit',
+    'logs:schemas:edit',
+    'notifications:alerts:manage',
+    'notifications:webhooks:manage',
+  ])('lets a %s folder grant manage the folder tree as well as the items in it', async (base) => {
+    const folderRows = [
+      { id: 'folder-1', parentId: null },
+      { id: 'folder-2', parentId: 'folder-1' },
+      { id: 'folder-3', parentId: null },
+    ];
+    const select = vi.fn((fields: Record<string, unknown>) => ({
+      from: vi.fn(() =>
+        'parentId' in fields
+          ? Promise.resolve(folderRows)
+          : { where: vi.fn().mockResolvedValue([{ id: 'item-1', folderId: 'folder-2' }]) }
+      ),
+    }));
+
+    const scopes = await expandFolderScopes({ select } as never, [folderScopedScope(base, 'folder-1')]);
+
+    expect(scopes).toEqual(
+      expect.arrayContaining([`${base}:folder/folder-1`, `${base}:folder/folder-2`, `${base}:item-1`])
+    );
+    expect(scopes).not.toContain(`${base}:folder/folder-3`);
     expect(hasScopeForCreation(scopes, base, 'folder-2')).toBe(true);
     expect(hasScopeForCreation(scopes, base, 'folder-3')).toBe(false);
     expect(hasScopeForCreation(scopes, base, null)).toBe(false);
@@ -358,11 +385,11 @@ describe('folder-scoped permissions', () => {
     }));
 
     const scopes = await expandFolderScopes({ select } as never, [
-      'logs:tokens:create:folder/env-folder',
-      'logs:tokens:view:folder/env-folder',
+      'logs:tokens:manage:folder/env-folder',
+      'logs:environments:view:folder/env-folder',
     ]);
 
-    expect(scopes).toEqual(expect.arrayContaining(['logs:tokens:create:env-1', 'logs:tokens:view:env-1']));
+    expect(scopes).toEqual(expect.arrayContaining(['logs:tokens:manage:env-1', 'logs:environments:view:env-1']));
     expect(getResourceScopedIds(scopes, 'logs:environments:view')).toEqual(['env-1']);
   });
 });

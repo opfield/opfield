@@ -2,12 +2,37 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { LEGACY_INSTALL_DIR_NAME } from '@/lib/legacy-compat.js';
-import { MIGRATION_0200_RETIRED_SCOPES, SCOPE_CLEANUP_MIGRATION_ADDITIONS } from '@/lib/scopes-aliases.js';
+import {
+  MIGRATION_0200_RETIRED_SCOPES,
+  MIGRATION_0294_MERGED_SCOPES,
+  withRetiredScopeReplacements,
+} from '@/lib/scopes-aliases.js';
 
 const MIGRATION_TAG = '0200_scope_catalog_cleanup';
+const MERGE_TAG = '0294_scope_catalog_merge';
 
-function readMigration(): string {
-  return readFileSync(join(process.cwd(), `src/db/migrations/${MIGRATION_TAG}.sql`), 'utf8');
+function readMigration(tag = MIGRATION_TAG): string {
+  return readFileSync(join(process.cwd(), `src/db/migrations/${tag}.sql`), 'utf8');
+}
+
+/**
+ * The companion grants migration 0200 added next to its renames, as it was written. v2.14 no longer adds them to new
+ * tokens or grants; the migration keeps them for databases that still run it.
+ */
+const MIGRATION_0200_ADDITIONS: Record<string, string[]> = {
+  'pki:ca:create:root': ['pki:ca:edit', 'pki:ca:export'],
+  'integrations:github:view': ['integrations:github:repo:read'],
+  'integrations:github:manage': ['integrations:github:repo:read', 'integrations:github:repo:write'],
+  'integrations:git:view': ['integrations:git:repo:read'],
+  'integrations:git:manage': ['integrations:git:repo:read', 'integrations:git:repo:write'],
+  'docker:volumes:create': ['docker:volumes:edit'],
+};
+
+function journalEntry(tag: string) {
+  const journal = JSON.parse(readFileSync(join(process.cwd(), 'src/db/migrations/meta/_journal.json'), 'utf8')) as {
+    entries: Array<{ idx: number; when: number; tag: string }>;
+  };
+  return { entries: journal.entries, entry: journal.entries.find((entry) => entry.tag === tag) };
 }
 
 // Grants keep their retired names for a rollback to a release before v2.11; required-scope lists are replaced.
@@ -56,7 +81,7 @@ describe('0200 scope catalog cleanup migration', () => {
 
   it('keeps effective access for scopes whose capabilities moved', () => {
     const migration = readMigration();
-    for (const [trigger, additions] of Object.entries(SCOPE_CLEANUP_MIGRATION_ADDITIONS)) {
+    for (const [trigger, additions] of Object.entries(MIGRATION_0200_ADDITIONS)) {
       for (const addition of additions) {
         expect(migration, `${trigger} + ${addition}`).toContain(`('${trigger}', '${addition}')`);
       }
@@ -99,5 +124,64 @@ describe('0200 scope catalog cleanup migration', () => {
     expect(migration).toContain(`WHERE "status" IN ('created', 'pending_approval', 'approved', 'running')`);
     expect(migration).toContain(`DROP FUNCTION ${LEGACY_INSTALL_DIR_NAME}_scope_catalog_cleanup_0200(jsonb, boolean);`);
     expect(migration).not.toMatch(/DELETE FROM|DROP TABLE|ALTER TABLE/i);
+  });
+});
+
+describe('0294 scope catalog merge migration', () => {
+  it('is journaled right after 0293', () => {
+    const { entries, entry } = journalEntry(MERGE_TAG);
+    expect(entry).toMatchObject({ idx: 294 });
+    const previous = entries.find((candidate) => candidate.idx === 293);
+    expect(previous?.tag).toBe('0293_availability_lease_signer_alerts');
+    expect(entry!.when).toBeGreaterThan(previous!.when);
+    const snapshot = JSON.parse(
+      readFileSync(join(process.cwd(), 'src/db/migrations/meta/0294_snapshot.json'), 'utf8')
+    ) as { id: string; prevId: string };
+    const previousSnapshot = JSON.parse(
+      readFileSync(join(process.cwd(), 'src/db/migrations/meta/0293_snapshot.json'), 'utf8')
+    ) as { id: string };
+    expect(snapshot.prevId).toBe(previousSnapshot.id);
+  });
+
+  it('rewrites exactly the merged names of MIGRATION_0294_MERGED_SCOPES', () => {
+    const migration = readMigration(MERGE_TAG);
+    const rows: Array<[string, string | null]> = [
+      ...migration.matchAll(/^\s+\('([^']+)', (?:'([^']+)'(?:::text)?|NULL)\)/gm),
+    ].map(([, from, to]) => [from!, to ?? null]);
+    const expected = Object.entries(MIGRATION_0294_MERGED_SCOPES).flatMap(
+      ([from, targets]): Array<[string, string | null]> =>
+        targets.length === 0 ? [[from, null]] : targets.map((to): [string, string | null] => [from, to])
+    );
+    expect(rows).toEqual(expected);
+    // The sandbox clone is not part of the Git merge.
+    expect(migration).not.toContain("('integrations:gitlab:sandbox:clone'");
+  });
+
+  it('keeps the merged names on grants and rewrites only pending required-scope lists', () => {
+    const migration = readMigration(MERGE_TAG);
+    for (const [table, column, keepRetired] of SCOPE_COLUMNS) {
+      expect(migration, `${table}.${column}`).toContain(`UPDATE "${table}"`);
+      expect(migration, `${table}.${column}`).toContain(
+        `"${column}" IS DISTINCT FROM opfield_scope_catalog_merge_0294("${column}", ${keepRetired})`
+      );
+    }
+    expect(migration).toContain('WHERE matched.old_scope IS NULL OR keep_retired');
+    expect(migration).toContain("left(entries.scope, length(candidate.old_scope) + 1) = candidate.old_scope || ':'");
+    expect(migration).toContain('retired.new_scope || substr(matched.scope, length(matched.old_scope) + 1)');
+    expect(migration).toContain('ORDER BY length(candidate.old_scope) DESC');
+    expect(migration).toContain(`WHERE "status" IN ('created', 'pending_approval', 'approved', 'running')`);
+    expect(migration).toContain('DROP FUNCTION opfield_scope_catalog_merge_0294(jsonb, boolean);');
+    expect(migration).not.toMatch(/LIKE|DELETE FROM|DROP TABLE|ALTER TABLE/i);
+    // No companion grants: the only additions are the replacements themselves.
+    expect(migration).not.toContain('additions');
+  });
+
+  it('matches the TypeScript conversion used at startup', () => {
+    const stored = ['nodes:rename:n1', 'integrations:gitlab:use:c1/project/7', 'docker:tasks', 'proxy:view'];
+    expect(withRetiredScopeReplacements(stored)).toEqual([
+      ...stored,
+      'nodes:manage:n1',
+      'integrations:git:use:c1/project/7',
+    ]);
   });
 });

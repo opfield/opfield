@@ -186,7 +186,7 @@ export function DockerDeploymentDetail({
     !!nodeId && !!deploymentId && hasScope(`${baseScope}:${nodeId}/${deploymentId}`);
   const canManage = hasDeploymentScope("docker:containers:manage");
   const canDelete = hasDeploymentScope("docker:containers:delete");
-  const canMigrate = hasDeploymentScope("docker:containers:migrate");
+  const canMigrate = hasDeploymentScope("docker:containers:manage");
   const canEdit = hasDeploymentScope("docker:containers:edit");
   const canManageWebhooks = hasDeploymentScope("docker:containers:webhooks");
   const canViewContainer = hasDeploymentScope("docker:containers:view");

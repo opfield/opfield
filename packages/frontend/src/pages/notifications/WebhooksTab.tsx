@@ -42,7 +42,7 @@ export function WebhooksTab({
   const scopes = useAuthStore((state) => state.user?.scopes);
   // Creating needs notifications:webhooks:manage broadly or on a destination folder.
   const canCreate = hasCreationDestination(scopes ?? [], "notifications:webhooks:manage");
-  const canManageFolders = useCanManageSomeFolders("notifications:webhooks:folders:manage");
+  const canManageFolders = useCanManageSomeFolders("notifications:webhooks:manage");
   const [webhooks, setWebhooks] = useState<NotificationWebhook[]>(() =>
     canRead ? (api.getCached<NotificationWebhook[]>("notifications:webhooks") ?? []) : []
   );

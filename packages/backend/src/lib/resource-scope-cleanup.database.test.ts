@@ -111,6 +111,7 @@ describe.skipIf(!url)('resource scope cleanup on disposable PostgreSQL', () => {
         [
           userId,
           `hash-${suffix}`,
+          // acl:delete is a retired name kept for older releases; it leaves with the access list as well.
           JSON.stringify([`nodes:logs:${nodeId}`, `proxy:delete:${hostId}`, `acl:delete:${accessListId}`]),
         ]
       )

@@ -105,7 +105,7 @@ export async function updateNodeForActor(
   }
   if (
     (input.displayName !== undefined || input.appearanceColor !== undefined) &&
-    !hasScope(scopes, `nodes:rename:${id}`)
+    !hasScope(scopes, `nodes:manage:${id}`)
   ) {
     throw new AppError(403, 'FORBIDDEN', 'Editing node identity requires node rename access');
   }

@@ -102,7 +102,7 @@ describe("hub tabs", () => {
     const routes = (scopes: string[]) =>
       visibleHubTabs(ROUTES_HUB, { scopes, pkiEnabled: true }).map((tab) => tab.value);
     expect(routes(["domains:view"])).toEqual(["domains"]);
-    expect(routes(["proxy:folders:manage"])).toEqual(["routes"]);
+    expect(routes(["proxy:edit:folder/f1"])).toEqual(["routes"]);
     expect(routes(["proxy:view:r1"])).toEqual(["routes"]);
     expect(routes(["ingress:groups:view", "acl:view"])).toEqual(["ingress-groups", "access-lists"]);
     expect(routes(["proxy:templates:view"])).toEqual(["templates"]);

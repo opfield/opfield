@@ -136,7 +136,7 @@ export function NginxTemplates({
   const canManageTemplates = hasScope("proxy:templates:manage");
   // Creating needs proxy:templates:manage broadly or on a destination folder.
   const canCreateTemplates = hasCreationDestination(user?.scopes ?? [], "proxy:templates:manage");
-  const canManageFolders = useCanManageSomeFolders("proxy:templates:folders:manage");
+  const canManageFolders = useCanManageSomeFolders("proxy:templates:manage");
   // Mirrors the template routes: manage:<id> edits and deletes, clone reads the
   // source and creates a new template (broad manage).
   const templateAccess = (template: NginxTemplate) => {

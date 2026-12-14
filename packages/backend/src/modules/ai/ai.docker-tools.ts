@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { container, TOKENS } from '@/container.js';
 import type { DrizzleClient } from '@/db/client.js';
-import { getResourceScopedIds, hasScope, hasScopeBase, hasScopeForResource } from '@/lib/permissions.js';
+import { hasScope, hasScopeBase, hasScopeForResource } from '@/lib/permissions.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { parseAppListFilter, withDockerAppMembers } from '@/modules/apps/app-membership.js';
 import {
@@ -102,6 +102,15 @@ import {
   createComposeProjectFromSource,
   createDockerSourceResource,
 } from '@/modules/docker/docker-source-resource-creation.js';
+import {
+  canCancelDockerTask,
+  canViewDockerTask,
+  dockerTaskCancelScope,
+  dockerTaskNodeIds,
+  dockerTaskViewScope,
+  filterVisibleDockerTasks,
+  hasAnyDockerTaskAccess,
+} from '@/modules/docker/docker-task-access.js';
 import { DOCKER_VOLUME_EDIT_SCOPE } from '@/modules/docker/docker-volume-access.js';
 import {
   assertSnapshotVolumeVisible,
@@ -1120,7 +1129,7 @@ async function manageDockerRegistry(context: DockerToolContext, user: User, args
       context.ensureToolScopeForResource(user, 'docker:registries:edit', String(a.registryId));
       return registryService.update(String(a.registryId), RegistryUpdateSchema.parse(args), user.id);
     case 'delete':
-      context.ensureToolScopeForResource(user, 'docker:registries:delete', String(a.registryId));
+      context.ensureToolScopeForResource(user, 'docker:registries:edit', String(a.registryId));
       await registryService.delete(String(a.registryId), user.id);
       return { success: true };
     case 'test':
@@ -1164,7 +1173,10 @@ async function manageDockerRegistry(context: DockerToolContext, user: User, args
       const storageService = container.resolve(DockerRegistryStorageService);
       if (storage) {
         if (storage.backend === 's3' && storage.connectionId) {
-          context.ensureToolScopeForResource(user, 'storage:credentials:use', storage.connectionId);
+          // Like the route: writing objects to the storage, or revealing its saved credentials.
+          if (!hasScopeForResource(user.scopes, 'storage:credentials:reveal', storage.connectionId)) {
+            context.ensureToolScopeForResource(user, 'storage:objects:write', storage.connectionId);
+          }
         }
         await storageService.update(storage, { userId: user.id, scopes: user.scopes });
       }
@@ -1781,36 +1793,45 @@ async function resolveSourceRepositoryProjectId(
   );
 }
 
-/** Mirrors GET /tasks and GET /tasks/{id}: docker:tasks for the task node; scoped callers see their nodes only. */
+/** Mirrors GET /tasks and GET /tasks/{id}: a task is visible through the resource it acts on (docker-task-access.ts). */
 async function manageDockerTask(user: User, args: Record<string, unknown>) {
   const a = args as any;
-  if (!hasScopeBase(user.scopes, 'docker:tasks')) {
-    throw new Error('PERMISSION_DENIED: Missing required scope docker:tasks');
+  if (!hasAnyDockerTaskAccess(user.scopes)) {
+    throw new Error('PERMISSION_DENIED: Missing required scope docker:containers:view or docker:images:view');
   }
   const { DockerTaskService } = await import('@/modules/docker/docker-task.service.js');
   const taskService = container.resolve(DockerTaskService);
+  const resolve = dockerTaskResourceResolver();
   if (a.operation === 'get') {
     const task = await taskService.get(String(a.taskId));
-    if (!hasScopeForResource(user.scopes, 'docker:tasks', task.nodeId)) {
-      throw new AppError(403, 'FORBIDDEN', `Missing required scope: docker:tasks:${task.nodeId}`);
+    if (!(await canViewDockerTask(user.scopes, task, resolve))) {
+      throw new AppError(403, 'FORBIDDEN', `Missing required scope: ${dockerTaskViewScope(task)} for this task`);
     }
     return task;
   }
   if (a.operation === 'list') {
-    return taskService.list({
+    const limit =
+      typeof a.limit === 'number' && Number.isFinite(a.limit)
+        ? Math.min(Math.max(Math.trunc(a.limit), 1), 1000)
+        : undefined;
+    const allowedNodeIds = dockerTaskNodeIds(user.scopes);
+    const rows = await taskService.list({
       nodeId: typeof a.nodeId === 'string' ? a.nodeId : undefined,
       status: typeof a.status === 'string' ? a.status : undefined,
       type: typeof a.type === 'string' ? a.type : undefined,
-      limit:
-        typeof a.limit === 'number' && Number.isFinite(a.limit)
-          ? Math.min(Math.max(Math.trunc(a.limit), 1), 1000)
-          : undefined,
-      allowedNodeIds: user.scopes.includes('docker:tasks')
-        ? undefined
-        : getResourceScopedIds(user.scopes, 'docker:tasks'),
+      limit: allowedNodeIds ? undefined : limit,
+      allowedNodeIds,
     });
+    if (!allowedNodeIds) return rows;
+    const visible = await filterVisibleDockerTasks(user.scopes, rows, resolve);
+    return limit ? visible.slice(0, limit) : visible;
   }
   throw new Error(`Unsupported Docker task operation: ${String(a.operation)}`);
+}
+
+function dockerTaskResourceResolver() {
+  const resources = container.resolve(DockerAccessResourceService);
+  return (nodeId: string, name: string) => resources.resolveResourceByName(nodeId, name);
 }
 
 /**
@@ -1829,13 +1850,13 @@ async function manageDockerRuntime(context: DockerToolContext, user: User, args:
   return context.dockerService.manageRunsc(nodeId, operation);
 }
 
-/** Mirrors POST /tasks/{id}/force-cancel: docker:tasks:manage on the task node. */
+/** Mirrors POST /tasks/{id}/force-cancel: manage of the resource the task acts on. */
 async function forceCancelDockerTask(user: User, args: Record<string, unknown>) {
   const { DockerTaskService } = await import('@/modules/docker/docker-task.service.js');
   const taskService = container.resolve(DockerTaskService);
   const task = await taskService.get(String(args.taskId ?? ''));
-  if (!hasScopeForResource(user.scopes, 'docker:tasks:manage', task.nodeId)) {
-    throw new AppError(403, 'FORBIDDEN', `Missing required scope: docker:tasks:manage:${task.nodeId}`);
+  if (!(await canCancelDockerTask(user.scopes, task, dockerTaskResourceResolver()))) {
+    throw new AppError(403, 'FORBIDDEN', `Missing required scope: ${dockerTaskCancelScope(task)} for this task`);
   }
   return taskService.forceCancel(task.id);
 }

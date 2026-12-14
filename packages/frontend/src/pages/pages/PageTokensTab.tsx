@@ -28,9 +28,7 @@ import { useAuthStore } from "@/stores/auth";
 import type { PageDeployToken, PageDeployTokenCreated } from "@/types";
 
 export function PageTokensTab({ projectId }: { projectId: string }) {
-  const canManage = useAuthStore((state) =>
-    state.hasScopedAccess(`pages:tokens:manage:${projectId}`)
-  );
+  const canManage = useAuthStore((state) => state.hasScopedAccess(`pages:edit:${projectId}`));
   const [tokens, setTokens] = useState<PageDeployToken[]>([]);
   const [loading, setLoading] = useState(true);
   const initialLoading = useInitialLoading(loading);

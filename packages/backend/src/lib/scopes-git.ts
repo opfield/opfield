@@ -8,6 +8,9 @@
  * - GitHub `<connectorId>/owner/<ownerId>` (an organization or user) or `<connectorId>/repo/<repoId>`;
  * - generic Git takes the connector only.
  * Connector administration (`manage`) is unqualified or connector-level only.
+ *
+ * `integrations:git:*` covers every provider: which qualifier kinds apply is decided by the provider of the connector
+ * the qualifier names, never by the scope name. `integrations:gitlab:sandbox:clone` stays GitLab's own.
  */
 
 export const GIT_SCOPE_PROVIDERS = ['gitlab', 'github', 'git'] as const;
@@ -18,15 +21,7 @@ export type GitScopeProvider = (typeof GIT_SCOPE_PROVIDERS)[number];
  * frontend `GIT_TARGET_SCOPES` list (scope-resource-restrictions.ts).
  */
 export const GIT_REPOSITORY_SCOPABLE = [
-  'integrations:gitlab:view',
-  'integrations:gitlab:use',
-  'integrations:gitlab:repo:read',
-  'integrations:gitlab:repo:write',
   'integrations:gitlab:sandbox:clone',
-  'integrations:github:view',
-  'integrations:github:use',
-  'integrations:github:repo:read',
-  'integrations:github:repo:write',
   'integrations:git:view',
   'integrations:git:use',
   'integrations:git:repo:read',
@@ -34,11 +29,7 @@ export const GIT_REPOSITORY_SCOPABLE = [
 ] as const;
 
 /** Connector administration: unqualified, or limited to one connector. */
-export const GIT_CONNECTOR_SCOPABLE = [
-  'integrations:gitlab:manage',
-  'integrations:github:manage',
-  'integrations:git:manage',
-] as const;
+export const GIT_CONNECTOR_SCOPABLE = ['integrations:git:manage'] as const;
 
 export const GIT_SCOPABLE: readonly string[] = [...GIT_REPOSITORY_SCOPABLE, ...GIT_CONNECTOR_SCOPABLE];
 
@@ -67,15 +58,58 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PROVIDER_ID = /^[1-9][0-9]{0,19}$/;
 const QUALIFIER_KINDS = new Set<string>(['group', 'project', 'owner', 'repo']);
 
+/**
+ * The Git scope provider of a connector (`integration_connectors.provider`). A connector of any other provider takes
+ * connector qualifiers only, like a generic Git one.
+ */
+export function gitScopeProviderFor(connectorProvider: string): GitScopeProvider {
+  return (GIT_SCOPE_PROVIDERS as readonly string[]).includes(connectorProvider)
+    ? (connectorProvider as GitScopeProvider)
+    : 'git';
+}
+
 /** Whether a base scope takes Git qualifiers. */
 export function isGitScopeBase(base: string): boolean {
   return GIT_SCOPABLE_SET.has(base);
 }
 
-/** The provider of a Git base scope (`integrations:<provider>:...`), or null for any other scope. */
+/**
+ * The provider named by a Git base scope (`integrations:<provider>:...`), or null for any other scope: `gitlab` for
+ * the sandbox clone, `git` (every provider) for the rest.
+ */
 export function gitScopeProviderOf(base: string): GitScopeProvider | null {
   if (!GIT_SCOPABLE_SET.has(base)) return null;
   return base.split(':')[1] as GitScopeProvider;
+}
+
+/**
+ * The group/owner and project/repository qualifier kinds a Git scope takes on a connector of `connectorProvider`
+ * (`integration_connectors.provider`), or null when it takes the connector only. Connector administration takes the
+ * connector only; the GitLab sandbox clone takes GitLab kinds whatever the connector says.
+ */
+export function gitQualifierKinds(
+  base: string,
+  connectorProvider: GitScopeProvider
+): { container: 'group' | 'owner'; repository: 'project' | 'repo' } | null {
+  const named = gitScopeProviderOf(base);
+  if (!named || GIT_CONNECTOR_SCOPABLE_SET.has(base)) return null;
+  return GIT_TARGET_KINDS[named === 'git' ? connectorProvider : named];
+}
+
+/** The qualifier kinds a Git base scope may carry before the connector is known (input validation). */
+function acceptedQualifierKinds(base: string): Set<GitQualifierKind> {
+  const named = gitScopeProviderOf(base);
+  if (!named || GIT_CONNECTOR_SCOPABLE_SET.has(base)) return new Set();
+  if (named !== 'git') {
+    const kinds = GIT_TARGET_KINDS[named];
+    return new Set(kinds ? [kinds.container, kinds.repository] : []);
+  }
+  return new Set<GitQualifierKind>(['group', 'project', 'owner', 'repo']);
+}
+
+function expectedQualifiers(base: string): string {
+  const kinds = [...acceptedQualifierKinds(base)];
+  return ['<connectorId>', ...kinds.map((kind) => `<connectorId>/${kind}/<id>`)].join(', ');
 }
 
 /** Parse a qualifier's shape without checking which provider may use it. */
@@ -113,31 +147,34 @@ export function parseGitScopePathQualifier(qualifier: string): GitScopePathQuali
   };
 }
 
-/** Why a save-time path qualifier cannot follow a Git base scope, or null when it can. */
+/**
+ * Why a save-time path qualifier cannot follow a Git base scope, or null when it can. The save resolves the path on
+ * the named connector and checks the kind against that connector's provider.
+ */
 export function gitScopePathQualifierIssue(base: string, qualifier: string): string | null {
   const provider = gitScopeProviderOf(base);
   const parsed = parseGitScopePathQualifier(qualifier);
   if (!provider || !parsed) return 'Git scope path targets must be <connectorId>/<kind>/path/<path>';
-  const kinds = GIT_TARGET_KINDS[provider];
-  if (GIT_CONNECTOR_SCOPABLE_SET.has(base) || !kinds) return `${base} can only be restricted to a connector`;
-  if (parsed.kind !== kinds.container && parsed.kind !== kinds.repository) {
-    const container = `<connectorId>/${kinds.container}/path/<path>`;
-    return `${base} path targets must be ${container} or <connectorId>/${kinds.repository}/path/<path>`;
+  const kinds = acceptedQualifierKinds(base);
+  if (kinds.size === 0) return `${base} can only be restricted to a connector`;
+  if (!kinds.has(parsed.kind)) {
+    return `${base} path targets must be ${[...kinds].map((kind) => `<connectorId>/${kind}/path/<path>`).join(' or ')}`;
   }
   return null;
 }
 
-/** Why a qualifier cannot follow a Git base scope, or null when it can. */
+/**
+ * Why a qualifier cannot follow a Git base scope, or null when it can. The kind is checked against the connector's
+ * provider where the connector is known (saves resolve it; checks ignore a kind the connector does not have).
+ */
 export function gitScopeQualifierIssue(base: string, qualifier: string): string | null {
-  const provider = gitScopeProviderOf(base);
-  if (!provider) return `${base} is not a Git integration scope`;
+  if (!gitScopeProviderOf(base)) return `${base} is not a Git integration scope`;
   const parsed = parseGitScopeQualifier(qualifier);
-  const kinds = GIT_TARGET_KINDS[provider];
-  if (GIT_CONNECTOR_SCOPABLE_SET.has(base) || !kinds) {
+  const kinds = acceptedQualifierKinds(base);
+  if (kinds.size === 0) {
     return parsed?.kind === 'connector' ? null : `${base} can only be restricted to a connector: <connectorId>`;
   }
-  const expected = `<connectorId>, <connectorId>/${kinds.container}/<id> or <connectorId>/${kinds.repository}/<id>`;
-  if (!parsed) return `Git scope targets must be ${expected}`;
-  if (parsed.kind === 'connector' || parsed.kind === kinds.container || parsed.kind === kinds.repository) return null;
-  return `${base} targets must be ${expected}`;
+  if (!parsed) return `Git scope targets must be ${expectedQualifiers(base)}`;
+  if (parsed.kind === 'connector' || kinds.has(parsed.kind)) return null;
+  return `${base} targets must be ${expectedQualifiers(base)}`;
 }

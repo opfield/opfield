@@ -9,7 +9,7 @@ const FOLDER = '33333333-3333-4333-8333-333333333333';
 describe('scope resource references', () => {
   it('names the node for every permission a node creator receives', () => {
     const scopes = createdResourceScopes('nodes', NODE);
-    expect(scopes).toHaveLength(13);
+    expect(scopes).toHaveLength(8);
     for (const scope of scopes) expect(scopeResourceReferences(scope)).toEqual([{ kinds: ['node'], id: NODE }]);
   });
 
@@ -18,7 +18,7 @@ describe('scope resource references', () => {
     expect(scopeResourceReferences(`proxy:templates:manage:${CHILD}`)).toEqual([
       { kinds: ['proxyTemplate'], id: CHILD },
     ]);
-    expect(scopeResourceReferences(`acl:delete:${CHILD}`)).toEqual([{ kinds: ['accessList'], id: CHILD }]);
+    expect(scopeResourceReferences(`acl:edit:${CHILD}`)).toEqual([{ kinds: ['accessList'], id: CHILD }]);
     expect(scopeResourceReferences(`logs:read:${CHILD}`)).toEqual([{ kinds: ['loggingEnvironment'], id: CHILD }]);
     expect(scopeResourceReferences(`admin:groups:${CHILD}`)).toEqual([{ kinds: ['group'], id: CHILD }]);
     // Legacy creation grants name the target node.
@@ -40,6 +40,16 @@ describe('scope resource references', () => {
     ]);
     expect(scopeResourceReferences(`docker:volumes:view:${NODE}/${CHILD}`)).toEqual([{ kinds: ['node'], id: NODE }]);
     expect(scopeResourceReferences(`docker:images:view:${NODE}/sha256:abc`)).toEqual([{ kinds: ['node'], id: NODE }]);
+  });
+
+  it('judges a retired name kept for older releases by its replacement', () => {
+    expect(scopeResourceReferences(`acl:delete:${CHILD}`)).toEqual(scopeResourceReferences(`acl:edit:${CHILD}`));
+    expect(scopeResourceReferences(`nodes:rename:${NODE}`)).toEqual([{ kinds: ['node'], id: NODE }]);
+    expect(scopeResourceReferences(`docker:containers:migrate:${NODE}/${CHILD}`)).toEqual(
+      scopeResourceReferences(`docker:containers:manage:${NODE}/${CHILD}`)
+    );
+    // Without a replacement it names nothing and stays.
+    expect(scopeResourceReferences(`nodes:backups:execute:${NODE}`)).toEqual([]);
   });
 
   it('never judges unqualified, wildcard, unknown or non-ID qualifiers', () => {

@@ -16,10 +16,11 @@ describe('Scope-based permissions', () => {
   describe('hasScope', () => {
     it('keeps snapshot view and mutation rights isolated by VM', () => {
       expect(hasScope(['hosting:resources:view'], 'hosting:snapshots:view:vm')).toBe(false);
-      expect(hasScope(['hosting:snapshots:view:vm'], 'hosting:snapshots:create:vm')).toBe(false);
-      expect(hasScope(['hosting:snapshots:create:vm'], 'hosting:snapshots:view:vm')).toBe(true);
-      expect(hasScope(['hosting:snapshots:create:vm'], 'hosting:snapshots:view:other')).toBe(false);
-      expect(hasScope(['hosting:snapshots:create:vm'], 'hosting:snapshots:view')).toBe(false);
+      expect(hasScope(['hosting:snapshots:view:vm'], 'hosting:snapshots:manage:vm')).toBe(false);
+      expect(hasScope(['hosting:snapshots:manage:vm'], 'hosting:snapshots:view:vm')).toBe(true);
+      expect(hasScope(['hosting:snapshots:manage:vm'], 'hosting:snapshots:view:other')).toBe(false);
+      expect(hasScope(['hosting:snapshots:manage:vm'], 'hosting:snapshots:view')).toBe(false);
+      expect(hasScope(['hosting:snapshots:manage:vm'], 'hosting:snapshots:restore:vm')).toBe(false);
     });
     it('exact match', () => {
       expect(hasScope(['cert:read', 'cert:issue'], 'cert:issue')).toBe(true);
@@ -64,8 +65,8 @@ describe('Scope-based permissions', () => {
       expect(hasScope(['proxy:unrestricted'], 'proxy:unrestricted:host-1')).toBe(true);
       expect(hasScope(['proxy:unrestricted:host-1'], 'proxy:unrestricted:host-1')).toBe(true);
       expect(hasScope(['proxy:unrestricted:host-1'], 'proxy:unrestricted:host-2')).toBe(false);
-      expect(hasScope(['proxy:unrestricted:host-1'], 'proxy:raw:write:host-1')).toBe(false);
-      expect(hasScope(['proxy:raw:write:host-1'], 'proxy:unrestricted:host-1')).toBe(false);
+      expect(hasScope(['proxy:unrestricted:host-1'], 'proxy:advanced:host-1')).toBe(false);
+      expect(hasScope(['proxy:advanced:host-1'], 'proxy:unrestricted:host-1')).toBe(false);
       expect(hasScope(['proxy:advanced'], 'proxy:unrestricted')).toBe(false);
     });
 
@@ -82,21 +83,19 @@ describe('Scope-based permissions', () => {
       expect(hasScope(['proxy:edit'], 'proxy:view')).toBe(true);
       expect(hasScope(['databases:query:admin'], 'databases:query:read')).toBe(true);
       expect(hasScope(['inference:providers:manage'], 'inference:providers:view')).toBe(true);
-      expect(hasScope(['inference:models:manage'], 'inference:providers:view')).toBe(true);
     });
 
     it('lets every action scope in a family satisfy the family view scope', () => {
-      expect(hasScope(['proxy:delete'], 'proxy:view')).toBe(true);
+      expect(hasScope(['proxy:advanced'], 'proxy:view')).toBe(true);
       expect(hasScope(['notifications:webhooks:manage'], 'notifications:webhooks:view')).toBe(true);
       expect(hasScope(['databases:credentials:reveal'], 'databases:view')).toBe(true);
       expect(hasScope(['databases:credentials:reveal:db-1'], 'databases:view:db-1')).toBe(true);
-      expect(hasScope(['logs:schemas:delete'], 'logs:schemas:view')).toBe(true);
+      expect(hasScope(['logs:schemas:edit'], 'logs:schemas:view')).toBe(true);
       expect(hasScope(['docker:compose:manage:node-1/project-1'], 'docker:compose:view:node-1/project-1')).toBe(true);
-      expect(hasScope(['docker:tasks:manage'], 'docker:tasks')).toBe(true);
       expect(hasScope(['nodes:console:node-1'], 'nodes:details:node-1')).toBe(true);
       expect(hasScope(['pki:cert:revoke:ca-1'], 'pki:cert:view:ca-1')).toBe(true);
-      expect(hasScope(['integrations:gitlab:manage'], 'integrations:gitlab:view')).toBe(true);
-      expect(hasScope(['status-page:incidents:update'], 'status-page:view')).toBe(true);
+      expect(hasScope(['integrations:git:manage'], 'integrations:git:view')).toBe(true);
+      expect(hasScope(['status-page:incidents:manage'], 'status-page:view')).toBe(true);
     });
 
     it('never lets creation reveal existing resources', () => {
@@ -108,13 +107,12 @@ describe('Scope-based permissions', () => {
     });
 
     it('keeps actions from satisfying sibling actions, other families, or folder item visibility', () => {
-      expect(hasScope(['proxy:raw:write'], 'proxy:raw:read')).toBe(false);
-      expect(hasScope(['proxy:raw:write:host-1'], 'proxy:raw:read:host-1')).toBe(false);
+      expect(hasScope(['proxy:advanced'], 'proxy:raw:read')).toBe(false);
+      expect(hasScope(['proxy:advanced:host-1'], 'proxy:raw:read:host-1')).toBe(false);
       expect(hasScope(['proxy:templates:view'], 'proxy:view')).toBe(false);
       expect(hasScope(['pages:settings:edit'], 'pages:view')).toBe(false);
-      expect(hasScope(['proxy:folders:manage'], 'proxy:view')).toBe(false);
+      expect(hasScope(['pki:cert:folders:manage'], 'pki:cert:view')).toBe(false);
       expect(hasScope(['docker:folders:manage'], 'docker:containers:view')).toBe(false);
-      expect(hasScope(['nodes:backups:execute'], 'nodes:details')).toBe(false);
     });
 
     it('keeps write-to-read implications inside the same resource boundary', () => {
@@ -146,7 +144,7 @@ describe('Scope-based permissions', () => {
     it('matches resource-scoped variants without treating sibling scopes as matches', () => {
       expect(hasScopeBase(['proxy:edit:host-1'], 'proxy:edit')).toBe(true);
       expect(hasScopeBase(['proxy:edit:host-1'], 'proxy:view')).toBe(true);
-      expect(hasScopeBase(['proxy:raw:write:host-1'], 'proxy:raw:read')).toBe(false);
+      expect(hasScopeBase(['proxy:advanced:host-1'], 'proxy:raw:read')).toBe(false);
       expect(hasScopeBase(['proxy:unrestricted:host-1'], 'proxy:advanced')).toBe(false);
     });
   });

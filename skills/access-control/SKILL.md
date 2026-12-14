@@ -53,7 +53,7 @@ API tokens, inference tokens and OAuth grants can also carry an expiry and an IP
 ## Tokens, grants, and what MCP cannot do
 
 - `manage_api_token` and `manage_oauth_authorization` are browser-session tools for the current user's own tokens and grants, and are **not exposed over MCP**. An MCP agent cannot mint an API token or approve an OAuth client. When a user asks for a token, send them to the Console; do not look for a workaround.
-- API tokens and OAuth grants can hold every scope a user can, except user-account-only scopes: `ai:workspace:use`, `feat:ai:configure`, `ai:skills:manage`, `ai:sandbox:*`, `mcp:use`, `admin:users:impersonate`, and `integrations:gitlab:sandbox:clone`.
+- API tokens and OAuth grants can hold every scope a user can, except user-account-only scopes: `ai:workspace:use`, `feat:ai:configure`, `ai:sandbox:*`, `mcp:use`, `admin:users:impersonate`, and `integrations:gitlab:sandbox:clone`.
 - Retired scope names from before 2.11 are still accepted for two releases and rewritten to their replacements; see [retired scope names](https://docs.opfield.dev/en/identity/scopes-reference/#retired-scope-names) before trusting a name from older examples.
 
 ## Impersonation
@@ -68,4 +68,4 @@ Grant `mcp:use` to the user account, then only the resource scopes the job needs
 
 After a group or permission change, have the affected identity attempt one action that should now be allowed and one that should be denied, and confirm both. After creating a restricted grant, confirm a resource outside the restriction is genuinely invisible, not merely unlisted in one view.
 
-Scopes for this area: `admin:users`, `admin:users:folders:manage`, `admin:groups`, `admin:groups:folders:manage`, `admin:users:impersonate` (browser-only, non-delegable), and the account-level `mcp:use`. `admin:users` and `admin:groups` are OAuth manual-approval scopes. Further reading: [Users and groups](https://docs.opfield.dev/en/identity/auth-users-groups/), [Tokens and OAuth](https://docs.opfield.dev/en/identity/scopes-tokens-oauth/), [Permissions](https://docs.opfield.dev/en/concepts/permissions/).
+Scopes for this area: `admin:users` and `admin:groups` (each also manages its folders), `admin:users:impersonate` (browser-only, non-delegable), and the account-level `mcp:use`. `admin:users` and `admin:groups` are OAuth manual-approval scopes. Further reading: [Users and groups](https://docs.opfield.dev/en/identity/auth-users-groups/), [Tokens and OAuth](https://docs.opfield.dev/en/identity/scopes-tokens-oauth/), [Permissions](https://docs.opfield.dev/en/concepts/permissions/).

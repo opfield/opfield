@@ -105,7 +105,7 @@ export const INGRESS_AI_TOOLS: AIToolDefinition[] = [
         internalCertificateId: {
           type: 'string',
           description:
-            'Internal PKI TLS server certificate UUID, used directly without link_internal_cert; needs pki:cert:deploy on it or its issuing CA. sslCertificateId wins when both are set',
+            'Internal PKI TLS server certificate UUID, used directly without link_internal_cert; needs pki:cert:view on it or its issuing CA. sslCertificateId wins when both are set',
         },
         customHeaders: {
           type: 'array',
@@ -261,7 +261,7 @@ export const INGRESS_AI_TOOLS: AIToolDefinition[] = [
         sslCertificateId: { type: ['string', 'null'], description: 'SSL certificate UUID; null clears it' },
         internalCertificateId: {
           type: ['string', 'null'],
-          description: 'Internal PKI certificate UUID (needs pki:cert:deploy on it or its issuing CA); null clears it',
+          description: 'Internal PKI certificate UUID (needs pki:cert:view on it or its issuing CA); null clears it',
         },
         redirectUrl: { type: ['string', 'null'], description: 'Redirect target URL; null clears it' },
         redirectStatusCode: { type: ['number', 'null'], enum: [301, 302, 307, 308, null] },
@@ -416,7 +416,7 @@ export const INGRESS_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'Ingress',
-    requiredScope: 'proxy:folders:manage',
+    requiredScope: 'proxy:edit',
     invalidateStores: ['proxy'],
   },
   {
@@ -432,7 +432,7 @@ export const INGRESS_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'Ingress',
-    requiredScope: 'proxy:folders:manage',
+    requiredScope: 'proxy:edit',
     invalidateStores: ['proxy'],
   },
   {
@@ -447,7 +447,7 @@ export const INGRESS_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'Ingress',
-    requiredScope: 'proxy:folders:manage',
+    requiredScope: 'proxy:edit',
     invalidateStores: ['proxy'],
   },
   {
@@ -553,7 +553,7 @@ export const INGRESS_AI_TOOLS: AIToolDefinition[] = [
   {
     name: 'link_internal_cert',
     description:
-      "Import a PKI certificate as an SSL certificate so it can be used with ingress routes. This links an existing PKI certificate (from the Certificates table) into the SSL certificates pool. One of two ways to serve a PKI certificate on a route: link it here and set the returned SSL certificate id as the route's sslCertificateId, or set the PKI certificate id directly as the route's internalCertificateId without linking (the SSL store certificate wins when a route has both). Needs ssl:cert:issue on the destination and pki:cert:deploy on the PKI certificate or its issuing CA (pki:cert:export also works); the private key is never returned.",
+      "Import a PKI certificate as an SSL certificate so it can be used with ingress routes. This links an existing PKI certificate (from the Certificates table) into the SSL certificates pool. One of two ways to serve a PKI certificate on a route: link it here and set the returned SSL certificate id as the route's sslCertificateId, or set the PKI certificate id directly as the route's internalCertificateId without linking (the SSL store certificate wins when a route has both). Needs ssl:cert:issue on the destination and pki:cert:view on the PKI certificate or its issuing CA (pki:cert:export also works); the private key is never returned.",
     parameters: {
       type: 'object',
       properties: {
@@ -571,8 +571,8 @@ export const INGRESS_AI_TOOLS: AIToolDefinition[] = [
     category: 'SSL Certificates',
     requiredScope: 'ssl:cert:issue',
     // Linking copies the PKI private key into the TLS store, which hands it only to nginx, so the service also
-    // requires pki:cert:deploy (implied by pki:cert:export) on the certificate or its issuing CA.
-    requiredScopes: ['ssl:cert:issue', 'pki:cert:deploy'],
+    // requires pki:cert:view (implied by pki:cert:export) on the certificate or its issuing CA.
+    requiredScopes: ['ssl:cert:issue', 'pki:cert:view'],
     invalidateStores: ['ssl'],
   },
   {
@@ -691,7 +691,7 @@ export const INGRESS_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'Domains',
-    requiredScope: 'domains:delete',
+    requiredScope: 'domains:edit',
     invalidateStores: ['domains'],
   },
   {

@@ -199,9 +199,9 @@ export async function executeProxyTool(
       if (input.upstreamKind === 'pages') requirePageProjectAccess(user, input.pageProjectId);
       if (
         togglesRawMode(input) &&
-        !hasProxyDestinationScope(user.scopes, 'proxy:raw:write', input.folderId, destination)
+        !hasProxyDestinationScope(user.scopes, 'proxy:advanced', input.folderId, destination)
       ) {
-        throw new AppError(403, 'FORBIDDEN', 'Enabling raw mode requires proxy:raw:write scope');
+        throw new AppError(403, 'FORBIDDEN', 'Enabling raw mode requires proxy:advanced scope');
       }
       await context.proxyService.assertReferenceAccess(user.scopes, input);
       const unrestricted = hasProxyDestinationScope(user.scopes, 'proxy:unrestricted', input.folderId, destination);
@@ -247,12 +247,8 @@ export async function executeProxyTool(
           delete updateFields.folderId;
         } else {
           // Folder management is needed where the route leaves and where it lands, as in the REST update.
-          assertFolderManage(
-            user.scopes,
-            'proxy:folders:manage',
-            (existing as { folderId?: string | null }).folderId ?? null
-          );
-          assertFolderManage(user.scopes, 'proxy:folders:manage', folderId);
+          assertFolderManage(user.scopes, 'proxy:edit', (existing as { folderId?: string | null }).folderId ?? null);
+          assertFolderManage(user.scopes, 'proxy:edit', folderId);
           if (
             !hasScope(user.scopes, `proxy:edit:${routeId}`) ||
             !hasScopeForCreation(user.scopes, 'proxy:edit', folderId)
@@ -297,8 +293,8 @@ export async function executeProxyTool(
       // stored type/flag does not need the raw scopes.
       const rawToggle = togglesRawMode({ type: updateFields.type, rawConfigEnabled }, existing as RawModeState);
       if (rawToggle) {
-        if (!hasScope(user.scopes, `proxy:raw:write:${routeId}`)) {
-          throw new AppError(403, 'FORBIDDEN', 'Toggling raw mode requires proxy:raw:write scope');
+        if (!hasScope(user.scopes, `proxy:advanced:${routeId}`)) {
+          throw new AppError(403, 'FORBIDDEN', 'Toggling raw mode requires proxy:advanced scope');
         }
         if (rawConfigEnabled !== undefined) updateFields.rawConfigEnabled = rawConfigEnabled;
       }
@@ -347,7 +343,7 @@ export async function executeProxyTool(
       return { success: true };
     case 'create_route_folder': {
       const input = CreateFolderSchema.parse({ name: a.name, parentId: a.parentId });
-      assertFolderManage(user.scopes, 'proxy:folders:manage', input.parentId ?? null);
+      assertFolderManage(user.scopes, 'proxy:edit', input.parentId ?? null);
       return context.folderService.createFolder(input, user.id);
     }
     case 'move_routes_to_folder': {
@@ -355,7 +351,7 @@ export async function executeProxyTool(
       await assertFolderManageForResources(
         context.folderService,
         user.scopes,
-        'proxy:folders:manage',
+        'proxy:edit',
         input.hostIds,
         input.folderId
       );
@@ -370,7 +366,7 @@ export async function executeProxyTool(
       return context.folderService.moveHostsToFolder(input, user.id);
     }
     case 'delete_route_folder':
-      await assertFolderManageForFolder(context.folderService, user.scopes, 'proxy:folders:manage', a.folderId);
+      await assertFolderManageForFolder(context.folderService, user.scopes, 'proxy:edit', a.folderId);
       await context.folderService.deleteFolder(a.folderId, user.id);
       return { success: true };
     case 'manage_route':
@@ -412,12 +408,12 @@ async function manageRoute(context: ProxyToolContext, user: User, a: Record<stri
       proxyHostId
         ? hasScope(user.scopes, `${baseScope}:${proxyHostId}`)
         : hasProxyDestinationScope(user.scopes, baseScope, folderId, nodeId);
-    if (!holds(mode === 'raw' ? 'proxy:raw:write' : 'proxy:advanced')) {
+    if (!holds(mode === 'raw' ? 'proxy:advanced' : 'proxy:advanced')) {
       throw new AppError(
         403,
         'FORBIDDEN',
         mode === 'raw'
-          ? 'Raw config validation requires proxy:raw:write scope'
+          ? 'Raw config validation requires proxy:advanced scope'
           : 'Advanced config requires proxy:advanced scope'
       );
     }

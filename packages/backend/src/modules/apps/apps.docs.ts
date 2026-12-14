@@ -262,7 +262,7 @@ export const getAppWorkloadTaskRoute = appRoute({
   tags: TAGS,
   summary: 'Follow the recreate of an environment workload',
   description:
-    'A Docker task of a container of the environment, such as the recreate a client starts to apply pendingWorkloads (the container recreate answers its taskId): {id, type, status: pending|running|succeeded|failed, progress, error, completedAt}. The recreate has finished only when status is succeeded; failed carries the error. Needs apps:env:manage on the environment, not docker:tasks. 404 for a task of anything else.',
+    'A Docker task of a container of the environment, such as the recreate a client starts to apply pendingWorkloads (the container recreate answers its taskId): {id, type, status: pending|running|succeeded|failed, progress, error, completedAt}. The recreate has finished only when status is succeeded; failed carries the error. Needs apps:env:manage on the environment, not docker:containers:view. 404 for a task of anything else.',
   request: { params: pathParamSchema('id', 'envId', 'taskId') },
   responses: okJson(UnknownDataResponseSchema),
 });

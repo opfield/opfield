@@ -44,9 +44,7 @@ export function PageDeploymentsTab({
   projectId: string;
   previewsEnabled?: boolean;
 }) {
-  const canManage = useAuthStore((state) =>
-    state.hasScopedAccess(`pages:deployments:manage:${projectId}`)
-  );
+  const canManage = useAuthStore((state) => state.hasScopedAccess(`pages:deploy:${projectId}`));
   const [deployments, setDeployments] = useState<PageDeployment[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDeployment, setSelectedDeployment] = useState<PageDeployment | null>(null);

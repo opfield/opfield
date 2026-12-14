@@ -111,7 +111,7 @@ export function Pages() {
     nodeGrants: true,
   });
   const canViewSettings = hasScope("pages:settings:view") || hasScope("pages:settings:edit");
-  const canManageFolders = useCanManageSomeFolders("pages:folders:manage");
+  const canManageFolders = useCanManageSomeFolders("pages:edit");
   const canEdit = hasScopedAccess("pages:edit");
   const canDeployAny = hasScopedAccess("pages:deploy");
   const canDeleteAny = hasScopedAccess("pages:delete");

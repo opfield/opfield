@@ -296,7 +296,7 @@ export function DockerContainerDetail({
     hasContainerScope("docker:containers:environment") &&
     hasContainerScope("docker:containers:secrets");
   const canDelete = hasContainerScope("docker:containers:delete");
-  const canMigrate = hasContainerScope("docker:containers:migrate");
+  const canMigrate = hasContainerScope("docker:containers:manage");
   const canViewContainer = hasContainerScope("docker:containers:view");
   const canUseConsole = hasContainerScope("docker:containers:console");
   const canReadFiles = hasContainerScope("docker:containers:files:read");
@@ -304,7 +304,7 @@ export function DockerContainerDetail({
   const canUseEnvironment = hasContainerScope("docker:containers:environment");
   const canUseSecrets = hasContainerScope("docker:containers:secrets");
   const archiveCapabilities = containerArchiveCapabilities({
-    export: hasContainerScope("docker:containers:export"),
+    export: hasContainerScope("docker:containers:files:read"),
     files: canReadFiles,
     environment: canUseEnvironment,
     secrets: canUseSecrets,

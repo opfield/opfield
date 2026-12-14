@@ -179,7 +179,7 @@ export const ACCESS_LIST_AI_TOOLS: AIToolDefinition[] = [
     },
     destructive: true,
     category: 'Access Lists',
-    requiredScope: 'acl:delete',
+    requiredScope: 'acl:edit',
     invalidateStores: ['accessLists'],
   },
   {

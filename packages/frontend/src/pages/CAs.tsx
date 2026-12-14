@@ -105,7 +105,7 @@ export function CAs() {
   const totalCerts = allCAs.reduce((sum, ca) => sum + (ca.certCount || 0), 0);
   const canCreateRoot = hasScope("pki:ca:create:root");
   const canCreateIntermediate = hasScopedAccess("pki:ca:create:intermediate");
-  const canManageFolders = useCanManageSomeFolders("pki:ca:folders:manage");
+  const canManageFolders = useCanManageSomeFolders("pki:ca:edit");
 
   const caColumns: ResourceListColumn<CAListItem>[] = [
     {

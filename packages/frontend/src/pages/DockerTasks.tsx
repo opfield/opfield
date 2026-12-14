@@ -128,11 +128,21 @@ function formatDuration(start: string, end?: string): string {
 export function DockerTasks({ embedded }: { embedded?: boolean } = {}) {
   const { tasks, fetchTasks, selectedNodeId } = useDockerStore();
   const hasScope = useAuthStore((s) => s.hasScope);
+  const scopes = useAuthStore((s) => s.user?.scopes);
+  // A task is cancelled by whoever manages what it acts on: image pulls by docker:images:pull on the node, the rest
+  // by docker:containers:manage on the node or on a container there (folder grants are checked by the server).
+  const canManageOnNode = (base: string, nodeId: string) =>
+    hasScope(base) ||
+    hasScope(`${base}:${nodeId}`) ||
+    (scopes ?? []).some(
+      (scope) => scope.startsWith(`${base}:${nodeId}/`) || scope.startsWith(`${base}:folder/`)
+    );
   const canManageTask = (task: DockerTaskRow) =>
-    hasScope("docker:tasks:manage") ||
-    hasScope(`docker:tasks:manage:${task.nodeId}`) ||
-    (!!task.migration?.targetNodeId &&
-      hasScope(`docker:tasks:manage:${task.migration.targetNodeId}`));
+    task.type === "pull"
+      ? hasScope("docker:images:pull") || hasScope(`docker:images:pull:${task.nodeId}`)
+      : canManageOnNode("docker:containers:manage", task.nodeId) ||
+        (!!task.migration?.targetNodeId &&
+          canManageOnNode("docker:containers:manage", task.migration.targetNodeId));
 
   const [dockerNodes, setDockerNodes] = useState<Node[]>([]);
   const [migrations, setMigrations] = useState<DockerMigration[]>([]);

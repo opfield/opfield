@@ -280,7 +280,7 @@ export function AdminNodes() {
   const handleSearch = () => setFilters({ search: searchInput });
   const hasActiveFilters =
     filters.search !== "" || filters.status !== "all" || filters.hosting !== "all";
-  const canManageFolders = useCanManageSomeFolders("nodes:folders:manage");
+  const canManageFolders = useCanManageSomeFolders("nodes:manage");
 
   const handleDelete = useCallback(
     async (nodeId: string, hostname: string) => {
@@ -450,7 +450,7 @@ export function AdminNodes() {
           const actionsLocked = updating || node.status === "pending" || hostingBusy;
           const canLock =
             nodeSupportsServiceCreationLock(node.type) &&
-            (hasScope("nodes:lock") || hasScope(`nodes:lock:${node.id}`));
+            (hasScope("nodes:manage") || hasScope(`nodes:manage:${node.id}`));
           const canReissue =
             node.status === "pending" &&
             !binding &&

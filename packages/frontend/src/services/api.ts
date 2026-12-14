@@ -199,7 +199,7 @@ class ApiClient extends withAppsApi(
       )
     );
     add(
-      licensed("pages") && (hasGlobalAccess("pages:view") || auth.hasScope("pages:folders:manage")),
+      licensed("pages") && (hasGlobalAccess("pages:view") || auth.hasScope("pages:edit")),
       "pages-project-folders",
       cache("pages:project-folders", () => this.listPageProjectFolders())
     );
@@ -308,8 +308,7 @@ class ApiClient extends withAppsApi(
       cache("settings:status-page-proxy-templates", () => this.listStatusPageProxyTemplates())
     );
     add(
-      licensed("gitlab") &&
-        auth.hasAnyScope("integrations:gitlab:view", "integrations:gitlab:manage"),
+      licensed("gitlab") && auth.hasAnyScope("integrations:git:view", "integrations:git:manage"),
       "gitlab-integrations",
       cache("settings:gitlab-connectors", () => this.listGitLabConnectors())
     );

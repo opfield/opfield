@@ -54,7 +54,7 @@ const GIT_CONNECTOR_PROVIDERS = new Set<ConnectorProvider>(['gitlab', 'github', 
 const CONNECTOR_LIST_ACCESS: Record<ConnectorProvider, ConnectorRouteAccess> = {
   gitlab: {
     operation: 'connector.list',
-    requiredScope: ['integrations:gitlab:view', 'integrations:gitlab:manage'],
+    requiredScope: ['integrations:git:view', 'integrations:git:manage'],
     scopeTarget: 'within-connector',
   },
   cloudflare: {
@@ -63,7 +63,7 @@ const CONNECTOR_LIST_ACCESS: Record<ConnectorProvider, ConnectorRouteAccess> = {
   },
   github: {
     operation: 'connector.get',
-    requiredScope: ['integrations:github:view', 'integrations:github:manage'],
+    requiredScope: ['integrations:git:view', 'integrations:git:manage'],
     scopeTarget: 'within-connector',
   },
   git: {
@@ -81,12 +81,12 @@ const CONNECTOR_LIST_ACCESS: Record<ConnectorProvider, ConnectorRouteAccess> = {
  * session-only too, and no sync below reads or writes them.
  */
 const CONNECTOR_SYNC_ACCESS: Record<ConnectorProvider, ConnectorRouteAccess> = {
-  gitlab: { operation: 'connector.sync', requiredScope: 'integrations:gitlab:manage' },
+  gitlab: { operation: 'connector.sync', requiredScope: 'integrations:git:manage' },
   cloudflare: {
     operation: 'connector.sync',
-    requiredScope: ['integrations:cloudflare:sync', 'integrations:cloudflare:manage'],
+    requiredScope: ['integrations:cloudflare:view', 'integrations:cloudflare:manage'],
   },
-  github: { operation: 'connector.post', requiredScope: 'integrations:github:manage' },
+  github: { operation: 'connector.post', requiredScope: 'integrations:git:manage' },
   git: { operation: 'connector.post', requiredScope: 'integrations:git:manage' },
   // The SSH "sync" route authenticates to the host with the stored credential; it has no sync scope.
   ssh: { operation: 'connector.post', requiredScope: 'integrations:ssh:manage' },
@@ -328,9 +328,9 @@ function visibleGitConnectors<T extends { id: string; allowlistEntries: unknown[
   provider: 'github' | 'git',
   rows: T[]
 ): T[] {
-  const visibility = gitConnectorVisibility(user.scopes, provider);
+  const visibility = gitConnectorVisibility(user.scopes);
   return rows.flatMap((row) => {
-    const access = visibility(row.id);
+    const access = visibility(row.id, provider);
     if (!access.visible) return [];
     return [access.full ? row : { ...row, allowlistEntries: [] }];
   });
@@ -362,7 +362,7 @@ function canListConnectorProvider(user: User, provider: ConnectorProvider): bool
   const scopes = typeof requiredScope === 'string' ? [requiredScope] : requiredScope;
   return scopes.some((scope) =>
     holdsConnectorOperationScope(
-      { actor: { scopes: user.scopes, accountScopes: user.accountScopes }, connectorId: null, scopeTarget },
+      { actor: { scopes: user.scopes, accountScopes: user.accountScopes }, provider, connectorId: null, scopeTarget },
       scope
     )
   );
@@ -402,12 +402,12 @@ async function listProviderConnectors(
   enabled: boolean | undefined
 ) {
   const visible = GIT_CONNECTOR_PROVIDERS.has(provider)
-    ? gitConnectorVisibility(user.scopes, provider as 'gitlab' | 'github' | 'git')
+    ? gitConnectorVisibility(user.scopes)
     : () => ({ visible: true, full: true });
   switch (provider) {
     case 'gitlab':
       return (await service.listGitLabConnectors({ enabled }))
-        .filter((row) => visible(row.id).visible)
+        .filter((row) => visible(row.id, provider).visible)
         .map((row) => compactConnector(provider, row));
     case 'cloudflare':
       return (await service.listCloudflareConnectors({ enabled })).map((row) => ({
@@ -504,11 +504,11 @@ type ConnectorOperation =
   | 'scope_target_resolve';
 
 /** GET /:provider/:connectorId/scope-targets and /scope-targets/resolve: the Git scope picker. */
-const SCOPE_TARGET_ACCESS = (provider: 'gitlab' | 'github'): ConnectorRouteAccess => ({
+const SCOPE_TARGET_ACCESS: ConnectorRouteAccess = {
   operation: 'connector.scope_targets',
-  requiredScope: `integrations:${provider}:view`,
+  requiredScope: 'integrations:git:view',
   scopeTarget: 'within-connector',
-});
+};
 
 /**
  * Route access for manage_integration_connector, per provider and operation,
@@ -517,28 +517,28 @@ const SCOPE_TARGET_ACCESS = (provider: 'gitlab' | 'github'): ConnectorRouteAcces
  */
 const CONNECTOR_MANAGE_ACCESS: Record<ConnectorProvider, Partial<Record<ConnectorOperation, ConnectorRouteAccess>>> = {
   gitlab: {
-    get: { operation: 'connector.get', requiredScope: ['integrations:gitlab:view', 'integrations:gitlab:manage'] },
-    update: { operation: 'connector.update', requiredScope: 'integrations:gitlab:manage' },
-    delete: { operation: 'connector.delete', requiredScope: 'integrations:gitlab:manage' },
-    test: { operation: 'connector.test', requiredScope: 'integrations:gitlab:manage' },
-    preview_test: { operation: 'connector.preview_test', requiredScope: 'integrations:gitlab:manage' },
-    rotate_token: { operation: 'connector.token.rotate', requiredScope: 'integrations:gitlab:manage' },
+    get: { operation: 'connector.get', requiredScope: ['integrations:git:view', 'integrations:git:manage'] },
+    update: { operation: 'connector.update', requiredScope: 'integrations:git:manage' },
+    delete: { operation: 'connector.delete', requiredScope: 'integrations:git:manage' },
+    test: { operation: 'connector.test', requiredScope: 'integrations:git:manage' },
+    preview_test: { operation: 'connector.preview_test', requiredScope: 'integrations:git:manage' },
+    rotate_token: { operation: 'connector.token.rotate', requiredScope: 'integrations:git:manage' },
     capabilities: {
       operation: 'connector.capabilities.get',
-      requiredScope: ['integrations:gitlab:view', 'integrations:gitlab:manage'],
+      requiredScope: ['integrations:git:view', 'integrations:git:manage'],
     },
-    allowlist_search: { operation: 'connector.allowlist.search', requiredScope: 'integrations:gitlab:manage' },
-    allowlist_options: { operation: 'connector.allowlist.options', requiredScope: 'integrations:gitlab:manage' },
+    allowlist_search: { operation: 'connector.allowlist.search', requiredScope: 'integrations:git:manage' },
+    allowlist_options: { operation: 'connector.allowlist.options', requiredScope: 'integrations:git:manage' },
     allowlist_refresh: {
       operation: 'connector.allowlist.options.refresh',
-      requiredScope: 'integrations:gitlab:manage',
+      requiredScope: 'integrations:git:manage',
     },
     allowlist_preview_search: {
       operation: 'connector.allowlist.preview_search',
-      requiredScope: 'integrations:gitlab:manage',
+      requiredScope: 'integrations:git:manage',
     },
-    scope_target_search: SCOPE_TARGET_ACCESS('gitlab'),
-    scope_target_resolve: SCOPE_TARGET_ACCESS('gitlab'),
+    scope_target_search: SCOPE_TARGET_ACCESS,
+    scope_target_resolve: SCOPE_TARGET_ACCESS,
   },
   cloudflare: {
     get: {
@@ -556,20 +556,20 @@ const CONNECTOR_MANAGE_ACCESS: Record<ConnectorProvider, Partial<Record<Connecto
     },
   },
   github: {
-    update: { operation: 'connector.patch', requiredScope: 'integrations:github:manage' },
-    delete: { operation: 'connector.delete', requiredScope: 'integrations:github:manage' },
-    test: { operation: 'connector.post', requiredScope: 'integrations:github:manage' },
-    preview_test: { operation: 'connector.post', requiredScope: 'integrations:github:manage' },
+    update: { operation: 'connector.patch', requiredScope: 'integrations:git:manage' },
+    delete: { operation: 'connector.delete', requiredScope: 'integrations:git:manage' },
+    test: { operation: 'connector.post', requiredScope: 'integrations:git:manage' },
+    preview_test: { operation: 'connector.post', requiredScope: 'integrations:git:manage' },
     // The GitHub OAuth (device flow) connector setup: /github/oauth and /github/oauth/sessions[/:id].
     oauth_availability: {
       operation: 'connector.get',
-      requiredScope: ['integrations:github:view', 'integrations:github:manage'],
+      requiredScope: ['integrations:git:view', 'integrations:git:manage'],
     },
-    oauth_start: { operation: 'connector.post', requiredScope: 'integrations:github:manage' },
-    oauth_status: { operation: 'connector.get', requiredScope: 'integrations:github:manage' },
-    oauth_cancel: { operation: 'connector.delete', requiredScope: 'integrations:github:manage' },
-    scope_target_search: SCOPE_TARGET_ACCESS('github'),
-    scope_target_resolve: SCOPE_TARGET_ACCESS('github'),
+    oauth_start: { operation: 'connector.post', requiredScope: 'integrations:git:manage' },
+    oauth_status: { operation: 'connector.get', requiredScope: 'integrations:git:manage' },
+    oauth_cancel: { operation: 'connector.delete', requiredScope: 'integrations:git:manage' },
+    scope_target_search: SCOPE_TARGET_ACCESS,
+    scope_target_resolve: SCOPE_TARGET_ACCESS,
   },
   git: {
     update: { operation: 'connector.patch', requiredScope: 'integrations:git:manage' },

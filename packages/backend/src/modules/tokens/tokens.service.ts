@@ -6,7 +6,7 @@ import type { DrizzleClient } from '@/db/client.js';
 import { apiTokens } from '@/db/schema/index.js';
 import { expandFolderScopes } from '@/lib/folder-scopes.js';
 import { createChildLogger } from '@/lib/logger.js';
-import { boundScopes, hasScope as permissionHasScope, withDelegableCleanupAdditions } from '@/lib/permissions.js';
+import { boundScopes, hasScope as permissionHasScope } from '@/lib/permissions.js';
 import { canonicalizeInboundScopes, canonicalizeScopes, isApiTokenScope } from '@/lib/scopes.js';
 import {
   isClientIpAllowed,
@@ -68,23 +68,22 @@ function hashToken(raw: string): string {
 }
 
 /**
- * Turn client-supplied token scopes into the stored set: retired names are rewritten, and a new token
- * also receives the migration 0200 additions its owner can delegate, unless the client asks for exactly
- * its scopes (the token dialog does). A list that ends up empty (only removed scopes) is rejected rather
- * than minting a token without scopes.
+ * Turn client-supplied token scopes into the stored set: retired names are rewritten (qualifiers preserved) and
+ * nothing is added. A list that ends up empty (only removed scopes) is rejected rather than minting a token without
+ * scopes. `exact` is accepted for older clients and changes nothing.
  */
 export function resolveRequestedTokenScopes(
   requested: readonly string[],
-  ownerScopes: readonly string[],
-  purpose: 'create' | 'update',
-  { exact = false }: { exact?: boolean } = {}
+  _ownerScopes: readonly string[],
+  _purpose: 'create' | 'update',
+  _options: { exact?: boolean } = {}
 ): string[] {
   const canonical = canonicalizeInboundScopes(requested);
   // An empty list is a registry-only token (CreateTokenSchema requires registry access then).
   if (canonical.length === 0 && requested.length > 0) {
     throw new AppError(400, 'INVALID_SCOPE', 'None of the requested scopes exist any more');
   }
-  return purpose === 'create' && !exact ? withDelegableCleanupAdditions(canonical, ownerScopes) : canonical;
+  return canonical;
 }
 
 /**

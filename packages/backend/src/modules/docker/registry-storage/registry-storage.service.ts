@@ -392,8 +392,12 @@ export class DockerRegistryStorageService {
   ): Promise<RegistryS3Settings> {
     let base: Partial<RegistryS3Settings> = {};
     if (input.connectionId) {
-      if (!hasScopeForResource(scopes, 'storage:credentials:use', input.connectionId)) {
-        throw new AppError(403, 'FORBIDDEN', 'Using this storage connection needs storage:credentials:use on it');
+      // The registry writes images there: writing objects to it, or revealing its saved credentials.
+      if (
+        !hasScopeForResource(scopes, 'storage:objects:write', input.connectionId) &&
+        !hasScopeForResource(scopes, 'storage:credentials:reveal', input.connectionId)
+      ) {
+        throw new AppError(403, 'FORBIDDEN', 'Using this storage connection needs storage:objects:write on it');
       }
       const objectStorage = this.deps.objectStorage?.();
       if (!objectStorage) throw new AppError(404, 'NOT_FOUND', 'Storage connections are unavailable');
