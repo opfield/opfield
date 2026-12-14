@@ -292,6 +292,15 @@ export class NginxCertificateDistributionService {
     return referenceForHost(host);
   }
 
+  /**
+   * Whether the node's daemon reported TLS distribution v2, whatever its stored status: the reconnect resync of a
+   * connected node asks this, so a status write racing its registration never renders legacy paths for a v2 daemon.
+   */
+  async reportsDistribution(nodeId: string): Promise<boolean> {
+    const node = await this.getNode(nodeId);
+    return node?.type === 'nginx' && nodeHasDistributionCapability(node.capabilities);
+  }
+
   async supportsNode(nodeId: string | null): Promise<boolean> {
     const resolvedNodeId = await this.nodeDispatch.resolveNodeId(nodeId);
     const node = await this.getNode(resolvedNodeId);
@@ -1262,7 +1271,14 @@ export class NginxCertificateDistributionService {
 
   private async assertNodeSupportsDistribution(nodeId: string, asset: AssetRow): Promise<void> {
     const node = await this.getNode(nodeId);
-    if (node?.type === 'nginx' && node.status === 'online' && nodeHasDistributionCapability(node.capabilities)) return;
+    const capable = node?.type === 'nginx' && nodeHasDistributionCapability(node.capabilities);
+    // A connected daemon takes the bundle even while a status write that raced its registration still reads offline.
+    if (capable && (node.status === 'online' || this.nodeDispatch.isNodeConnected(nodeId))) return;
+    if (capable) {
+      // A daemon that reported the capability and is away (it dropped again while its reconnect resync ran) needs no
+      // update: its next reconnect applies the route.
+      throw new AppError(409, 'NODE_NOT_CONNECTED', `Node ${nodeId} is not connected`);
+    }
     await this.markReplica(asset, nodeId, {
       status: 'daemon_update_required',
       lastError: 'The selected Nginx daemon does not support TLS certificate distribution v2',
