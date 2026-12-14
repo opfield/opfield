@@ -267,5 +267,6 @@ Host security stays with you:
 - A root compromise of a managed host can access that daemon's local certificate and whatever the host itself can access.
 - Losing `PKI_MASTER_KEY` means encrypted PKI and private key material cannot be decrypted.
 - The production Docker socket mount is an intentional product requirement, not an accidental exposure. It makes the Opfield app and Docker host one trust domain, so Opfield must run on isolated infrastructure.
+- AI sandbox workspaces on the Opfield host have soft limits, not a filesystem quota: no file a sandbox writes can grow past its workspace reservation, a sandbox whose workspace passes its reservation (or 200,000 files) is stopped usually within a second while the disk grows and within 5 seconds in any case, and a new sandbox starts only while the disk, with the space every running sandbox may still use, stays under 80%.
 
 Every infrastructure control plane has these boundaries. Opfield makes them explicit and keeps access narrow, observable, and PKI-backed.
