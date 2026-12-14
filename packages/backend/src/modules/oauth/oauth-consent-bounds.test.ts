@@ -1,19 +1,45 @@
 import 'reflect-metadata';
 import '@/db/schema/index.js';
 import { describe, expect, it, vi } from 'vitest';
+import { hostingResources, integrationConnectors, proxyHosts } from '@/db/schema/index.js';
+import { expandFolderScopes } from '@/lib/folder-scopes.js';
 import type { User } from '@/types.js';
 import { OAuthService } from './oauth.service.js';
 
-const folders = vi.hoisted(() => ({ expand: vi.fn(async (_db: unknown, scopes: readonly string[]) => [...scopes]) }));
-vi.mock('@/lib/folder-scopes.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/folder-scopes.js')>()),
-  expandFolderScopes: folders.expand,
-}));
+// The real resolution of folder, node and account grants; one test replaces it for a folder tree.
+vi.mock('@/lib/folder-scopes.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/folder-scopes.js')>();
+  return { ...original, expandFolderScopes: vi.fn(original.expandFolderScopes) };
+});
+const expand = vi.mocked(expandFolderScopes);
 
 const PUBLIC_URL = 'https://opfield.example.com';
 const ROUTE = '0b6f4f1e-6a55-4a3c-9a43-2f3d1c0e8a11';
 const FOLDER = '5d1c3a2b-8f7e-4c6d-9b0a-1e2f3a4b5c6d';
 const SUBFOLDER = '7e2d4b3c-9a8f-4d7e-8c1b-2f3a4b5c6d7e';
+const NODE = '3a9c1e5f-2b4d-4e6a-8c0b-9d1e2f3a4b5c';
+const ROUTE_ON_NODE = '4b0d2f6a-3c5e-4f7b-9d1c-0e2f3a4b5c6d';
+const ACCOUNT = '6c1e3a7b-4d6f-4a8c-8e2d-1f3a4b5c6d7e';
+const VM_IN_ACCOUNT = '8d2f4b8c-5e7a-4b9d-9f3e-2a4b5c6d7e8f';
+const VM_ELSEWHERE = '9e3a5c9d-6f8b-4cae-8a4f-3b5c6d7e8f9a';
+
+/** What the node and account lookups find: one route on NODE, one VM in ACCOUNT and one in another account. */
+function rowsOf(table: unknown) {
+  if (table === proxyHosts) return [{ id: ROUTE_ON_NODE }];
+  if (table === integrationConnectors) {
+    return [
+      { id: ACCOUNT, provider: 'proxmox' },
+      { id: 'other-account', provider: 'proxmox' },
+    ];
+  }
+  if (table === hostingResources) {
+    return [
+      { id: VM_IN_ACCOUNT, connectorId: ACCOUNT },
+      { id: VM_ELSEWHERE, connectorId: 'other-account' },
+    ];
+  }
+  return [];
+}
 
 /** A consent request: what the client asked for, decided by an account holding `userScopes`. */
 function setup(requestedScopes: string[], userScopes: string[]) {
@@ -44,6 +70,7 @@ function setup(requestedScopes: string[], userScopes: string[]) {
       },
     }),
     update: () => ({ set: () => ({ where: async () => undefined }) }),
+    select: () => ({ from: (table: unknown) => ({ where: async () => rowsOf(table) }) }),
   };
   const cache = {
     get: vi.fn(async () => structuredClone(pending)),
@@ -107,11 +134,55 @@ describe('OAuth consent bounds', () => {
   });
 
   it('approves a subfolder of a requested folder, resolving the folder grant as the account would', async () => {
-    folders.expand.mockImplementationOnce(async (_db, scopes) => [...scopes, `proxy:view:folder/${SUBFOLDER}`]);
+    expand.mockImplementationOnce(async (_db, scopes) => [...scopes, `proxy:view:folder/${SUBFOLDER}`]);
     const { approve, inserted } = setup([`proxy:view:folder/${FOLDER}`], [`proxy:view:folder/${FOLDER}`]);
     await approve([`proxy:view:folder/${SUBFOLDER}`]);
-    expect(folders.expand).toHaveBeenCalledWith(expect.anything(), [`proxy:view:folder/${FOLDER}`]);
+    expect(expand).toHaveBeenCalledWith(expect.anything(), [`proxy:view:folder/${FOLDER}`]);
     expect(inserted[0]?.scopes).toEqual([`proxy:view:folder/${SUBFOLDER}`]);
+  });
+
+  it('approves a resource on a requested node or in a requested hosting account, with no folder grant', async () => {
+    const requested = [
+      `proxy:view:node/${NODE}`,
+      `docker:containers:view:node/${NODE}`,
+      `hosting:resources:view:account/${ACCOUNT}`,
+    ];
+    const { approve, inserted } = setup(requested, requested);
+    await approve([
+      `proxy:view:${ROUTE_ON_NODE}`,
+      `docker:containers:view:${NODE}/web`,
+      `hosting:resources:view:${VM_IN_ACCOUNT}`,
+    ]);
+    expect(inserted[0]?.scopes).toEqual(
+      expect.arrayContaining([
+        `proxy:view:${ROUTE_ON_NODE}`,
+        `docker:containers:view:${NODE}/web`,
+        `hosting:resources:view:${VM_IN_ACCOUNT}`,
+      ])
+    );
+  });
+
+  it('refuses beyond a requested node or hosting account', async () => {
+    const requested = [`proxy:view:node/${NODE}`, `hosting:resources:view:account/${ACCOUNT}`];
+    const { approve, inserted } = setup(requested, requested);
+    for (const wider of [
+      'proxy:view',
+      `proxy:view:${ROUTE}`,
+      `docker:containers:view:${NODE}/web`,
+      'hosting:resources:view',
+      `hosting:resources:view:${VM_ELSEWHERE}`,
+    ]) {
+      await expect(approve([wider]), wider).rejects.toMatchObject({ statusCode: 403 });
+    }
+    expect(inserted).toHaveLength(0);
+  });
+
+  it('narrows a broad request to the node the account holds the scope on, never beyond it', async () => {
+    const { approve, inserted } = setup(['proxy:view'], [`proxy:view:node/${NODE}`]);
+    await expect(approve(['proxy:view'])).rejects.toMatchObject({ statusCode: 403 });
+    await expect(approve([`proxy:view:${ROUTE}`])).rejects.toMatchObject({ statusCode: 403 });
+    await approve([`proxy:view:${ROUTE_ON_NODE}`]);
+    expect(inserted[0]?.scopes).toEqual([`proxy:view:${ROUTE_ON_NODE}`]);
   });
 
   it('keeps high-risk scopes out unless selected, and grants a selected one only within the request', async () => {
