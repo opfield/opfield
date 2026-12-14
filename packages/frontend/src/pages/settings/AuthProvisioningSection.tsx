@@ -972,6 +972,13 @@ export function AuthProvisioningSection({
                   </>
                 )}
               </p>
+              {!settings.oidcRequireVerifiedEmail && (
+                <p className="text-xs text-warning-text mt-1">
+                  While this is off, the first person to sign in with a pre-created user's email
+                  takes over that account. Only leave it off if your provider does not let users set
+                  their own email.
+                </p>
+              )}
             </div>
             <Switch
               checked={settings.oidcRequireVerifiedEmail}
