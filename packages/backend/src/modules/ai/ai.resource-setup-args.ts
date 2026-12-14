@@ -16,7 +16,7 @@ export function ensureResourceScope(user: User, scope: string, resourceId: strin
 
 export function ensureAnyScopeBase(user: User, scopes: string[]) {
   if (!scopes.some((scope) => hasScopeBase(user.scopes, scope))) {
-    throw new AppError(403, 'FORBIDDEN', `Missing one of required scopes: ${scopes.join(', ')}`);
+    throw new AppError(403, 'FORBIDDEN', `Missing one of required scopes: ${[...new Set(scopes)].join(', ')}`);
   }
 }
 

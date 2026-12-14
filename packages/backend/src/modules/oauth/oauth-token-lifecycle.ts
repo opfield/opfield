@@ -3,7 +3,12 @@ import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm';
 import type { DrizzleClient } from '@/db/client.js';
 import { oauthAccessTokens, oauthClients, oauthRefreshTokens } from '@/db/schema/index.js';
 import { expandFolderScopes } from '@/lib/folder-scopes.js';
-import { canonicalizeInboundScopes, canonicalizeScopes, isValidInboundScope } from '@/lib/scopes.js';
+import {
+  canonicalizeInboundScopes,
+  canonicalizeScopes,
+  isValidInboundScope,
+  replaceRetiredScopes,
+} from '@/lib/scopes.js';
 import { isClientIpAllowed, isTokenExpired, type TokenRequestContext } from '@/lib/token-limits.js';
 import { TOKEN_PREFIXES } from '@/lib/token-prefixes.js';
 import { AppError } from '@/middleware/error-handler.js';
@@ -100,6 +105,10 @@ function grantTokenExpired(token: { expiresAt: Date | null; grantExpiresAt: Date
   return isTokenExpired(token.expiresAt, now) || isTokenExpired(token.grantExpiresAt, now);
 }
 
+/** Refresh of a grant left holding only names whose v2.14 target needs new consent. */
+export const REAUTHORIZE_GRANT_MESSAGE =
+  'This authorization holds no permission the client may use until it is authorized again. If your account has the permission it needs, authorize this OAuth client again to grant it.';
+
 export class OAuthTokenLifecycle {
   constructor(private readonly deps: OAuthTokenLifecycleDeps) {}
 
@@ -142,7 +151,12 @@ export class OAuthTokenLifecycle {
     const resource = existing.resource ?? this.deps.getApiResourceUrl();
     this.deps.assertResourceAllowed(user, resource);
     const scopes = this.deps.grantScopes(user, resource, existing.scopes);
-    if (scopes.length === 0) throw new AppError(400, 'INVALID_GRANT', 'User can no longer grant these scopes');
+    if (scopes.length === 0) {
+      if (this.grantsOnNewConsent(user, resource, existing.scopes)) {
+        throw new AppError(400, 'INVALID_GRANT', REAUTHORIZE_GRANT_MESSAGE);
+      }
+      throw new AppError(400, 'INVALID_GRANT', 'User can no longer grant these scopes');
+    }
 
     const issued = await this.deps.db
       .transaction(async (tx) => {
@@ -297,7 +311,16 @@ export class OAuthTokenLifecycle {
     // Expand the grant's own folder and node targets before bounding by the owner's expanded scopes, and
     // never expand afterwards: a grant can never reach resources its owner cannot.
     const scopes = this.deps.grantScopes(user, resource, await expandFolderScopes(this.deps.db, token.scopes));
-    if (scopes.length === 0) return null;
+    // A grant left holding only names whose v2.14 target needs new consent stays valid: every request is refused
+    // with a hint to authorize the client again (needsConsent), instead of the token looking revoked.
+    const needsConsent =
+      scopes.length === 0 &&
+      this.grantsOnNewConsent(
+        user,
+        resource,
+        await expandFolderScopes(this.deps.db, replaceRetiredScopes(token.scopes))
+      );
+    if (scopes.length === 0 && !needsConsent) return null;
 
     this.deps.db
       .update(oauthAccessTokens)
@@ -313,7 +336,13 @@ export class OAuthTokenLifecycle {
       tokenId: token.id,
       tokenPrefix: token.tokenPrefix,
       clientId: token.clientId,
+      needsConsent,
     };
+  }
+
+  /** Whether the stored grant, converted in full, would grant this user something: consenting again would help. */
+  private grantsOnNewConsent(user: User, resource: string, storedScopes: string[]): boolean {
+    return this.deps.grantScopes(user, resource, replaceRetiredScopes(storedScopes)).length > 0;
   }
 
   async revokeToken(rawToken: string, clientId?: string): Promise<void> {

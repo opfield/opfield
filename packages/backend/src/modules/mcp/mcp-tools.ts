@@ -7,6 +7,7 @@ import {
 import { container } from '@/container.js';
 import { withLimitedAccessGuidance } from '@/lib/access-denied.js';
 import { accessSummaryDatabase } from '@/lib/access-summary-resolver.js';
+import { hasScope } from '@/lib/permissions.js';
 import { deniedNodeTargetText, nodeDirectoryFor } from '@/modules/ai/ai.node-target-guidance.js';
 import { AIService } from '@/modules/ai/ai.service.js';
 import { redactArgsForAudit } from '@/modules/ai/ai.service.tool-helpers.js';
@@ -616,8 +617,14 @@ export function registerMcpToolHandlers(server: McpAuthContext['server'], auth: 
         );
         if (guided.includes('get_my_access')) return toolError(guided);
       }
-      // A tool the OAuth client was not given: re-authorizing it can grant what the account holds.
-      if (tool && eligible && !visible && auth.authType === 'oauth') {
+      // A tool the OAuth client was not given while the account may use it: authorizing the client again grants it.
+      if (
+        tool &&
+        eligible &&
+        !visible &&
+        auth.authType === 'oauth' &&
+        hasAIToolVisibilityScope(accountScopes(user), tool)
+      ) {
         return toolError(`${denied}. ${MCP_REAUTHORIZE_HINT}`);
       }
       return toolError(denied);
@@ -633,7 +640,7 @@ export function registerMcpToolHandlers(server: McpAuthContext['server'], auth: 
         clientId: auth.clientId,
       });
     const idempotencyKey = idempotency?.ok ? idempotency.key : undefined;
-    if (!idempotencyKey) return executionResult(await execute());
+    if (!idempotencyKey) return executionResult(await execute(), auth, user);
 
     const outcome = await runMcpToolIdempotently(
       { auth, user, toolName, key: idempotencyKey, args: validation.arguments },
@@ -646,13 +653,36 @@ export function registerMcpToolHandlers(server: McpAuthContext['server'], auth: 
         ? toolResult(outcome.result, { idempotencyReplayed: true })
         : toolError(MCP_IDEMPOTENCY_WITHHELD_ERROR);
     }
-    return executionResult(outcome.execution);
+    return executionResult(outcome.execution, auth, user);
   });
 }
 
-function executionResult(result: ToolExecutionResult): CallToolResult {
+function accountScopes(user: User): string[] {
+  return user.accountScopes ?? user.scopes;
+}
+
+/** The scopes a refusal names: `Missing required scope: a`, `... scope: one of a, b`, `Missing one of required scopes: a, b`. */
+const MISSING_SCOPES = /Missing (?:one of )?required scopes?: (?:one of )?(.+?)\.?$/;
+
+/**
+ * A tool refusal for a scope the OAuth client was not given but the account holds, with the re-authorize hint:
+ * consenting again is what helps there. Other refusals are returned as they are.
+ */
+export function withMcpReauthorizeHint(
+  message: string,
+  auth: Pick<McpAuthContext, 'authType' | 'scopes'>,
+  user: User
+): string {
+  if (auth.authType !== 'oauth' || message.includes(MCP_REAUTHORIZE_HINT)) return message;
+  const named = MISSING_SCOPES.exec(message.split('\n')[0]!)?.[1]?.split(/,\s*/) ?? [];
+  const helps = named.some((scope) => hasScope(accountScopes(user), scope) && !hasScope(auth.scopes, scope));
+  if (!helps) return message;
+  return `${message}${/[.!?]\s*$/.test(message) ? ' ' : '. '}${MCP_REAUTHORIZE_HINT}`;
+}
+
+function executionResult(result: ToolExecutionResult, auth: McpAuthContext, user: User): CallToolResult {
   if (result.error) {
-    return toolError(result.error);
+    return toolError(withMcpReauthorizeHint(result.error, auth, user));
   }
 
   return toolResult(result.result);

@@ -148,6 +148,20 @@ describe('errorHandler missing scope for an OAuth client', () => {
     });
   });
 
+  it('gives the hint to an OAuth client left without any permission', async () => {
+    const app = new Hono<AppEnv>();
+    app.onError(errorHandler);
+    app.get('/nodes', (c) => {
+      c.set('effectiveScopes', []);
+      c.set('authType', 'oauth-token');
+      throw new HTTPException(403, { message: 'Missing required scope: nodes:details' });
+    });
+    expect(await (await app.request('/nodes')).json()).toEqual({
+      code: 'PERMISSION_DENIED',
+      message: `Missing required scope: nodes:details. ${OAUTH_REAUTHORIZE_HINT}`,
+    });
+  });
+
   it('keeps the message for an API token', async () => {
     const res = await appMissingScope('api-token').request('/nodes/n1', { method: 'PATCH' });
     expect(await res.json()).toEqual({ code: 'PERMISSION_DENIED', message: 'Missing required scope: nodes:manage' });

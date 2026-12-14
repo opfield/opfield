@@ -6,6 +6,10 @@ import { getClientIpForContext } from '@/lib/request-ip.js';
 import { assertDemoRequestAllowed } from '@/modules/demo/demo-mode.js';
 import { OAuthService } from '@/modules/oauth/oauth.service.js';
 import type { AppEnv } from '@/types.js';
+import { MCP_REAUTHORIZE_HINT } from './mcp-tools.js';
+
+/** An MCP session opened with a grant left without permissions by the v2.14 merge. */
+export const MCP_EMPTY_GRANT_MESSAGE = `This MCP token holds no permission the client may use until it is authorized again. ${MCP_REAUTHORIZE_HINT}`;
 
 function bearerToken(header: string | undefined): string | null {
   if (!header?.startsWith('Bearer ')) return null;
@@ -46,6 +50,13 @@ export const mcpAuthMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
       throw new HTTPException(401, { message: 'Invalid OAuth access token' });
     }
     if (result.scopes.length === 0) {
+      if (result.needsConsent) {
+        // The grant holds only names whose v2.14 target needs new consent. Every MCP client authorizes again on a
+        // 401 with invalid_token (a 403 insufficient_scope is retried only by newer ones); its refresh is refused
+        // with the same hint, so it goes on to a new consent.
+        challenge('invalid_token', MCP_EMPTY_GRANT_MESSAGE);
+        throw new HTTPException(401, { message: MCP_EMPTY_GRANT_MESSAGE });
+      }
       throw new HTTPException(403, { message: 'MCP requires at least one effective OAuth token scope' });
     }
     if (!hasScope(result.user.scopes, 'mcp:use')) {

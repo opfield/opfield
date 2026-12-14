@@ -375,7 +375,9 @@ export function requireAnyScopeBase(...scopeBases: string[]): MiddlewareHandler<
   return async (c, next) => {
     const scopes = c.get('effectiveScopes');
     if (!scopes || !scopeBases.some((scopeBase) => hasScopeBase(scopes, scopeBase))) {
-      throw new HTTPException(403, { message: `Missing required scope: one of ${scopeBases.join(', ')}` });
+      throw new HTTPException(403, {
+        message: `Missing required scope: one of ${[...new Set(scopeBases)].join(', ')}`,
+      });
     }
     await next();
   };
@@ -389,7 +391,9 @@ export function requireAnyScope(...requiredScopes: string[]): MiddlewareHandler<
   return async (c, next) => {
     const scopes = c.get('effectiveScopes');
     if (!scopes || !requiredScopes.some((s) => TokensService.hasScope(scopes, s))) {
-      throw new HTTPException(403, { message: `Missing required scope: one of ${requiredScopes.join(', ')}` });
+      throw new HTTPException(403, {
+        message: `Missing required scope: one of ${[...new Set(requiredScopes)].join(', ')}`,
+      });
     }
     await next();
   };
