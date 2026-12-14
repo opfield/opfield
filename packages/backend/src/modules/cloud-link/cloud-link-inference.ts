@@ -113,6 +113,22 @@ function directWorkspaceSettings(baseUrl: string, apiKey: string, model: CloudIn
   };
 }
 
+/**
+ * AI Workspace already runs on a provider an administrator chose (not the add-on's endpoint or one of its models): the
+ * add-on publishes its models and keeps its state, but leaves AI Workspace as it is.
+ */
+function workspaceHasOwnProvider(
+  stored: StoredCloudInference,
+  config: { providerType: string; providerUrl: string; opfieldInferenceModel?: string }
+): boolean {
+  if (workspaceOnCloudEndpoint(stored, config)) return false;
+  if (config.providerType === 'opfield_inference') {
+    const model = config.opfieldInferenceModel?.trim() ?? '';
+    return model !== '' && !stored.models.some((candidate) => candidate.publicId === model);
+  }
+  return config.providerUrl.trim() !== '';
+}
+
 function answerOf(stored: StoredCloudInference | null): CloudInferenceAnswer {
   if (!stored) return { state: 'removed' };
   return { state: stored.state, ...(stored.state === 'failed' && stored.error ? { error: stored.error } : {}) };
@@ -168,6 +184,12 @@ export class CloudInference {
   private async coreInstalled(): Promise<boolean> {
     const status = await container.resolve(InferenceCoreRuntimeService).getStatus();
     return status.installed !== null;
+  }
+
+  /** Whether the add-on is on here now (inference-cloud may update it without remote management). */
+  async enabled(): Promise<boolean> {
+    const stored = await readStoredCloudInference(this.db).catch(() => null);
+    return stored?.enabled === true;
   }
 
   /** inference-cloud: stores what the account asks for (idempotent) and answers the state reached within ~9 s. */
@@ -345,11 +367,15 @@ export class CloudInference {
     if (!model) throw new Error('The add-on has no models');
     await this.requireListed(baseUrl, apiKey, model.publicId);
     const workspace = container.resolve(AISettingsService);
+    const config = await workspace.getConfig();
     if (!workspaceAppliedOf(stored)) {
+      if (workspaceHasOwnProvider(stored, config)) {
+        logger.info('Opfield AI leaves AI Workspace on the provider an administrator set');
+        return null;
+      }
       await workspace.updateConfig({ enabled: true, ...directWorkspaceSettings(baseUrl, apiKey, model) });
       return baseUrl;
     }
-    const config = await workspace.getConfig();
     if (!workspaceOnCloudEndpoint(stored, config)) return stored.workspaceBaseUrl ?? null;
     if (!stored.models.some((candidate) => candidate.publicId === config.model)) {
       await workspace.updateConfig(directWorkspaceSettings(baseUrl, apiKey, model));
@@ -378,6 +404,10 @@ export class CloudInference {
   private async switchWorkspaceToCore(stored: StoredCloudInference): Promise<void> {
     const workspace = container.resolve(AISettingsService);
     const config = await workspace.getConfig();
+    if (workspaceHasOwnProvider(stored, config)) {
+      logger.info('Opfield AI leaves AI Workspace on the provider an administrator set');
+      return;
+    }
     await workspace.updateConfig({
       enabled: true,
       providerType: 'opfield_inference',

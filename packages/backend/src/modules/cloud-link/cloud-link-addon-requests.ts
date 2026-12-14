@@ -5,6 +5,7 @@ import {
   type CloudLinkProbe,
   type CloudRequest,
   NOT_MANAGED_BY_CLOUD,
+  REMOTE_MANAGEMENT_OFF,
 } from './cloud-link.types.js';
 
 /** Kinds the account sends for its add-ons (inference-cloud to any linked installation, the others to a managed one); idempotent desired-state requests. */
@@ -62,7 +63,10 @@ function invalid(id: string, code: string, error: string): CloudAnswer {
   return { id, ok: false, code, error };
 }
 
-/** Answers an add-on kind; only a managed installation takes them, except inference-cloud (any linked one). Never throws. */
+/**
+ * Answers an add-on kind; only a managed installation takes them, except inference-cloud: any linked one may turn it
+ * off, and turning it on needs remote management (or a managed installation). Never throws.
+ */
 export async function answerAddonRequest(
   probe: CloudLinkProbe,
   request: CloudRequest,
@@ -128,6 +132,11 @@ export async function answerAddonRequest(
       }
       const secret = typeof apiKey === 'string' ? apiKey : undefined;
       if (!enabled) return answerInferenceCloud(probe, request.id, { enabled: false });
+      // Turning the add-on on makes the account's endpoint the assistant's model: a managed installation, or one whose
+      // administrator allowed remote management. An add-on already on keeps taking its key and model updates.
+      if (!(await access.privilegedAllowed()) && !(await probe.inferenceCloudEnabled())) {
+        return { id: request.id, ok: false, ...REMOTE_MANAGEMENT_OFF };
+      }
       if (typeof baseUrl !== 'string' || !isHttpsUrl(baseUrl)) {
         return invalid(request.id, 'INVALID_INFERENCE_CLOUD', 'params.baseUrl is the https URL of the endpoint');
       }

@@ -69,6 +69,7 @@ describe('cloud link', () => {
       publicAlias: async () => ({ domain: null, state: 'none' }),
       mailConfig: async () => ({ transport: 'smtp' }),
       inferenceCloud: async () => ({ state: 'removed' }),
+      inferenceCloudEnabled: async () => false,
     };
 
     const request = parseCloudRequest(

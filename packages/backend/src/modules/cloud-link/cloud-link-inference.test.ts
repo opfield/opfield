@@ -13,6 +13,7 @@ import { EventBusService } from '@/services/event-bus.service.js';
 import type { CloudLinkAccess, CloudLinkProbe } from './cloud-link.types.js';
 import { answerAddonRequest } from './cloud-link-addon-requests.js';
 import { CloudInference, type CloudInferenceInput } from './cloud-link-inference.js';
+import { answerCloudRequest } from './cloud-link-requests.js';
 
 let stored: StoredCloudInference | null = null;
 
@@ -172,6 +173,66 @@ describe('inference-cloud gate', () => {
   });
 });
 
+describe('turning the add-on on', () => {
+  const request = (id: string) => ({ id, type: 'inference-cloud', params: { enabled: true } });
+  const probeWith = (alreadyOn: boolean) => {
+    const inferenceCloud = vi.fn(async () => ({ state: 'ready' as const }));
+    const probe = { inferenceCloud, inferenceCloudEnabled: async () => alreadyOn } as unknown as CloudLinkProbe;
+    return { probe, inferenceCloud };
+  };
+  const params = { enabled: true, baseUrl: BASE_URL, apiKey: KEY, models: [swift] };
+
+  it('refuses it without remote management and changes nothing', async () => {
+    const access: CloudLinkAccess = { privilegedAllowed: async () => false, managedByCloud: async () => false };
+    const { probe, inferenceCloud } = probeWith(false);
+    await expect(answerAddonRequest(probe, request('a'), access)).resolves.toEqual({
+      id: 'a',
+      ok: false,
+      code: 'REMOTE_MANAGEMENT_OFF',
+      error: 'Remote management is off on this installation',
+    });
+    await expect(
+      answerCloudRequest(probe, { id: 'b', type: 'inference-cloud', params }, access)
+    ).resolves.toMatchObject({ id: 'b', ok: false, code: 'REMOTE_MANAGEMENT_OFF' });
+    expect(inferenceCloud).not.toHaveBeenCalled();
+  });
+
+  it('takes it with remote management or on a managed installation', async () => {
+    for (const access of [
+      { privilegedAllowed: async () => true, managedByCloud: async () => false },
+      { privilegedAllowed: async () => true, managedByCloud: async () => true },
+    ] satisfies CloudLinkAccess[]) {
+      const { probe, inferenceCloud } = probeWith(false);
+      await expect(answerAddonRequest(probe, { id: 'c', type: 'inference-cloud', params }, access)).resolves.toEqual({
+        id: 'c',
+        ok: true,
+        data: { state: 'ready' },
+      });
+      expect(inferenceCloud).toHaveBeenCalledWith(expect.objectContaining({ enabled: true, baseUrl: BASE_URL }));
+    }
+  });
+
+  it('keeps taking key and model updates for an add-on that is already on', async () => {
+    const access: CloudLinkAccess = { privilegedAllowed: async () => false, managedByCloud: async () => false };
+    const { probe, inferenceCloud } = probeWith(true);
+    await expect(answerAddonRequest(probe, { id: 'd', type: 'inference-cloud', params }, access)).resolves.toEqual({
+      id: 'd',
+      ok: true,
+      data: { state: 'ready' },
+    });
+    expect(inferenceCloud).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads whether the add-on is on from its stored state', async () => {
+    const inference = new CloudInference(fakeDb([]));
+    await expect(inference.enabled()).resolves.toBe(false);
+    await inference.apply(enabled());
+    await expect(inference.enabled()).resolves.toBe(true);
+    await inference.apply({ enabled: false });
+    await expect(inference.enabled()).resolves.toBe(false);
+  });
+});
+
 describe('CloudInference direct mode (no inference core)', () => {
   it('sets up AI Workspace on the endpoint and never installs the core', async () => {
     const answer = await new CloudInference(fakeDb([])).apply(enabled());
@@ -229,6 +290,18 @@ describe('CloudInference direct mode (no inference core)', () => {
     expect(updates).toEqual([]);
   });
 
+  it('leaves AI Workspace on a provider an administrator set', async () => {
+    workspace = { ...workspace, enabled: true, providerUrl: 'https://api.example.com/v1', model: 'gpt-x' };
+    const inference = new CloudInference(fakeDb([]));
+    await expect(inference.apply(enabled())).resolves.toEqual({ state: 'ready' });
+    expect(updates).toEqual([]);
+    expect(workspace).toMatchObject({ providerUrl: 'https://api.example.com/v1', model: 'gpt-x' });
+    expect(stored).toMatchObject({ mode: 'direct', workspaceApplied: true, workspaceBaseUrl: null });
+
+    await inference.apply(enabled('sk-cloud-secret-2'));
+    expect(updates).toEqual([]);
+  });
+
   it('takes the key out of AI Workspace and turns it off when the add-on ends', async () => {
     const inference = new CloudInference(fakeDb([]));
     await inference.apply(enabled());
@@ -257,6 +330,15 @@ describe('CloudInference core mode', () => {
     await inference.apply(enabled('sk-cloud-secret-2'));
     expect(updates).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('publishes the models but leaves AI Workspace on a model an administrator chose', async () => {
+    workspace = { ...workspace, enabled: true, providerType: 'opfield_inference', opfieldInferenceModel: 'local-a' };
+    const inference = new CloudInference(fakeDb([]));
+    await expect(inference.apply(enabled())).resolves.toEqual({ state: 'ready' });
+    expect(updates).toEqual([]);
+    expect(workspace).toMatchObject({ providerType: 'opfield_inference', opfieldInferenceModel: 'local-a' });
+    expect(stored).toMatchObject({ mode: 'core', workspaceApplied: true });
   });
 
   const disableAfterReady = async (workspaceModel?: string) => {

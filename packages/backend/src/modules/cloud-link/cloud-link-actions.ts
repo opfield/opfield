@@ -152,6 +152,10 @@ export function createCloudLinkActions(): CloudLinkActions {
       return container.resolve(CloudInference).apply(input);
     },
 
+    async inferenceCloudEnabled() {
+      return container.resolve(CloudInference).enabled();
+    },
+
     // Mirrors POST /api/system/update (Settings → Update now).
     async update(version) {
       const updateService = container.resolve(UpdateService);

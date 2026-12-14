@@ -330,10 +330,13 @@ export interface CloudLinkActions {
   /** mail-config (managed only): the cloud email the account set up, or none; answers the transport in use. */
   mailConfig(input: CloudMailConfigInput): Promise<{ transport: 'cloud' | 'smtp' }>;
   /**
-   * inference-cloud (any linked installation): the Opfield AI add-on, or none. Answers within ~9 s with the state
+   * inference-cloud (any linked installation may turn it off; turning it on needs remote management or a managed
+   * installation): the Opfield AI add-on, or none. Answers within ~9 s with the state
    * reached; slower work continues behind it and the account asks again.
    */
   inferenceCloud(input: CloudInferenceInput): Promise<CloudInferenceAnswer>;
+  /** Whether the Opfield AI add-on is on here now (turned on earlier); a new turning on needs remote management. */
+  inferenceCloudEnabled(): Promise<boolean>;
 }
 
 /** Request kinds that only read; identical successful reads share one audit entry. Actions never do. */
