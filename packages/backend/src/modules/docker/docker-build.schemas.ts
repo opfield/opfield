@@ -267,7 +267,14 @@ export const DockerBuildListQuerySchema = z.object({
   search: z.string().max(500).optional(),
   /** Builds of the Git source of this container on `nodeId`, a container its first build has not created included. */
   containerName: z.string().min(1).max(255).optional(),
-  nodeId: z.string().uuid().optional(),
+  /** Builds whose target (container, deployment, Compose or Pages project) is on this node; with containerName, its node. */
+  nodeId: z
+    .string()
+    .uuid()
+    .optional()
+    .describe(
+      'Builds whose target (container, deployment, Compose project or Pages project) is on this node; with containerName, the node of that container.'
+    ),
   cursor: z.string().max(500).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });

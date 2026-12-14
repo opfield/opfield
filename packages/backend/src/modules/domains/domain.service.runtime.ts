@@ -127,6 +127,7 @@ export abstract class DomainsServiceRuntime {
         hostname: nodes.hostname,
         displayName: nodes.displayName,
         appearanceColor: nodes.appearanceColor,
+        status: nodes.status,
         serviceAddresses: nodes.serviceAddresses,
         serviceAddress: nodes.serviceAddress,
         secondaryServiceAddress: nodes.secondaryServiceAddress,
@@ -187,6 +188,7 @@ export abstract class DomainsServiceRuntime {
         hostname: nodes.hostname,
         displayName: nodes.displayName,
         appearanceColor: nodes.appearanceColor,
+        status: nodes.status,
       })
       .from(nodes)
       .where(eq(nodes.id, nodeId))

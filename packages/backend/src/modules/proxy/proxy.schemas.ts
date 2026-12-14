@@ -432,7 +432,7 @@ export const ProxyHostListQuerySchema = z.object({
   type: z.enum(['proxy', 'redirect', '404', 'raw']).optional(),
   enabled: z.preprocess(queryFlag, z.boolean().optional()),
   healthStatus: z.enum(['online', 'offline', 'degraded', 'unknown', 'disabled']).optional(),
-  search: z.string().max(255).optional(),
+  search: z.string().max(255).optional().describe('Text in a domain name or in the route slug (its name in links).'),
   /** Routes served by this nginx node, including the routes of its ingress groups. */
   nodeId: z.string().uuid().optional(),
   ingressGroupId: z.string().uuid().optional(),

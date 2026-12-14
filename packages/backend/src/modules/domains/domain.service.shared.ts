@@ -34,6 +34,8 @@ export interface EligibleNginxNode {
   hostname: string;
   displayName: string | null;
   appearanceColor: string | null;
+  /** Connection state of the node: online, offline, pending or error. */
+  status?: string;
   effectiveAddress: string;
   effectiveAddresses?: string[];
 }
@@ -46,6 +48,7 @@ export interface NginxNodeOptions {
     hostname: string;
     displayName: string | null;
     appearanceColor: string | null;
+    status?: string;
   }>;
   totalNginxNodes: number;
   unconfiguredNginxNodes: number;

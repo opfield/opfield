@@ -60,8 +60,9 @@ export abstract class ProxyServiceListing extends ProxyServiceSecureLinks {
       );
     }
     if (query.search) {
-      // Search across domain names (cast jsonb to text for ilike)
-      conditions.push(ilike(sql`${proxyHosts.domainNames}::text`, `%${escapeLike(query.search)}%`));
+      // Search across domain names (cast jsonb to text for ilike) and the route's slug, its name in links.
+      const pattern = `%${escapeLike(query.search)}%`;
+      conditions.push(or(ilike(sql`${proxyHosts.domainNames}::text`, pattern), ilike(proxyHosts.slug, pattern))!);
     }
     if (query.nodeId) {
       // Routes the node serves, including the routes of its ingress groups.

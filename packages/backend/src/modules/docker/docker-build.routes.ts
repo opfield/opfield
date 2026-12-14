@@ -123,6 +123,8 @@ export function registerDockerBuildRoutes(router: OpenAPIHono<AppEnv>) {
         const kept = new Set(await filterBuildsByApp(rows, appFilter));
         for (const build of rows) {
           lastScanned = build;
+          // `nodeId` keeps the builds whose target runs on that node, as list_docker_builds does.
+          if (query.nodeId && build.target.nodeId !== query.nodeId) continue;
           if (kept.has(build) && (await canAccessBuild(scopes, 'view', build))) visible.push(build);
           if (visible.length > query.limit) break;
         }
