@@ -1,4 +1,8 @@
-import { type AIContextCompactionTrigger, RUN_LANGUAGE_LOCK_MESSAGE } from './ai.service.runtime-helpers.js';
+import {
+  type AIContextCompactionTrigger,
+  COMPACT_LIFECYCLE_PREFIX,
+  RUN_LANGUAGE_LOCK_MESSAGE,
+} from './ai.service.runtime-helpers.js';
 import { safeStringify } from './ai.service.tool-helpers.js';
 import { redactToolArgs } from './ai.service-helpers.js';
 import type { ChatMessage } from './ai.types.js';
@@ -103,9 +107,21 @@ export function orderLatestToolRoundResults(messages: Record<string, unknown>[])
 export function providerMessageToClientMessage(message: Record<string, unknown>): ChatMessage | null {
   const role = message.role;
   if (role === 'system') {
-    return message.content === RUN_LANGUAGE_LOCK_MESSAGE
-      ? { role: 'system', content: RUN_LANGUAGE_LOCK_MESSAGE, hiddenSystemEvent: true }
-      : null;
+    if (message.content === RUN_LANGUAGE_LOCK_MESSAGE) {
+      return { role: 'system', content: RUN_LANGUAGE_LOCK_MESSAGE, hiddenSystemEvent: true };
+    }
+    // A compaction marker stays in the context: the summary replaces the older messages, and whether they held
+    // outsider-written text is read from it.
+    if (typeof message.content === 'string' && message.content.startsWith(COMPACT_LIFECYCLE_PREFIX)) {
+      return {
+        role: 'system',
+        content: message.content,
+        hiddenSystemEvent: true,
+        lifecycleEvent: { type: 'context_compacted' },
+        compactMarker: true,
+      };
+    }
+    return null;
   }
   if (role !== 'user' && role !== 'assistant' && role !== 'tool') return null;
   const content = message.content;

@@ -70,7 +70,12 @@ export interface AIContextCompactionResult {
   reconstructedTokens?: number;
   targetTokens?: number;
   targetAchieved?: boolean;
+  /** The compacted messages held outsider-written text (see contextHoldsOutsiderWrittenContent). */
+  outsiderContentRead?: boolean;
 }
+
+/** The first words of a compaction marker's content (compactLifecycleContent); a provider message is told by them. */
+export const COMPACT_LIFECYCLE_PREFIX = 'Context compaction occurred (';
 
 export const SEND_COMMENT_TOOL_NAME = 'send_comment';
 export const TOOL_COMMENT_REQUIRED_MESSAGE =

@@ -10,6 +10,7 @@ import { AIServiceLifecycleTools } from './ai.service.lifecycle-tools.js';
 import type { AIContextCompactionResult, AIContextCompactionTrigger } from './ai.service.runtime-helpers.js';
 import { clampIntegerValue, inferDiscoveredToolsetsFromMessages, mergeToolsets } from './ai.service.tool-helpers.js';
 import type { ChatMessage, PageContext } from './ai.types.js';
+import { contextHoldsOutsiderWrittenContent } from './ai-approval-policy.js';
 import {
   assertProviderInputWithinLimits,
   estimateProviderMessagesTokens,
@@ -173,6 +174,9 @@ export class AIServiceCompaction extends AIServiceLifecycleTools {
       reconstructedTokens,
       targetTokens,
       targetAchieved: reconstructedTokens <= targetTokens,
+      // The summary may repeat outsider-written text of the messages it replaces: the context keeps counting as
+      // holding it, as before the compaction.
+      outsiderContentRead: contextHoldsOutsiderWrittenContent(selection.source),
     };
   }
 

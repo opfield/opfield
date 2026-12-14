@@ -13,7 +13,9 @@ import { createChildLogger } from '@/lib/logger.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { User } from '@/types.js';
 import type { AIContextCompactionResult } from './ai.service.js';
+import { COMPACT_LIFECYCLE_PREFIX } from './ai.service.runtime-helpers.js';
 import type { AIResourceReference, ChatMessage, WSServerMessage } from './ai.types.js';
+import { COMPACTED_OUTSIDER_CONTENT_NOTICE } from './ai-approval-policy.js';
 import { formatAIResourceMarker } from './ai-resource-references.js';
 import { redactOneTimeSecretToolResult } from './ai-secret-result-redaction.js';
 export const logger = createChildLogger('AI-Run-Executor');
@@ -180,8 +182,9 @@ export function compactedRuntimeMessages(messages: ChatMessage[], result: AICont
 
 export function compactLifecycleContent(result: AIContextCompactionResult): string {
   return [
-    `Context compaction occurred (${result.trigger}).`,
+    `${COMPACT_LIFECYCLE_PREFIX}${result.trigger}).`,
     'The summary below is lossy. If an exact older detail is needed, use search_compacted_history rather than guessing.',
+    ...(result.outsiderContentRead ? [COMPACTED_OUTSIDER_CONTENT_NOTICE] : []),
     '',
     'Compacted summary:',
     result.summary,
