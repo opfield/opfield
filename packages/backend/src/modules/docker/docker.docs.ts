@@ -389,6 +389,8 @@ export const updateContainerEnvRoute = appRoute({
   path: '/nodes/{nodeId}/containers/{containerId}/env',
   tags: ['Docker Containers'],
   summary: 'Update container environment',
+  description:
+    'Needs docker:containers:environment. Setting a variable that a loader or language runtime reads to load other code (LD_PRELOAD, NODE_OPTIONS, JAVA_TOOL_OPTIONS, BASH_ENV, PYTHONPATH and the like) to a new value also needs docker:containers:console; any change on a container with host bind mounts also needs docker:containers:mounts. Saving an unchanged value needs neither.',
   request: { params: containerParams, ...jsonBody(EnvUpdateSchema) },
   responses: okJson(UnknownDataResponseSchema),
 });

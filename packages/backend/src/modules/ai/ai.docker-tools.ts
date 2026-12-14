@@ -68,6 +68,7 @@ import {
 } from '@/modules/docker/docker-container-lifecycle-operations.js';
 import {
   deploymentDeployRequiredScopes,
+  deploymentEnvChangeRequiredScopes,
   deploymentUpdateRequiredScopes,
 } from '@/modules/docker/docker-container-scope-requirements.js';
 import {
@@ -391,6 +392,17 @@ export async function executeDockerTool(
         deploymentDeployRequiredScopes({ ...requested, env: requested.env ?? removeEnv })
       );
       const input = await deployInputWithMergedEnv(service, a.nodeId, a.deploymentId, requested, removeEnv);
+      if (input.env !== undefined) {
+        // The merged env against the saved one: loader variables and binds (deploymentEnvChangeRequiredScopes).
+        const saved = await service.get(a.nodeId, a.deploymentId);
+        ensureDeploymentChangeAccess(
+          context,
+          user,
+          a.nodeId,
+          a.deploymentId,
+          deploymentEnvChangeRequiredScopes(input.env, saved)
+        );
+      }
       const data = await service.deploy(a.nodeId, a.deploymentId, input, user.id, 'manual', user.scopes);
       return { success: true, message: 'Deployment rollout started', data: presentDeployment(user, a, data) };
     }

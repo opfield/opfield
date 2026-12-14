@@ -1,3 +1,5 @@
+import { normalizeMountDefinitionsFromInspect } from './docker-socket-mount.guard.js';
+
 const RECREATE_EXECUTION_FIELDS = ['image', 'entrypoint', 'command', 'user', 'runtimeProfile'] as const;
 
 /**
@@ -28,6 +30,124 @@ export function containerUpdateChangesImage(config: { tag?: unknown }): boolean 
 export const CONTAINER_ENV_CHANGE_SCOPES = ['docker:containers:environment'] as const;
 
 /**
+ * Variables the dynamic loader, a shell or a language runtime reads at start to load or run other code. Setting one
+ * changes what the container executes, as a console session can, so it needs docker:containers:console as well.
+ */
+const EXECUTION_ENV_KEYS = new Set([
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'JAVA_TOOL_OPTIONS',
+  '_JAVA_OPTIONS',
+  'JDK_JAVA_OPTIONS',
+  'BASH_ENV',
+  'ENV',
+  'SHELLOPTS',
+  'BASHOPTS',
+  'PS4',
+  'PROMPT_COMMAND',
+  'PYTHONPATH',
+  'PYTHONHOME',
+  'PYTHONSTARTUP',
+  'PYTHONINSPECT',
+  'PYTHONUSERBASE',
+  'PYTHONWARNINGS',
+  'PERL5OPT',
+  'PERL5LIB',
+  'PERLLIB',
+  'PERL5DB',
+  'RUBYOPT',
+  'RUBYLIB',
+  'PHPRC',
+  'PHP_INI_SCAN_DIR',
+  'DOTNET_STARTUP_HOOKS',
+  'DOTNET_ADDITIONAL_DEPS',
+  'GCONV_PATH',
+  'GLIBC_TUNABLES',
+  'LUA_INIT',
+  'LUA_PATH',
+  'LUA_CPATH',
+  'ERL_FLAGS',
+  'ERL_AFLAGS',
+  'ERL_ZFLAGS',
+  'ELIXIR_ERL_OPTIONS',
+]);
+const EXECUTION_ENV_PREFIXES = ['LD_', 'DYLD_', 'BASH_FUNC_', 'CORECLR_', 'COR_PROFILER', 'LUA_INIT_'];
+
+/** Whether the loader or a runtime in the container reads this variable to load or run other code. */
+export function isExecutionEnvKey(key: string): boolean {
+  return EXECUTION_ENV_KEYS.has(key) || EXECUTION_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+/**
+ * Scopes an environment change needs beyond docker:containers:environment, given the values the workload has now.
+ * Only keys the change sets to a new value count, so saving the full list back with an existing loader variable in it
+ * needs nothing more. A loader or interpreter variable needs docker:containers:console; any change on a workload with
+ * host bind mounts needs docker:containers:mounts, as other code run against those binds does. `replace` means the
+ * change is the whole environment (keys left out are removed).
+ */
+export function envChangeRequiredScopes(
+  current: Record<string, string>,
+  change: { env?: Record<string, string>; removeEnv?: readonly string[] },
+  options: { hostBinds: boolean; replace?: boolean }
+): string[] {
+  const next = change.env ?? {};
+  const setKeys = Object.keys(next).filter((key) => !Object.hasOwn(current, key) || current[key] !== next[key]);
+  const removedKeys = (change.removeEnv ?? []).filter((key) => Object.hasOwn(current, key));
+  if (options.replace && change.env !== undefined) {
+    removedKeys.push(...Object.keys(current).filter((key) => !Object.hasOwn(next, key)));
+  }
+  const required: string[] = [];
+  if (setKeys.some(isExecutionEnvKey)) required.push('docker:containers:console');
+  if (options.hostBinds && (setKeys.length > 0 || removedKeys.length > 0)) required.push('docker:containers:mounts');
+  return required;
+}
+
+/**
+ * envChangeRequiredScopes for an env change of a created container (PUT .../env, an update with env), against the
+ * env the container shows and the host binds it runs with.
+ */
+export async function containerEnvChangeRequiredScopes(
+  reader: {
+    getContainerEnv(nodeId: string, containerId: string): Promise<unknown>;
+    inspectContainer(nodeId: string, containerId: string): Promise<unknown>;
+  },
+  nodeId: string,
+  containerId: string,
+  change: { env?: Record<string, string>; removeEnv?: readonly string[] }
+): Promise<string[]> {
+  if (change.env === undefined && change.removeEnv === undefined) return [];
+  const [shown, inspect] = await Promise.all([
+    reader.getContainerEnv(nodeId, containerId),
+    reader.inspectContainer(nodeId, containerId),
+  ]);
+  const current: Record<string, string> = {};
+  for (const entry of Array.isArray(shown) ? shown.map(String) : []) {
+    const separator = entry.indexOf('=');
+    if (separator === -1) current[entry] = '';
+    else current[entry.slice(0, separator)] = entry.slice(separator + 1);
+  }
+  const hostBinds = normalizeMountDefinitionsFromInspect(
+    inspect as Parameters<typeof normalizeMountDefinitionsFromInspect>[0]
+  ).some((definition) => definition.type === 'bind');
+  return envChangeRequiredScopes(current, change, { hostBinds });
+}
+
+/** envChangeRequiredScopes for a deployment, whose requested env replaces the saved one. */
+export function deploymentEnvChangeRequiredScopes(
+  nextEnv: Record<string, string> | undefined,
+  saved: { desiredConfig: object }
+): string[] {
+  if (nextEnv === undefined) return [];
+  const savedConfig = saved.desiredConfig as { env?: Record<string, string> | null; mounts?: unknown };
+  const hostBinds =
+    Array.isArray(savedConfig.mounts) &&
+    savedConfig.mounts.some(
+      (mount) => typeof mount?.hostPath === 'string' && (mount.hostPath as string).trim().length > 0
+    );
+  return envChangeRequiredScopes(savedConfig.env ?? {}, { env: nextEnv }, { hostBinds, replace: true });
+}
+
+/**
  * Scopes a container update (pull + redeploy) needs on the container. A new tag runs other code with the container's
  * env and secrets, like a recreate with a new image; the container's own edit authorizes pulling it, as creating the
  * container authorizes its first pull. An env-only update is an env change; a plain redeploy stays on edit.
@@ -53,9 +173,16 @@ const DEPLOYMENT_EXECUTION_SCOPES = [
  * needs the scopes of a container recreate with a new image; the deployment's own scopes authorize pulling it.
  * Replacing the env needs environment.
  */
-export function deploymentDeployRequiredScopes(input: { image?: unknown; tag?: unknown; env?: unknown }): string[] {
-  if (input.image !== undefined || input.tag !== undefined) return [...DEPLOYMENT_EXECUTION_SCOPES];
-  return input.env !== undefined ? ['docker:containers:environment'] : [];
+export function deploymentDeployRequiredScopes(
+  input: { image?: unknown; tag?: unknown; env?: unknown },
+  saved?: { desiredConfig: object }
+): string[] {
+  const envScopes =
+    saved && input.env !== undefined && typeof input.env === 'object' && input.env !== null
+      ? deploymentEnvChangeRequiredScopes(input.env as Record<string, string>, saved)
+      : [];
+  if (input.image !== undefined || input.tag !== undefined) return [...DEPLOYMENT_EXECUTION_SCOPES, ...envScopes];
+  return input.env !== undefined ? ['docker:containers:environment', ...envScopes] : [];
 }
 
 /**
@@ -72,7 +199,11 @@ export function deploymentUpdateRequiredScopes(
   const savedValues = saved.desiredConfig as Record<string, unknown>;
   const changed = (key: string) =>
     nextValues[key] !== undefined && !sameDesiredValue(key, nextValues[key], savedValues[key]);
-  if (DEPLOYMENT_EXECUTION_FIELDS.some(changed)) return [...DEPLOYMENT_EXECUTION_SCOPES];
+  // Loader variables and env changes on a deployment with host binds: see envChangeRequiredScopes.
+  const envScopes = changed('env')
+    ? deploymentEnvChangeRequiredScopes(nextValues.env as Record<string, string> | undefined, saved)
+    : [];
+  if (DEPLOYMENT_EXECUTION_FIELDS.some(changed)) return [...DEPLOYMENT_EXECUTION_SCOPES, ...envScopes];
   if (!changed('env')) return ['docker:containers:edit'];
   const envOnly =
     input.name === undefined &&
@@ -80,7 +211,9 @@ export function deploymentUpdateRequiredScopes(
     input.health === undefined &&
     input.drainSeconds === undefined &&
     Object.keys(nextValues).every((key) => key === 'env' || !changed(key));
-  return envOnly ? ['docker:containers:environment'] : ['docker:containers:edit', 'docker:containers:environment'];
+  return envOnly
+    ? ['docker:containers:environment', ...envScopes]
+    : ['docker:containers:edit', 'docker:containers:environment', ...envScopes];
 }
 
 function sameDesiredValue(key: string, next: unknown, saved: unknown): boolean {

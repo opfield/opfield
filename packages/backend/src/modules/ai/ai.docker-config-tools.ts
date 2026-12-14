@@ -15,7 +15,12 @@ import {
 } from '@/modules/docker/docker.schemas.js';
 import type { DockerManagementService } from '@/modules/docker/docker.service.js';
 import { dockerScopedNodeIds } from '@/modules/docker/docker-access-resource.service.js';
+import {
+  containerEnvChangeRequiredScopes,
+  envChangeRequiredScopes,
+} from '@/modules/docker/docker-container-scope-requirements.js';
 import { isDockerDeploymentManaged } from '@/modules/docker/docker-deployment-labels.js';
+import { envListToMap } from '@/modules/docker/docker-env-operations.js';
 import { inspectUserContainer } from '@/modules/docker/docker-internal-containers.js';
 import { withNodeLossAnswer } from '@/modules/docker/docker-node-loss.js';
 import {
@@ -166,6 +171,11 @@ export async function manageDockerContainerConfigTool(
         'docker:containers:environment',
         await authorizationResourceId('docker:containers:environment')
       );
+      // As the env route: loader variables need console (a pending container has no binds yet).
+      const current = envListToMap((await getPendingContainerEnv(nodeId, pending.containerName)).data);
+      for (const scope of envChangeRequiredScopes(current, input, { hostBinds: false })) {
+        ensureToolScopeForResource(user, scope, await authorizationResourceId(scope));
+      }
       return updatePendingContainerEnv(nodeId, pending.containerName, input.env, input.removeEnv, user.id);
     }
     // The scope check reads the container from the node too: a node lost there is answered the same way.
@@ -177,6 +187,10 @@ export async function manageDockerContainerConfigTool(
           'docker:containers:environment',
           await authorizationResourceId('docker:containers:environment')
         );
+        // As the env route: loader variables need console, a change on a container with host binds mounts.
+        for (const scope of await containerEnvChangeRequiredScopes(context.dockerService, nodeId, containerId, input)) {
+          ensureToolScopeForResource(user, scope, await authorizationResourceId(scope));
+        }
         // Same guard as the env route: Compose-managed containers change through their project.
         await assertComposeChildMutationAllowed(nodeId, containerId);
         return context.dockerService.updateContainerEnv(nodeId, containerId, input.env, input.removeEnv, user.id);

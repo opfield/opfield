@@ -365,6 +365,11 @@ export function registerDockerDeploymentRoutes(router: OpenAPIHono<AppEnv>) {
       const scopes = c.get('effectiveScopes') || [];
       const input = DockerDeploymentDeploySchema.parse(await c.req.json().catch(() => ({})));
       assertDeploymentChangeAccess(scopes, nodeId, deploymentId, deploymentDeployRequiredScopes(input));
+      if (input.env !== undefined) {
+        // A requested env is then compared with the saved one: see deploymentEnvChangeRequiredScopes.
+        const saved = await service.get(nodeId, deploymentId);
+        assertDeploymentChangeAccess(scopes, nodeId, deploymentId, deploymentDeployRequiredScopes(input, saved));
+      }
       const data = await service.deploy(nodeId, deploymentId, input, user.id, 'manual', scopes);
       return c.json({ data: presentDeploymentForCaller(data, scopes, nodeId, deploymentId) });
     }

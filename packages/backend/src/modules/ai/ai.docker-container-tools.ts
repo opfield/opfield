@@ -16,6 +16,7 @@ import {
   listDockerGpuUsage,
 } from '@/modules/docker/docker-container-observability.js';
 import {
+  containerEnvChangeRequiredScopes,
   containerRecreateRequiredScopes,
   containerUpdateRequiredScopes,
 } from '@/modules/docker/docker-container-scope-requirements.js';
@@ -161,6 +162,14 @@ export async function manageDockerContainerTool(
             dockerService,
             user,
             containerUpdateRequiredScopes(config),
+            nodeId,
+            containerId
+          );
+          // As the update route: loader variables need console, an env change on a container with binds mounts.
+          await ensureDockerContainerScopes(
+            dockerService,
+            user,
+            await containerEnvChangeRequiredScopes(dockerService, nodeId, containerId, config),
             nodeId,
             containerId
           );

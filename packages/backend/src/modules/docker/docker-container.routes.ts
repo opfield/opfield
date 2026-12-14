@@ -99,11 +99,14 @@ import {
   listDockerGpuUsage,
 } from './docker-container-observability.js';
 import {
+  containerEnvChangeRequiredScopes,
   containerRecreateRequiredScopes,
   containerUpdateRequiredScopes,
+  envChangeRequiredScopes,
 } from './docker-container-scope-requirements.js';
 import { assertDockerCreationAccess } from './docker-creation-access.js';
 import { isDockerDeploymentManaged } from './docker-deployment-labels.js';
+import { envListToMap } from './docker-env-operations.js';
 import { dockerImageOriginFields, withDockerImageSources } from './docker-image-source.js';
 import { assertUserContainerAccessible } from './docker-internal-containers.js';
 import { labelString } from './docker-managed-labels.js';
@@ -763,6 +766,10 @@ export function registerContainerRoutes(router: OpenAPIHono<AppEnv>) {
       const body = await c.req.json();
       const config = ContainerUpdateSchema.parse(body);
       await assertAdditionalContainerScopes(c, containerUpdateRequiredScopes(config));
+      await assertAdditionalContainerScopes(
+        c,
+        await containerEnvChangeRequiredScopes(service, nodeId, containerId, config)
+      );
       await assertComposeChildMutationAllowed(nodeId, containerId);
       const data = await service.updateContainer(nodeId, containerId, config, user.id, c.get('effectiveScopes') || []);
       return c.json({ data });
@@ -888,10 +895,22 @@ export function registerContainerRoutes(router: OpenAPIHono<AppEnv>) {
       const pendingName = await pendingSourceContainerName(nodeId, containerId);
       if (pendingName) {
         const { env, removeEnv } = EnvUpdateSchema.parse(body);
+        // The first build runs with this env: loader variables need console here too (no binds before it).
+        const current = envListToMap((await getPendingContainerEnv(nodeId, pendingName)).data);
+        for (const scope of envChangeRequiredScopes(current, { env, removeEnv }, { hostBinds: false })) {
+          await requireDockerContainerScope(scope, 'containerId', { allowPendingSource: true })(
+            c as any,
+            async () => {}
+          );
+        }
         return c.json({ data: await updatePendingContainerEnv(nodeId, pendingName, env, removeEnv, user.id) });
       }
       await assertComposeChildMutationAllowed(nodeId, containerId);
       const { env, removeEnv } = EnvUpdateSchema.parse(body);
+      await assertAdditionalContainerScopes(
+        c,
+        await containerEnvChangeRequiredScopes(service, nodeId, containerId, { env, removeEnv })
+      );
       const data = await service.updateContainerEnv(nodeId, containerId, env, removeEnv, user.id);
       return c.json({ data });
     }
