@@ -523,7 +523,10 @@ describe('Enroll token lookup', () => {
     expect(callback).toHaveBeenCalledWith({ code: 16, message: 'Invalid enrollment token' });
     expect(deps.auditService.log).toHaveBeenCalledTimes(1);
     expect(deps.auditService.log).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'node.enroll_failed', details: expect.objectContaining({ reason: 'token_consumed' }) })
+      expect.objectContaining({
+        action: 'node.enroll_failed',
+        details: expect.objectContaining({ reason: 'token_consumed' }),
+      })
     );
   });
 
@@ -821,7 +824,8 @@ describe('refused enrollments in the audit log', () => {
     const deps = makeDeps(makeEnrollDb([]));
     const limiter = new EnrollmentSourceLimiter(1, 0);
     const handlers = createEnrollmentHandlers(deps, limiter);
-    const call = () => ({ ...makeEnrollCall('gw_node_v2_bad_selector_secret'), getPeer: () => '198.51.100.10:1' }) as any;
+    const call = () =>
+      ({ ...makeEnrollCall('gw_node_v2_bad_selector_secret'), getPeer: () => '198.51.100.10:1' }) as any;
 
     await handlers.Enroll(call(), vi.fn());
     const refused = vi.fn();

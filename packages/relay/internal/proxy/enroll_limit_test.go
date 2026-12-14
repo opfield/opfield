@@ -62,8 +62,8 @@ func TestEnrollmentLimiterTracksABoundedNumberOfSources(t *testing.T) {
 
 func TestEnrollmentSourceNamesTheCallerAddress(t *testing.T) {
 	cases := map[string]net.Addr{
-		"198.51.100.7":     &net.TCPAddr{IP: net.ParseIP("198.51.100.7"), Port: 40000},
-		"203.0.113.9":      &net.TCPAddr{IP: net.ParseIP("::ffff:203.0.113.9"), Port: 40000},
+		"198.51.100.7":      &net.TCPAddr{IP: net.ParseIP("198.51.100.7"), Port: 40000},
+		"203.0.113.9":       &net.TCPAddr{IP: net.ParseIP("::ffff:203.0.113.9"), Port: 40000},
 		"2001:db8:1:2::/64": &net.TCPAddr{IP: net.ParseIP("2001:db8:1:2:ffff::1"), Port: 40000},
 	}
 	for want, addr := range cases {

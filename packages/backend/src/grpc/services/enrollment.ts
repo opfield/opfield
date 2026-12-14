@@ -113,7 +113,10 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps, sourceLimiter = n
 
         if (matchedNode === 'expired') {
           logger.debug('Enrollment refused: expired token', { source, hostname: loggedHostname(req.hostname) });
-          await refuse({ code: 16, message: 'Enrollment token has expired; generate a new token for this node' }, 'expired_token');
+          await refuse(
+            { code: 16, message: 'Enrollment token has expired; generate a new token for this node' },
+            'expired_token'
+          );
           return;
         }
         if (!matchedNode) {
@@ -140,7 +143,11 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps, sourceLimiter = n
         }
         const requestedHostIdentityId = req.hostIdentityId?.trim();
         if (matchedNode.type === 'relay' && (!requestedHostIdentityId || !UUID_PATTERN.test(requestedHostIdentityId))) {
-          await refuse({ code: 3, message: 'A valid persisted host identity is required' }, 'host_identity_invalid', nodeId);
+          await refuse(
+            { code: 3, message: 'A valid persisted host identity is required' },
+            'host_identity_invalid',
+            nodeId
+          );
           return;
         }
         if (requestedHostIdentityId && !UUID_PATTERN.test(requestedHostIdentityId)) {

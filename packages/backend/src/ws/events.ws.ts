@@ -19,8 +19,8 @@ import {
 } from '@/modules/inference/accounting/inference-usage-events.js';
 import { INFERENCE_CATALOG_CHANGED_CHANNEL } from '@/modules/inference/inference-catalog-events.service.js';
 import { EventBusService } from '@/services/event-bus.service.js';
-import { closeAndCut, WEBSOCKET_CLOSE_GRACE_MS } from '@/ws/close-and-cut.js';
 import type { User } from '@/types.js';
+import { closeAndCut, WEBSOCKET_CLOSE_GRACE_MS } from '@/ws/close-and-cut.js';
 import {
   AVAILABILITY_SET_CHANNEL,
   DATABASE_CHANNEL_SCOPE_BASES,
