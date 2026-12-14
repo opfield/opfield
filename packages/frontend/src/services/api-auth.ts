@@ -112,6 +112,26 @@ export function withAuthApi<TBase extends ApiClientBaseConstructor>(Base: TBase)
       await this.request("/auth/me/mfa/step-up", { method: "POST", body: JSON.stringify(input) });
     }
 
+    /** Prove the account's password again before enrolling its first second factor. */
+    async verifyCurrentUserAccountPassword(password: string): Promise<void> {
+      await this.request("/auth/me/mfa/account-proof/password", {
+        method: "POST",
+        body: JSON.stringify({ password }),
+      });
+    }
+
+    /** Email a code that proves the account again before enrolling its first second factor. */
+    async requestCurrentUserAccountEmailCode(): Promise<{ challengeId: string }> {
+      return this.request("/auth/me/mfa/account-proof/email/request", { method: "POST" });
+    }
+
+    async verifyCurrentUserAccountEmailCode(challengeId: string, code: string): Promise<void> {
+      await this.request("/auth/me/mfa/account-proof/email/verify", {
+        method: "POST",
+        body: JSON.stringify({ challengeId, code }),
+      });
+    }
+
     async beginCurrentUserStepUpPasskey(): Promise<
       { challenge: string } & Record<string, unknown>
     > {

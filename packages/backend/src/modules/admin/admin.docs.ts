@@ -283,11 +283,46 @@ export const revokeAdminUserSessionRoute = appRoute({
   responses: okJson(z.object({ message: z.string() })),
 });
 
+const AdminUserTokenSchema = z.object({
+  kind: z.enum(['api_token', 'oauth_grant', 'inference_token']),
+  id: z.string(),
+  name: z.string(),
+  tokenPrefix: z.string().nullable(),
+  scopes: z.array(z.string()),
+  createdAt: z.string(),
+  lastUsedAt: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+});
+
+export const listAdminUserTokensRoute = appRoute({
+  method: 'get',
+  path: '/users/{id}/tokens',
+  tags: ['Admin'],
+  summary: "List a user's API tokens, OAuth grants and inference keys",
+  description: 'Needs admin:users. Lists what signs in as the user besides browser sessions; no secret is returned.',
+  request: { params: IdParamSchema },
+  responses: okJson(z.object({ data: z.array(AdminUserTokenSchema) })),
+});
+
+export const revokeAdminUserTokenRoute = appRoute({
+  method: 'delete',
+  path: '/users/{id}/tokens/{kind}/{tokenId}',
+  tags: ['Admin'],
+  summary: "Revoke one of a user's API tokens, OAuth grants or inference keys",
+  request: {
+    params: IdParamSchema.extend({
+      kind: z.enum(['api_token', 'oauth_grant', 'inference_token']),
+      tokenId: z.string().min(1).max(128),
+    }),
+  },
+  responses: okJson(z.object({ message: z.string() })),
+});
+
 export const revokeAllAdminUserSessionsRoute = appRoute({
   method: 'delete',
   path: '/users/{id}/sessions',
   tags: ['Admin'],
-  summary: "Revoke all of a user's active browser sessions",
+  summary: "Revoke all of a user's sessions, API tokens, OAuth grants and inference keys",
   request: { params: IdParamSchema },
   responses: okJson(z.object({ message: z.string() })),
 });

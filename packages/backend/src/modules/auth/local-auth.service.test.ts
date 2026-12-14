@@ -1,9 +1,12 @@
 import 'reflect-metadata';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { container } from '@/container.js';
 import { passwordChecksBusy, passwordHashPool } from '@/lib/password-hash-pool.js';
 import { AppError } from '@/middleware/error-handler.js';
+import { AuditService } from '@/modules/audit/audit.service.js';
 import type { CacheService } from '@/services/cache.service.js';
 import { LocalAuthService } from './local-auth.service.js';
+import { EMAIL_CODE_FAILURE_LIMIT } from './mfa-failure-limit.js';
 
 vi.mock('@/modules/auth/live-session-user.js', () => ({
   resolveLiveUser: vi.fn(async (_db: unknown, userId: string) => ({ id: userId })),
@@ -579,5 +582,92 @@ describe('LocalAuthService email codes (R1-04, AUTH-1)', () => {
     });
     // The challenge itself was not touched: the code was never compared.
     expect(redis.evalScript.mock.calls.some(([script]) => String(script).includes('cjson'))).toBe(false);
+  });
+});
+
+describe('LocalAuthService daily budget of wrong email codes', () => {
+  const OTP_USER = { id: 'user-3', email: 'code@example.com', isBlocked: false, authMethod: 'email_otp' };
+
+  function setup(options: { codeMatches?: boolean } = {}) {
+    const failures = new Map<string, number>();
+    const redis = memoryRedis((script, args) => {
+      if (script.includes("redis.call('INCR', KEYS[1])")) {
+        const [key, limit] = args as [string, number];
+        const current = failures.get(key) ?? 0;
+        if (current >= Number(limit)) return [0, 3600];
+        failures.set(key, current + 1);
+        return [1, current + 1];
+      }
+      if (script.includes("redis.call('DECR', KEYS[1])")) {
+        const [key] = args as [string];
+        failures.set(key, Math.max(0, (failures.get(key) ?? 0) - 1));
+        return 0;
+      }
+      if (script.includes('cjson')) {
+        return options.codeMatches ? [1, JSON.stringify({ userId: OTP_USER.id, purpose: 'email_otp' })] : [0, ''];
+      }
+      return [1, 0];
+    });
+    const store = new Map<string, unknown>([
+      ['local_auth:challenge:c1', { userId: OTP_USER.id, purpose: 'email_otp', secretHash: 'x', attempts: 0 }],
+    ]);
+    const cache = {
+      getClient: () => ({ eval: redis.evalScript }),
+      get: vi.fn(async (key: string) => store.get(key) ?? null),
+    } as unknown as CacheService;
+    const auditLog = vi.fn().mockResolvedValue(undefined);
+    container.registerInstance(AuditService, { log: auditLog } as unknown as AuditService);
+    const service = new LocalAuthService(
+      { query: { users: { findFirst: vi.fn().mockResolvedValue(OTP_USER) } } } as never,
+      cache,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never
+    );
+    return { service, failures, auditLog };
+  }
+
+  afterEach(() => {
+    container.reset();
+  });
+
+  it('audits every wrong code and refuses codes once the account used up its daily budget', async () => {
+    const { service, auditLog } = setup();
+
+    for (let attempt = 0; attempt < EMAIL_CODE_FAILURE_LIMIT; attempt += 1) {
+      await expect(service.verifyEmailOtp('c1', '000000', { ip: `198.51.100.${attempt}` })).resolves.toBeNull();
+    }
+    await expect(service.verifyEmailOtp('c1', '000000', { ip: '203.0.113.9' })).rejects.toMatchObject({
+      statusCode: 429,
+      code: 'EMAIL_CODE_LOCKED',
+    });
+    expect(auditLog).toHaveBeenCalledTimes(EMAIL_CODE_FAILURE_LIMIT);
+    expect(auditLog).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        userId: OTP_USER.id,
+        action: 'auth.login_failed',
+        details: expect.objectContaining({ method: 'email_otp', reason: 'email_code_locked' }),
+      })
+    );
+  });
+
+  it('does not count wrong codes from a device the account signed in on, but still audits them', async () => {
+    const { service, failures, auditLog } = setup();
+    const knownDevice = { userId: OTP_USER.id, deviceKey: 'device-1' };
+
+    await expect(service.verifyEmailOtp('c1', '000000', { ip: '198.51.100.1', knownDevice })).resolves.toBeNull();
+
+    expect([...failures.values()].reduce((sum, value) => sum + value, 0)).toBe(0);
+    expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'auth.login_failed' }));
+  });
+
+  it('gives a correct code its attempt back', async () => {
+    const { service, failures } = setup({ codeMatches: true });
+
+    await expect(service.verifyEmailOtp('c1', '123456', { ip: '198.51.100.1' })).resolves.toMatchObject({
+      id: OTP_USER.id,
+    });
+    expect(failures.get(`auth:email-otp:failures:${OTP_USER.id}`)).toBe(0);
   });
 });

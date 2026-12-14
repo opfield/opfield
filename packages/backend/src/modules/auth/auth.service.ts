@@ -46,8 +46,10 @@ import { GeneralSettingsService } from '@/modules/settings/general-settings.serv
 import type { CacheService } from '@/services/cache.service.js';
 import type { SessionService } from '@/services/session.service.js';
 import type { User } from '@/types.js';
+import { isActiveSystemAdmin } from './admin-recovery-link.js';
 import type { AuthSettingsService } from './auth.settings.service.js';
 import { type AvatarStorageService, isStoredAvatarUrl } from './avatar-storage.service.js';
+import { revokeUserCredentials } from './credential-revocation.js';
 import { bumpKnownDeviceEpoch } from './known-device-epoch.js';
 import {
   computeEffectiveGroupAccess,
@@ -514,6 +516,14 @@ export class AuthService {
 
     if (precreatedUser?.oidcSubject?.startsWith(PRECREATED_SUBJECT_PREFIX)) {
       await this.requireVerifiedEmailForNonBootstrap(data);
+      // A system administrator is claimed only with an email the provider verified, whatever the setting says.
+      if (!data.emailVerified && (await isActiveSystemAdmin(this.db, precreatedUser.id))) {
+        throw new AppError(
+          403,
+          'OIDC_EMAIL_NOT_VERIFIED',
+          'This administrator account can only be claimed with an email address your identity provider has verified.'
+        );
+      }
       const previousSubject = precreatedUser.oidcSubject;
       const [claimedUser] = await this.db
         .update(users)
@@ -772,6 +782,7 @@ export class AuthService {
     await this.db.delete(userPasswordCredentials).where(eq(userPasswordCredentials.userId, userId));
     // TOTP, recovery codes and passkeys stay: they belong to the account, not to the method it signs in with.
     await this.sessionService.destroyAllUserSessions(userId);
+    await revokeUserCredentials(this.db, userId);
     this.emitUser(userId, 'updated');
     const mapped = await this.mapDbUserToUser(updated);
     this.emitPermissions(mapped.id, mapped.scopes, mapped.groupId);
@@ -1256,8 +1267,10 @@ export class AuthService {
       throw new Error('User not found');
     }
 
-    // Sessions stay (status and sign-out); known-device cookies of the account stop counting.
+    // Sessions stay (status and sign-out); known-device cookies of the account stop counting, and its tokens and
+    // grants are revoked, so unblocking does not bring them back.
     await bumpKnownDeviceEpoch(this.cacheService, userId);
+    await revokeUserCredentials(this.db, userId);
     this.emitUser(userId, 'updated');
     this.emitPermissions(userId, [], null, 'user_blocked');
     return this.mapDbUserToUser(updatedUser);
@@ -1266,7 +1279,7 @@ export class AuthService {
   /**
    * The Opfield account removed this person's access (sso-revoke): the account is blocked as the Opfield account's,
    * which the next sign-in through the same issuer lifts. Unlike an administrator's block, the browser sessions end, so
-   * that sign-in is the way back. Tokens are kept and refused while blocked. Null when the account was already
+   * that sign-in is the way back. Its tokens and grants are revoked. Null when the account was already
    * blocked (by either) or is deleted: nothing changed. Refused with LAST_SYSTEM_ADMIN like any block.
    */
   async blockUserForOpfieldAccount(userId: string): Promise<User | null> {
@@ -1281,6 +1294,7 @@ export class AuthService {
     if (!updatedUser) return null;
 
     await this.sessionService.destroyAllUserSessions(userId);
+    await revokeUserCredentials(this.db, userId);
     this.emitUser(userId, 'updated');
     this.emitPermissions(userId, [], null, 'user_blocked');
     return this.mapDbUserToUser(updatedUser);

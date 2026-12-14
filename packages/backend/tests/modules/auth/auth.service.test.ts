@@ -24,6 +24,9 @@ import {
 import { LEGACY_SYSTEM_ADMINS_GROUP } from '@/lib/legacy-compat.js';
 
 const authorizationCodeGrantMock = vi.hoisted(() => vi.fn());
+const revokeUserCredentialsMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@/modules/auth/credential-revocation.js', () => ({ revokeUserCredentials: revokeUserCredentialsMock }));
 
 vi.mock('openid-client', () => ({
   authorizationCodeGrant: authorizationCodeGrantMock,
@@ -90,6 +93,8 @@ describe('AuthService.blockUser', () => {
 
     expect(user.isBlocked).toBe(true);
     expect(sessionService.destroyAllUserSessions).not.toHaveBeenCalled();
+    // Its tokens, grants and keys are revoked, so unblocking does not bring them back.
+    expect(revokeUserCredentialsMock).toHaveBeenCalledWith(db, dbUser.id);
     // Known-device cookies of the account stop counting (AUTH-3).
     expect(cacheService.incr).toHaveBeenCalledWith(`auth:known-device-epoch:${dbUser.id}`);
     expect(eventBus.publish).toHaveBeenCalledWith('user.changed', { id: dbUser.id, action: 'updated' });
@@ -1022,6 +1027,63 @@ describe('AuthService OIDC identity binding', () => {
     });
   });
 
+  it('refuses to claim a pre-created system administrator without a verified email, whatever the setting', async () => {
+    const harness = createAuthServiceHarness({
+      authSettings: {
+        oidcAutoCreateUsers: true,
+        oidcDefaultGroupId: 'viewer-group',
+        oidcRequireVerifiedEmail: false,
+      },
+      existingByEmail: dbUser({
+        id: 'user-1',
+        oidcSubject: 'manual:admin@example.com',
+        email: 'admin@example.com',
+        groupId: 'admin-group',
+      }),
+      systemAdmin: true,
+    });
+
+    await expect(
+      harness.loginWithClaims({
+        oidcSubject: 'real-sub',
+        email: 'admin@example.com',
+        emailVerified: false,
+        name: 'Admin',
+        avatarUrl: null,
+      })
+    ).rejects.toMatchObject({ statusCode: 403, code: 'OIDC_EMAIL_NOT_VERIFIED' });
+    expect(harness.updateSet).not.toHaveBeenCalled();
+  });
+
+  it('still claims a pre-created account that is not an administrator without a verified email when the setting is off', async () => {
+    const claimedUser = dbUser({ id: 'user-1', oidcSubject: 'real-sub', email: 'user@example.com', name: 'User' });
+    const harness = createAuthServiceHarness({
+      authSettings: {
+        oidcAutoCreateUsers: true,
+        oidcDefaultGroupId: 'viewer-group',
+        oidcRequireVerifiedEmail: false,
+      },
+      existingByEmail: dbUser({
+        id: 'user-1',
+        oidcSubject: 'manual:user@example.com',
+        email: 'user@example.com',
+        groupId: 'viewer-group',
+      }),
+      updateReturning: claimedUser,
+      systemAdmin: false,
+    });
+
+    const result = await harness.loginWithClaims({
+      oidcSubject: 'real-sub',
+      email: 'user@example.com',
+      emailVerified: false,
+      name: 'User',
+      avatarUrl: null,
+    });
+
+    expect(result.user.oidcSubject).toBe('real-sub');
+  });
+
   it('claims a pre-created user when verified-email mode is enabled and email is verified', async () => {
     const claimedUser = dbUser({
       id: 'user-1',
@@ -1278,6 +1340,8 @@ function createAuthServiceHarness(options: {
   updateReturning?: DbUser;
   insertReturning?: DbUser;
   sessionService?: { createSession: ReturnType<typeof vi.fn> };
+  /** Whether the pre-created account is an active system administrator. */
+  systemAdmin?: boolean;
 }) {
   const updateSet = vi.fn((_: unknown) => ({
     where: vi.fn(() => ({
@@ -1305,6 +1369,11 @@ function createAuthServiceHarness(options: {
     select: vi.fn(() => ({
       from: vi.fn(() => ({
         where: vi.fn().mockResolvedValue([{ count: options.userCount ?? 1 }]),
+        innerJoin: vi.fn(() => ({
+          where: vi.fn(() => ({
+            limit: vi.fn().mockResolvedValue(options.systemAdmin ? [{ id: 'user-1' }] : []),
+          })),
+        })),
       })),
     })),
     update: vi.fn(() => ({
@@ -1432,6 +1501,8 @@ describe('AuthService.updateUserAuthMethod second factors', () => {
     expect(deleted).not.toContain(userRecoveryCodes);
     expect(deleted).not.toContain(userPasskeys);
     expect(sessionService.destroyAllUserSessions).toHaveBeenCalledWith(target.id);
+    // The account's tokens and grants go with its sessions.
+    expect(revokeUserCredentialsMock).toHaveBeenCalledWith(expect.anything(), target.id);
     expect(auditService.log).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'user.mfa_reset' }));
   });
 });

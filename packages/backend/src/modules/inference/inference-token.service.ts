@@ -17,6 +17,7 @@ import { hasTokenPrefix, TOKEN_PREFIXES } from '@/lib/token-prefixes.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import { getAuditRequestContext } from '@/modules/audit/audit-request-context.js';
+import { credentialIssuedBeforeEpoch } from '@/modules/auth/credential-epoch.js';
 import { resolveLiveUser } from '@/modules/auth/live-session-user.js';
 import { inferenceTokenChangedChannel } from '@/modules/auth/user-resource-events.js';
 import type { EventBusService } from '@/services/event-bus.service.js';
@@ -203,6 +204,7 @@ export class InferenceTokenService {
 
     const user = await resolveLiveUser(this.db, token.userId);
     if (!user || user.isBlocked || !hasScope(user.scopes, 'feat:ai:use')) return null;
+    if (credentialIssuedBeforeEpoch(token.createdAt, user.credentialsValidAfter)) return null;
 
     this.db
       .update(inferenceTokens)

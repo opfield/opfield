@@ -123,6 +123,8 @@ export const HOST_MCP_REST_COVERAGE: McpRestCoverageMap = {
   'GET /api/admin/users/{id}/sessions': mcp('manage_user:list_sessions'),
   'DELETE /api/admin/users/{id}/sessions': mcp('manage_user:revoke_all_sessions'),
   'DELETE /api/admin/users/{id}/sessions/{sessionId}': mcp('manage_user:revoke_session'),
+  'GET /api/admin/users/{id}/tokens': mcp('manage_user:list_tokens'),
+  'DELETE /api/admin/users/{id}/tokens/{kind}/{tokenId}': mcp('manage_user:revoke_token'),
   // /api/ai
   'GET /api/ai/config': mcp('get_ai_settings'),
   'PUT /api/ai/config': mcp('update_ai_settings'),
@@ -1097,6 +1099,9 @@ export const HOST_MCP_REST_COVERAGE: McpRestCoverageMap = {
   'POST /auth/me/mfa/recovery-codes': OWN_ACCOUNT,
   'POST /auth/me/mfa/recovery-codes/passkey/options': OWN_ACCOUNT,
   'POST /auth/me/mfa/recovery-codes/passkey/verify': OWN_ACCOUNT,
+  'POST /auth/me/mfa/account-proof/password': OWN_ACCOUNT,
+  'POST /auth/me/mfa/account-proof/email/request': OWN_ACCOUNT,
+  'POST /auth/me/mfa/account-proof/email/verify': OWN_ACCOUNT,
   'POST /auth/me/mfa/step-up': OWN_ACCOUNT,
   'POST /auth/me/mfa/step-up/passkey/options': OWN_ACCOUNT,
   'POST /auth/me/mfa/step-up/passkey/verify': OWN_ACCOUNT,

@@ -1,6 +1,5 @@
 import { OpenAPIHono, z } from '@hono/zod-openapi';
 import { eq, inArray } from 'drizzle-orm';
-import { streamSSE } from 'hono/streaming';
 import { container, TOKENS } from '@/container.js';
 import type { DrizzleClient } from '@/db/client.js';
 import { nodes, proxyHosts } from '@/db/schema/index.js';
@@ -10,6 +9,7 @@ import { AppsService } from '@/modules/apps/apps.service.js';
 import { AuditService } from '@/modules/audit/audit.service.js';
 import { authMiddleware, requireScopeForResource } from '@/modules/auth/auth.middleware.js';
 import { AuthSettingsService } from '@/modules/auth/auth.settings.service.js';
+import { streamSSEWhileAuthenticated } from '@/modules/auth/credential-watch.js';
 import { MfaService } from '@/modules/auth/mfa.service.js';
 import { DatabaseConnectionService } from '@/modules/databases/databases.service.js';
 import { DockerAvailabilityService } from '@/modules/docker/availability/docker-availability.service.js';
@@ -1050,7 +1050,7 @@ monitoringRoutes.openapi(
 
     if (!host) return c.json({ code: 'NOT_FOUND', message: 'Route not found' }, 404);
 
-    return streamSSE(c, async (stream) => {
+    return streamSSEWhileAuthenticated(c, async (stream) => {
       await stream.writeSSE({
         data: JSON.stringify({ connected: true, hostId }),
         event: 'connected',

@@ -17,11 +17,13 @@ import { CloudLinkService } from '@/modules/cloud-link/cloud-link.service.js';
 import { groupRoutes } from '@/modules/groups/group.routes.js';
 import { GroupService } from '@/modules/groups/group.service.js';
 import { PermissionGroupFolderService } from '@/modules/groups/permission-group-folders.service.js';
+import { InferenceTokenService } from '@/modules/inference/inference-token.service.js';
 import { licenseRoutes } from '@/modules/license/license.routes.js';
 import { LicenseService } from '@/modules/license/license.service.js';
 import { LoggingRuntimeService } from '@/modules/logging/logging-runtime.service.js';
 import { LoggingSettingsService } from '@/modules/logging/logging-settings.service.js';
 import { McpSettingsService } from '@/modules/mcp/mcp-settings.service.js';
+import { OAuthService } from '@/modules/oauth/oauth.service.js';
 import { FinalizeSetupService } from '@/modules/onboarding/finalize-setup.service.js';
 import { assertFolderMoveAccess, type FolderMoveAccess } from '@/modules/resource-folders/resource-folder.service.js';
 import { DEFAULT_GENERAL_SETTINGS, GeneralSettingsService } from '@/modules/settings/general-settings.service.js';
@@ -37,6 +39,9 @@ import { adminRoutes, generalSettingsRollbackFields, generalSettingsRollbackPatc
 import { AdminUserFolderService } from './admin-user-folders.service.js';
 import { findCloudManagedChanges } from './cloud-managed-settings.js';
 import { findIdentityTrustChanges } from './identity-trust-settings.js';
+
+const { revokeUserCredentials } = vi.hoisted(() => ({ revokeUserCredentials: vi.fn() }));
+vi.mock('@/modules/auth/credential-revocation.js', () => ({ revokeUserCredentials }));
 
 process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL = 'http://localhost/db';
@@ -167,6 +172,7 @@ function sessionHeaders() {
 afterEach(() => {
   container.reset();
   delete process.env.OPFIELD_DEPLOYMENT_MODE;
+  revokeUserCredentials.mockReset();
 });
 
 describe('admin user identity validation', () => {
@@ -1171,6 +1177,8 @@ describe('admin user browser sessions', () => {
 
     expect(response.status).toBe(200);
     expect(destroyAllUserSessions).toHaveBeenCalledWith(TARGET_USER.id);
+    // The user's API tokens, OAuth grants, inference keys and route sign-ins go with the sessions.
+    expect(revokeUserCredentials).toHaveBeenCalledWith(expect.anything(), TARGET_USER.id);
     expect(auditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'user.sessions_revoke_all',
@@ -1212,6 +1220,137 @@ describe('admin user browser sessions', () => {
   });
 });
 
+describe('admin user tokens', () => {
+  function registerTokens() {
+    const tokens = {
+      listTokens: vi.fn().mockResolvedValue([
+        {
+          id: 'api-1',
+          name: 'CI',
+          tokenPrefix: 'opf_abc',
+          scopes: ['nodes:details:node-1'],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          lastUsedAt: null,
+          expiresAt: null,
+        },
+      ]),
+      revokeToken: vi.fn().mockResolvedValue(undefined),
+    };
+    const oauth = {
+      listUserAuthorizations: vi.fn().mockResolvedValue([
+        {
+          id: 'grant-1',
+          clientName: 'Editor',
+          scopes: ['nodes:details:node-1'],
+          createdAt: '2026-01-02T00:00:00.000Z',
+          lastUsedAt: '2026-01-03T00:00:00.000Z',
+          expiresAt: null,
+        },
+      ]),
+      revokeUserAuthorization: vi.fn().mockResolvedValue(undefined),
+    };
+    const inference = {
+      listTokens: vi.fn().mockResolvedValue([
+        {
+          id: 'key-1',
+          name: 'Agent',
+          tokenPrefix: 'opfi_abc',
+          status: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          lastUsedAt: null,
+          expiresAt: null,
+        },
+        {
+          id: 'key-2',
+          name: 'Old',
+          tokenPrefix: 'opfi_def',
+          status: 'revoked',
+          createdAt: '2025-01-01T00:00:00.000Z',
+          lastUsedAt: null,
+          expiresAt: null,
+        },
+      ]),
+      revokeToken: vi.fn().mockResolvedValue(undefined),
+    };
+    container.registerInstance(TokensService, tokens as unknown as TokensService);
+    container.registerInstance(OAuthService, oauth as unknown as OAuthService);
+    container.registerInstance(InferenceTokenService, inference as unknown as InferenceTokenService);
+    container.registerInstance(AuthService, {
+      getUserById: vi.fn().mockResolvedValue(TARGET_USER),
+    } as unknown as AuthService);
+    const auditLog = vi.fn().mockResolvedValue(undefined);
+    container.registerInstance(AuditService, { log: auditLog } as unknown as AuditService);
+    return { tokens, oauth, inference, auditLog };
+  }
+
+  it("lists a manageable user's API tokens, OAuth grants and active inference keys without secrets", async () => {
+    registerSession(['admin:users', 'nodes:details:node-1']);
+    registerTokens();
+
+    const response = await createApp().request(`/api/admin/users/${TARGET_USER.id}/tokens`, {
+      headers: sessionHeaders(),
+    });
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { data: Array<{ kind: string; id: string }> };
+    expect(body.data.map((token) => [token.kind, token.id])).toEqual([
+      ['oauth_grant', 'grant-1'],
+      ['api_token', 'api-1'],
+      ['inference_token', 'key-1'],
+    ]);
+  });
+
+  it.each([
+    ['api_token', 'api-1'],
+    ['oauth_grant', 'grant-1'],
+    ['inference_token', 'key-1'],
+  ])('revokes one %s of the user and writes an audit record', async (kind, tokenId) => {
+    registerSession(['admin:users', 'nodes:details:node-1']);
+    const { tokens, oauth, inference, auditLog } = registerTokens();
+
+    const response = await createApp().request(`/api/admin/users/${TARGET_USER.id}/tokens/${kind}/${tokenId}`, {
+      method: 'DELETE',
+      headers: sessionHeaders(),
+    });
+
+    expect(response.status).toBe(200);
+    const revoke = {
+      api_token: tokens.revokeToken,
+      oauth_grant: oauth.revokeUserAuthorization,
+      inference_token: inference.revokeToken,
+    }[kind as 'api_token'];
+    expect(revoke).toHaveBeenCalledWith(TARGET_USER.id, tokenId);
+    expect(auditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: USER.id,
+        action: 'user.token_revoke',
+        resourceId: TARGET_USER.id,
+        details: expect.objectContaining({ kind, tokenId, targetUserId: TARGET_USER.id }),
+      })
+    );
+  });
+
+  it('does not list or revoke tokens across the privilege boundary', async () => {
+    registerSession(['admin:users']);
+    const { tokens, oauth, inference } = registerTokens();
+
+    const [listResponse, revokeResponse] = await Promise.all([
+      createApp().request(`/api/admin/users/${TARGET_USER.id}/tokens`, { headers: sessionHeaders() }),
+      createApp().request(`/api/admin/users/${TARGET_USER.id}/tokens/api_token/api-1`, {
+        method: 'DELETE',
+        headers: sessionHeaders(),
+      }),
+    ]);
+
+    expect(listResponse.status).toBe(403);
+    expect(revokeResponse.status).toBe(403);
+    expect(tokens.listTokens).not.toHaveBeenCalled();
+    expect(tokens.revokeToken).not.toHaveBeenCalled();
+    expect(oauth.listUserAuthorizations).not.toHaveBeenCalled();
+    expect(inference.listTokens).not.toHaveBeenCalled();
+  });
+});
+
 describe('admin actions on the caller sign-in', () => {
   const OWNER = { ...USER, scopes: ['admin:system', 'admin:users'], authMethod: 'password' as const };
 
@@ -1246,6 +1385,8 @@ describe('admin actions on the caller sign-in', () => {
       createApp().request(`/api/admin/users/${OWNER.id}/sessions`, { headers }),
       createApp().request(`/api/admin/users/${OWNER.id}/sessions/public-session-id`, { method: 'DELETE', headers }),
       createApp().request(`/api/admin/users/${OWNER.id}/sessions`, { method: 'DELETE', headers }),
+      createApp().request(`/api/admin/users/${OWNER.id}/tokens`, { headers }),
+      createApp().request(`/api/admin/users/${OWNER.id}/tokens/api_token/token-1`, { method: 'DELETE', headers }),
     ]);
 
     for (const response of responses) {

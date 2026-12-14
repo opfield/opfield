@@ -509,7 +509,7 @@ export const CONTROL_AI_TOOLS: AIToolDefinition[] = [
   {
     name: 'manage_user',
     description:
-      'Administer another user account like the Administration > Users page. Operations: set_auth_method (password or email_otp emails onboarding and needs verified SMTP), rename (local accounts only), reset_avatar, send_password_link (setup or reset link for password users; at most 3 of each kind per user per hour, the setup link sent when the user was created or switched to password included, then 429 PASSWORD_SETUP_RATE_LIMITED or PASSWORD_RESET_RATE_LIMITED with retryAfterSeconds), send_invitation (emails the one-time "an account was created for you" invitation; only while the user has never signed in and was not invited yet; needs verified SMTP and the public URL), list_sessions, revoke_session, revoke_all_sessions, reset_mfa (admin:system; also ends their browser sessions), list_deleted and restore (admin:system; a restored account stays blocked until unblocked with set_user_blocked). Group membership, blocking, deletion, and additional permissions use update_user_role, set_user_blocked, delete_user, and set_user_additional_permissions. Your own password, MFA, passkeys, sessions, and impersonation stay in the browser.',
+      'Administer another user account like the Administration > Users page. Operations: set_auth_method (password or email_otp emails onboarding and needs verified SMTP), rename (local accounts only), reset_avatar, send_password_link (setup or reset link for password users; at most 3 of each kind per user per hour, the setup link sent when the user was created or switched to password included, then 429 PASSWORD_SETUP_RATE_LIMITED or PASSWORD_RESET_RATE_LIMITED with retryAfterSeconds), send_invitation (emails the one-time "an account was created for you" invitation; only while the user has never signed in and was not invited yet; needs verified SMTP and the public URL), list_sessions, revoke_session, revoke_all_sessions (also revokes their API tokens, OAuth grants, inference keys and route sign-ins), list_tokens (their API tokens, OAuth grants and inference keys, without secrets), revoke_token (one of them, by tokenKind and tokenId from list_tokens), reset_mfa (admin:system; also ends their sessions and revokes their tokens and grants), list_deleted and restore (admin:system; a restored account stays blocked until unblocked with set_user_blocked). Group membership, blocking, deletion, and additional permissions use update_user_role, set_user_blocked, delete_user, and set_user_additional_permissions. Your own password, MFA, passkeys, sessions, and impersonation stay in the browser.',
     parameters: {
       type: 'object',
       properties: {
@@ -524,6 +524,8 @@ export const CONTROL_AI_TOOLS: AIToolDefinition[] = [
             'list_sessions',
             'revoke_session',
             'revoke_all_sessions',
+            'list_tokens',
+            'revoke_token',
             'reset_mfa',
             'list_deleted',
             'restore',
@@ -538,6 +540,12 @@ export const CONTROL_AI_TOOLS: AIToolDefinition[] = [
         },
         name: { type: 'string', description: 'New display name for rename.' },
         sessionId: { type: 'string', description: 'Public session ID from list_sessions for revoke_session.' },
+        tokenKind: {
+          type: 'string',
+          enum: ['api_token', 'oauth_grant', 'inference_token'],
+          description: 'Kind of the token from list_tokens for revoke_token.',
+        },
+        tokenId: { type: 'string', description: 'Token or grant ID from list_tokens for revoke_token.' },
         groupIds: {
           type: 'array',
           items: { type: 'string' },

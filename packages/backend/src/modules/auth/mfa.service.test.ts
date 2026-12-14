@@ -205,10 +205,52 @@ describe('MfaService second-factor step-up', () => {
     return { service, store };
   }
 
-  it('lets an account without any second factor enroll its first one', async () => {
+  it('asks an account without a second factor to confirm its password or an email code before the first one', async () => {
     const { service } = createStepUpHarness({ hasFactor: false });
 
+    await expect(service.assertSecondFactorChangeAllowed('user-1', 'session-1')).rejects.toMatchObject({
+      statusCode: 403,
+      code: 'ACCOUNT_PROOF_REQUIRED',
+    });
+  });
+
+  it('lets an account without a second factor enroll its first one after a fresh account proof of that session', async () => {
+    const { service, store } = createStepUpHarness({ hasFactor: false });
+
+    await service.grantAccountProof('user-1', 'session-1');
+
     await expect(service.assertSecondFactorChangeAllowed('user-1', 'session-1')).resolves.toBeUndefined();
+    await expect(service.assertSecondFactorChangeAllowed('user-1', 'session-2')).rejects.toMatchObject({
+      code: 'ACCOUNT_PROOF_REQUIRED',
+    });
+    await expect(service.assertSecondFactorChangeAllowed('user-2', 'session-1')).rejects.toMatchObject({
+      code: 'ACCOUNT_PROOF_REQUIRED',
+    });
+    expect([...store.keys()].some((key) => key.includes('session-1'))).toBe(false);
+  });
+
+  it('never accepts an account proof in place of an existing second factor', async () => {
+    const { service } = createStepUpHarness({ hasFactor: true });
+
+    await service.grantAccountProof('user-1', 'session-1');
+
+    await expect(service.assertSecondFactorChangeAllowed('user-1', 'session-1')).rejects.toMatchObject({
+      code: 'MFA_STEP_UP_REQUIRED',
+    });
+  });
+
+  it('ends a pending sign-in enrollment once the account has a second factor', async () => {
+    const { service, store } = createStepUpHarness({ hasFactor: false });
+    store.set('mfa:enrollment:token-1', { userId: 'user-1', authMethod: 'password' });
+    await expect(service.getEnrollmentChallenge('token-1')).resolves.toEqual({
+      userId: 'user-1',
+      authMethod: 'password',
+    });
+
+    vi.mocked(service.requiresLocalMfa).mockResolvedValue(true);
+
+    await expect(service.getEnrollmentChallenge('token-1')).resolves.toBeNull();
+    expect(store.has('mfa:enrollment:token-1')).toBe(false);
   });
 
   it('requires a fresh proof before an existing factor can be changed', async () => {

@@ -29,6 +29,11 @@ export interface User {
    */
   blockedBy?: 'admin' | 'opfield_account' | null;
   isDeleted?: boolean;
+  /**
+   * When the account's last security reset happened (ms since the epoch; null: none). API tokens, OAuth tokens and
+   * inference keys issued before it are refused (credential-epoch.ts).
+   */
+  credentialsValidAfter?: number | null;
   aiApprovalMode?: 'always-ask' | 'normal' | 'bypass-non-destructive' | 'bypass-everything';
   folderId?: string | null;
   sortOrder?: number;

@@ -6,6 +6,7 @@ import {
   Fingerprint,
   Loader2,
   type LucideIcon,
+  Mail,
   Monitor,
   MonitorSmartphone,
   Moon,
@@ -444,7 +445,9 @@ export function Profile() {
                 onUpload={updateAvatar}
               />
 
-              {user?.authMethod !== "oidc" && <LocalAccountSecurityPanel />}
+              {user?.authMethod !== "oidc" && (
+                <LocalAccountSecurityPanel authMethod={user?.authMethod} />
+              )}
 
               {(canUseInference || inferenceProfileDevPreview) && (
                 <InferenceUsage
@@ -737,7 +740,7 @@ function sessionBrowserLabel(userAgent: string | null): string {
   return browser || "Unknown browser";
 }
 
-function LocalAccountSecurityPanel() {
+function LocalAccountSecurityPanel({ authMethod }: { authMethod?: string }) {
   const [status, setStatus] = useState<{
     totpConfigured: boolean;
     passkeyCount: number;
@@ -767,8 +770,14 @@ function LocalAccountSecurityPanel() {
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const [stepUpCode, setStepUpCode] = useState("");
   const [stepUpUseRecoveryCode, setStepUpUseRecoveryCode] = useState(false);
-  // The step-up check in flight: an authenticator/recovery code or a passkey.
-  const [stepUpBusy, setStepUpBusy] = useState<"code" | "passkey" | null>(null);
+  // Before the first second factor: the password again, or an emailed code.
+  const [proofPassword, setProofPassword] = useState("");
+  const [proofChallengeId, setProofChallengeId] = useState<string | null>(null);
+  const [proofCode, setProofCode] = useState("");
+  // The step-up check in flight: an authenticator/recovery code, a passkey, the password or an emailed code.
+  const [stepUpBusy, setStepUpBusy] = useState<
+    "code" | "passkey" | "password" | "email-request" | "email" | null
+  >(null);
   const totpCloseTimer = useRef<number | null>(null);
   const recoveryCodesCloseTimer = useRef<number | null>(null);
   const pendingRecoveryCodes = useRef<string[] | null>(null);
@@ -809,6 +818,8 @@ function LocalAccountSecurityPanel() {
     },
     []
   );
+
+  const hasSecondFactor = Boolean(status?.totpConfigured) || (status?.passkeyCount ?? 0) > 0;
 
   const filteredPasskeys = useMemo(() => {
     const query = passkeysSearch.trim().toLocaleLowerCase();
@@ -860,6 +871,9 @@ function LocalAccountSecurityPanel() {
     pendingStepUpAction.current = retry;
     setStepUpCode("");
     setStepUpUseRecoveryCode(false);
+    setProofPassword("");
+    setProofChallengeId(null);
+    setProofCode("");
     setStepUpOpen(true);
   };
 
@@ -883,6 +897,47 @@ function LocalAccountSecurityPanel() {
       );
     } catch (error) {
       toastApiError(error, "Invalid authentication code");
+      setStepUpBusy(null);
+      return;
+    }
+    setStepUpBusy(null);
+    await completeStepUp();
+  };
+
+  const verifyAccountPassword = async () => {
+    setStepUpBusy("password");
+    try {
+      await api.verifyCurrentUserAccountPassword(proofPassword);
+    } catch (error) {
+      toastApiError(error, "Invalid password");
+      setStepUpBusy(null);
+      return;
+    }
+    setStepUpBusy(null);
+    await completeStepUp();
+  };
+
+  const requestAccountEmailCode = async () => {
+    setStepUpBusy("email-request");
+    try {
+      const { challengeId } = await api.requestCurrentUserAccountEmailCode();
+      setProofChallengeId(challengeId);
+      setProofCode("");
+      toast.success("Code sent to your email");
+    } catch (error) {
+      toastApiError(error, "Failed to send the code");
+    } finally {
+      setStepUpBusy(null);
+    }
+  };
+
+  const verifyAccountEmailCode = async () => {
+    if (!proofChallengeId) return;
+    setStepUpBusy("email");
+    try {
+      await api.verifyCurrentUserAccountEmailCode(proofChallengeId, proofCode);
+    } catch (error) {
+      toastApiError(error, "Invalid or expired code");
       setStepUpBusy(null);
       return;
     }
@@ -1200,8 +1255,81 @@ function LocalAccountSecurityPanel() {
             <DialogTitle>Confirm It&apos;s You</DialogTitle>
           </DialogHeader>
           <DialogDescription>
-            Changing passkeys or your authenticator app requires a current second factor.
+            {hasSecondFactor
+              ? "Changing passkeys or your authenticator app requires a current second factor."
+              : authMethod === "password"
+                ? "Enter your password to add your first passkey or authenticator app."
+                : "Confirm with a code sent to your email to add your first passkey or authenticator app."}
           </DialogDescription>
+          {!hasSecondFactor && authMethod === "password" && (
+            <form
+              className="flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void verifyAccountPassword();
+              }}
+            >
+              <Input
+                type="password"
+                value={proofPassword}
+                aria-label="Password"
+                autoComplete="current-password"
+                placeholder="Password"
+                onChange={(event) => setProofPassword(event.target.value.slice(0, 72))}
+              />
+              <Button
+                type="submit"
+                className="shrink-0"
+                pending={stepUpBusy === "password"}
+                disabled={stepUpBusy !== null || proofPassword.length === 0}
+              >
+                <Check />
+                Confirm
+              </Button>
+            </form>
+          )}
+          {!hasSecondFactor && authMethod !== "password" && (
+            <div className="flex flex-col gap-2">
+              {proofChallengeId && (
+                <form
+                  className="flex gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void verifyAccountEmailCode();
+                  }}
+                >
+                  <Input
+                    value={proofCode}
+                    aria-label="Email code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder="6-digit code"
+                    onChange={(event) =>
+                      setProofCode(event.target.value.replace(/\D/g, "").slice(0, 6))
+                    }
+                  />
+                  <Button
+                    type="submit"
+                    className="shrink-0"
+                    pending={stepUpBusy === "email"}
+                    disabled={stepUpBusy !== null || proofCode.length !== 6}
+                  >
+                    <Check />
+                    Verify
+                  </Button>
+                </form>
+              )}
+              <Button
+                variant="outline"
+                onClick={() => void requestAccountEmailCode()}
+                pending={stepUpBusy === "email-request"}
+                disabled={stepUpBusy !== null}
+              >
+                <Mail />
+                {proofChallengeId ? "Send a new code" : "Email me a code"}
+              </Button>
+            </div>
+          )}
           {status?.totpConfigured && (
             <form
               className="flex flex-col gap-2"
@@ -1327,7 +1455,10 @@ function ReportLoading({ loading }: { loading: boolean }) {
 }
 
 function isStepUpRequired(error: unknown): boolean {
-  return error instanceof ApiRequestError && error.code === "MFA_STEP_UP_REQUIRED";
+  return (
+    error instanceof ApiRequestError &&
+    (error.code === "MFA_STEP_UP_REQUIRED" || error.code === "ACCOUNT_PROOF_REQUIRED")
+  );
 }
 
 function derivePasskeyName(response: unknown): string {

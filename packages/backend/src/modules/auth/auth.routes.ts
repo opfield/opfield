@@ -47,6 +47,7 @@ import {
 } from './auth.middleware.js';
 import { AuthService } from './auth.service.js';
 import {
+  AccountProofPasswordSchema,
   EmailCodeSchema,
   EmailSchema,
   ErrorSchema,
@@ -888,6 +889,43 @@ authRoutes.post('/me/mfa/step-up/passkey/verify', async (c) => {
     .verifyAuthentication(challenge, response, user.id, false);
   if (!verifiedUser) throw new AppError(401, 'INVALID_PASSKEY', 'Passkey verification failed');
   await container.resolve(MfaService).grantStepUp(user.id, c.get('sessionId')!);
+  return c.json({ ok: true });
+});
+
+// The first second factor of an account follows a fresh password or email code, so an open session alone cannot
+// enroll one (MfaService.grantAccountProof).
+authRoutes.use('/me/mfa/account-proof/*', authMiddleware);
+authRoutes.use('/me/mfa/account-proof/*', sessionOnly);
+authRoutes.use('/me/mfa/account-proof/*', rejectImpersonation);
+authRoutes.post('/me/mfa/account-proof/password', async (c) => {
+  const user = c.get('user')!;
+  assertLocalMfaAccount(user);
+  const { password } = AccountProofPasswordSchema.parse(await c.req.json());
+  const verified = await container
+    .resolve(LocalAuthService)
+    .authenticatePassword(user.email, password, await signInClient(c));
+  if (!verified || verified.id !== user.id) throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid password');
+  await container.resolve(MfaService).grantAccountProof(user.id, c.get('sessionId')!);
+  return c.json({ ok: true });
+});
+
+authRoutes.post('/me/mfa/account-proof/email/request', async (c) => {
+  const user = c.get('user')!;
+  assertLocalMfaAccount(user);
+  const challengeId = await container.resolve(LocalAuthService).requestEmailOtp(user.email, await signInClient(c));
+  if (!challengeId) {
+    throw new AppError(409, 'EMAIL_CODE_UNAVAILABLE', 'This account does not sign in with email codes');
+  }
+  return c.json({ challengeId });
+});
+
+authRoutes.post('/me/mfa/account-proof/email/verify', async (c) => {
+  const user = c.get('user')!;
+  assertLocalMfaAccount(user);
+  const { challengeId, code } = EmailCodeSchema.parse(await c.req.json());
+  const verified = await container.resolve(LocalAuthService).verifyEmailOtp(challengeId, code, await signInClient(c));
+  if (!verified || verified.id !== user.id) throw new AppError(401, 'INVALID_CODE', 'Invalid or expired code');
+  await container.resolve(MfaService).grantAccountProof(user.id, c.get('sessionId')!);
   return c.json({ ok: true });
 });
 

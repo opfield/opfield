@@ -605,6 +605,7 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   "user.restore": "Restored user",
   "user.session_revoke": "Ended a user session",
   "user.sessions_revoke_all": "Ended all user sessions",
+  "user.token_revoke": "Revoked a user token",
   "user.unblock": "Unblocked user",
 };
 

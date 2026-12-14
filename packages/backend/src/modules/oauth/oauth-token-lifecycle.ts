@@ -8,6 +8,7 @@ import { isClientIpAllowed, isTokenExpired, type TokenRequestContext } from '@/l
 import { TOKEN_PREFIXES } from '@/lib/token-prefixes.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
+import { credentialIssuedBeforeEpoch } from '@/modules/auth/credential-epoch.js';
 import { resolveLiveUser } from '@/modules/auth/live-session-user.js';
 import type { User } from '@/types.js';
 import type { OAuthTokenRequest } from './oauth.schemas.js';
@@ -133,6 +134,10 @@ export class OAuthTokenLifecycle {
 
     const user = await resolveLiveUser(this.deps.db, existing.userId);
     if (!user || user.isBlocked) throw new AppError(400, 'INVALID_GRANT', 'User is no longer active');
+    // A grant issued before the account's last security reset is not renewed.
+    if (credentialIssuedBeforeEpoch(existing.createdAt, user.credentialsValidAfter)) {
+      throw new AppError(400, 'INVALID_GRANT', 'Invalid refresh token');
+    }
 
     const resource = existing.resource ?? this.deps.getApiResourceUrl();
     this.deps.assertResourceAllowed(user, resource);
@@ -286,6 +291,7 @@ export class OAuthTokenLifecycle {
 
     const user = await resolveLiveUser(this.deps.db, token.userId);
     if (!user || user.isBlocked) return null;
+    if (credentialIssuedBeforeEpoch(token.createdAt, user.credentialsValidAfter)) return null;
     const resource = token.resource ?? this.deps.getApiResourceUrl();
     this.deps.assertResourceAllowed(user, resource);
     // Expand the grant's own folder and node targets before bounding by the owner's expanded scopes, and

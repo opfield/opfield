@@ -3,6 +3,7 @@ import { container } from '@/container.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { hasScope, hasScopeBase } from '@/lib/permissions.js';
 import { TOOL_STORE_INVALIDATION_CHANNEL_PREFIX } from '@/modules/ai/ai-tool-store-invalidation.js';
+import { watchCredential } from '@/modules/auth/credential-watch.js';
 import { MFA_REQUIRED_CHANNEL_PREFIX } from '@/modules/auth/mfa-events.js';
 import { userResourceChannelUserId } from '@/modules/auth/user-resource-events.js';
 import { resolveWebSocketCredentialContext } from '@/modules/auth/websocket-auth.js';
@@ -52,6 +53,8 @@ interface ConnState {
   keepalive: ReturnType<typeof setInterval> | null;
   /** unsubscribe from this user's permissions.changed.<userId> */
   permsUnsub: (() => void) | null;
+  /** Stops re-checking the session after a security reset of the account and periodically (watchCredential). */
+  credentialWatchStop?: (() => void) | null;
   /** Messages received before authentication completes — drained on auth. */
   pendingMessages: ClientMsg[];
   preAuthMessageCount: number;
@@ -483,6 +486,10 @@ function clearAll(state: ConnState) {
     }
     state.permsUnsub = null;
   }
+  if (state.credentialWatchStop) {
+    state.credentialWatchStop();
+    state.credentialWatchStop = null;
+  }
   if (state.keepalive) {
     clearInterval(state.keepalive);
     state.keepalive = null;
@@ -522,6 +529,17 @@ function subscribePerUser(ws: WSContext, state: ConnState) {
     }
     send(ws, { type: 'permissions', scopes: state.scopes });
   });
+  const sessionToken = state.sessionToken;
+  if (sessionToken) {
+    state.credentialWatchStop = watchCredential(
+      state.user.id,
+      async () => {
+        const fresh = await authenticate(sessionToken);
+        return Boolean(fresh && !fresh.user.isBlocked);
+      },
+      () => closeUnauthenticated(ws, state)
+    );
+  }
 }
 
 /**

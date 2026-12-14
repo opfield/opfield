@@ -76,6 +76,8 @@ interface PendingStepUp {
 }
 
 const STEP_UP_TTL_SECONDS = 5 * 60;
+/** How long a fresh password or email code lets a session without a second factor enroll its first one. */
+export const ACCOUNT_PROOF_TTL_SECONDS = 10 * 60;
 const MAX_STEP_UP_FAILURES = 5;
 const STEP_UP_FAILURE_WINDOW_SECONDS = 15 * 60;
 /** A recovery code as issued: ten hex digits, upper case. Anything else is refused without hashing. */
@@ -85,6 +87,10 @@ const KEYED_RECOVERY_CODE_PREFIX = 'hmac-sha256:';
 
 function stepUpKey(sessionId: string): string {
   return `mfa:step-up:${createHash('sha256').update(sessionId).digest('base64url')}`;
+}
+
+function accountProofKey(sessionId: string): string {
+  return `mfa:account-proof:${createHash('sha256').update(sessionId).digest('base64url')}`;
 }
 
 function stepUpFailuresKey(userId: string): string {
@@ -239,8 +245,16 @@ export class MfaService {
     return token;
   }
 
+  /** The pending enrollment, or null; it ends once the account has a second factor (enrolled elsewhere meanwhile). */
   async getEnrollmentChallenge(token: string): Promise<PendingMfaEnrollment | null> {
-    return this.cacheService.get<PendingMfaEnrollment>(`mfa:enrollment:${token}`);
+    const key = `mfa:enrollment:${token}`;
+    const pending = await this.cacheService.get<PendingMfaEnrollment>(key);
+    if (!pending) return null;
+    if (await this.requiresLocalMfa(pending.userId)) {
+      await this.cacheService.delete(key);
+      return null;
+    }
+    return pending;
   }
 
   async completeEnrollmentChallenge(token: string): Promise<PendingMfaEnrollment | null> {
@@ -399,13 +413,31 @@ export class MfaService {
   }
 
   /**
+   * Record that this browser session just proved the account's sign-in factor again (its password or an email code).
+   * It lets an account without a second factor enroll its first one; it never stands in for an existing second factor.
+   */
+  async grantAccountProof(userId: string, sessionId: string): Promise<void> {
+    await this.cacheService.set<PendingStepUp>(accountProofKey(sessionId), { userId }, ACCOUNT_PROOF_TTL_SECONDS);
+  }
+
+  /**
    * Adding, replacing or removing a second factor requires a fresh proof of an
-   * existing one. An account without any factor may enroll its first one.
+   * existing one. An account without any factor enrolls its first one after a
+   * fresh password or email code (grantAccountProof), not on the strength of an
+   * open session alone.
    */
   async assertSecondFactorChangeAllowed(userId: string, sessionId: string): Promise<void> {
-    if (!(await this.requiresLocalMfa(userId))) return;
     const grant = await this.cacheService.get<PendingStepUp>(stepUpKey(sessionId));
     if (grant?.userId === userId) return;
+    if (!(await this.requiresLocalMfa(userId))) {
+      const proof = await this.cacheService.get<PendingStepUp>(accountProofKey(sessionId));
+      if (proof?.userId === userId) return;
+      throw new AppError(
+        403,
+        'ACCOUNT_PROOF_REQUIRED',
+        'Confirm your password or an email code before adding a second factor'
+      );
+    }
     throw new AppError(
       403,
       'MFA_STEP_UP_REQUIRED',

@@ -327,7 +327,7 @@ Opfield can enable OIDC, password, and email one-time-code sign-in independently
 
 ## Managing Users
 - View all users: list_users
-- manage_user administers another account: set_auth_method, rename, reset_avatar, send_password_link, send_invitation, list_sessions, revoke_session, revoke_all_sessions, reset_mfa, list_deleted and restore (the last three need admin:system). The caller's own password, MFA, passkeys, and sessions stay in the browser.
+- manage_user administers another account: set_auth_method, rename, reset_avatar, send_password_link, send_invitation, list_sessions, revoke_session, revoke_all_sessions (also their tokens and grants), list_tokens, revoke_token, reset_mfa, list_deleted and restore (the last three need admin:system). The caller's own password, MFA, passkeys, and sessions stay in the browser.
 - Change a user's group: update_user_role(userId, groupId) — changes their permissions immediately
 - Replace a user's exact additional per-user scopes: set_user_additional_permissions(userId, additionalScopes). Pass [] to reset all additional permissions without changing the user's group. Only grant scopes the acting administrator already has.
 - Block or unblock users from the Administration UI, API, or AI Workspace.

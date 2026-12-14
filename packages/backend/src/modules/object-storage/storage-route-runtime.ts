@@ -1,5 +1,4 @@
 import { OpenAPIHono } from '@hono/zod-openapi';
-import { streamSSE } from 'hono/streaming';
 import { container } from '@/container.js';
 import { getFolderScopedIds } from '@/lib/folder-scopes.js';
 import { openApiValidationHook } from '@/lib/openapi.js';
@@ -13,6 +12,7 @@ import {
   requireScopeBase,
   requireScopeForResource,
 } from '@/modules/auth/auth.middleware.js';
+import { streamSSEWhileAuthenticated } from '@/modules/auth/credential-watch.js';
 import {
   CreateResourceFolderSchema,
   MoveResourceFolderSchema,
@@ -77,7 +77,8 @@ export const storageRouteRuntime = {
   /** Apps: node allowlist guard, `app` field and list filters (see apps-host-runtime.ts). */
   apps: appsHostRuntime,
   OpenAPIHono,
-  streamSSE,
+  /** Ends a stream when the credential that opened it no longer authenticates its user. */
+  streamSSE: streamSSEWhileAuthenticated,
   container,
   openApiValidationHook,
   getResourceScopedIds,

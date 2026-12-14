@@ -17,16 +17,19 @@ import {
 } from '@/modules/admin/admin.schemas.js';
 import {
   type AdminUserActor,
+  type AdminUserTokenKind,
   createAdminUser,
   deleteAdminUser,
   listAdminUserSessions,
   listAdminUsers,
+  listAdminUserTokens,
   listDeletedAdminUsers,
   renameAdminUser,
   resetAdminUserAvatar,
   resetAdminUserMfa,
   restoreAdminUser,
   revokeAdminUserSession,
+  revokeAdminUserToken,
   revokeAllAdminUserSessions,
   sendAdminUserInvitation,
   sendAdminUserPasswordLink,
@@ -73,6 +76,7 @@ import {
   listAdminUserFoldersRoute,
   listAdminUserSessionsRoute,
   listAdminUsersRoute,
+  listAdminUserTokensRoute,
   listDeletedAdminUsersRoute,
   moveAdminUserFolderRoute,
   moveAdminUsersToFolderRoute,
@@ -82,6 +86,7 @@ import {
   resetUserAvatarRoute,
   restoreAdminUserRoute,
   revokeAdminUserSessionRoute,
+  revokeAdminUserTokenRoute,
   revokeAllAdminUserSessionsRoute,
   sendAdminUserInvitationRoute,
   sendAdminUserPasswordSetupRoute,
@@ -443,6 +448,21 @@ adminRoutes.openapi(
   async (c) => {
     await revokeAdminUserSession(adminUserActor(c), c.req.param('id')!, c.req.param('sessionId')!);
     return c.json({ message: 'Session revoked' });
+  }
+);
+
+adminRoutes.openapi(
+  { ...listAdminUserTokensRoute, middleware: requireScopeForResource('admin:users', 'id') },
+  async (c) => c.json({ data: await listAdminUserTokens(adminUserActor(c), c.req.param('id')!) })
+);
+
+adminRoutes.openapi(
+  { ...revokeAdminUserTokenRoute, middleware: requireScopeForResource('admin:users', 'id') },
+  async (c) => {
+    // The route schema validated the kind (api_token, oauth_grant or inference_token).
+    const kind = c.req.param('kind') as AdminUserTokenKind;
+    await revokeAdminUserToken(adminUserActor(c), c.req.param('id')!, kind, c.req.param('tokenId')!);
+    return c.json({ message: 'Token revoked' });
   }
 );
 

@@ -38,11 +38,50 @@ if failures > 0 then redis.call('DECR', KEYS[1]) end
 return 0
 `;
 
-function failuresKey(userId: string): string {
-  return `auth:mfa:failures:${userId}`;
+function failuresKey(userId: string, prefix = 'auth:mfa:failures:'): string {
+  return `${prefix}${userId}`;
 }
 
 export type MfaFactor = 'totp' | 'recovery_code';
+
+/** A daily failure budget other than the second factor's (MfaFailureLimit's defaults). */
+export interface FailureBudget {
+  keyPrefix: string;
+  limit: number;
+  windowSeconds: number;
+  /** `details.method` of the audit entries. */
+  auditMethod: string;
+  lockedCode: string;
+  lockedMessage: (hours: number) => string;
+  /** Whether using the budget up publishes MFA_LOCKED_CHANNEL. */
+  announceLock: boolean;
+}
+
+const MFA_FAILURE_BUDGET: FailureBudget = {
+  keyPrefix: 'auth:mfa:failures:',
+  limit: MFA_FAILURE_LIMIT,
+  windowSeconds: MFA_FAILURE_WINDOW_SECONDS,
+  auditMethod: 'mfa',
+  lockedCode: 'MFA_LOCKED',
+  lockedMessage: (hours) =>
+    `Too many wrong authentication codes for this account. Try again in about ${hours} ${hours === 1 ? 'hour' : 'hours'}, or ask an administrator to reset your second factor.`,
+  announceLock: true,
+};
+
+/** Wrong email sign-in codes one account may have within EMAIL_CODE_FAILURE_WINDOW_SECONDS from devices it has not used. */
+export const EMAIL_CODE_FAILURE_LIMIT = 30;
+export const EMAIL_CODE_FAILURE_WINDOW_SECONDS = 24 * 60 * 60;
+
+export const EMAIL_CODE_FAILURE_BUDGET: FailureBudget = {
+  keyPrefix: 'auth:email-otp:failures:',
+  limit: EMAIL_CODE_FAILURE_LIMIT,
+  windowSeconds: EMAIL_CODE_FAILURE_WINDOW_SECONDS,
+  auditMethod: 'email_otp',
+  lockedCode: 'EMAIL_CODE_LOCKED',
+  lockedMessage: (hours) =>
+    `Too many wrong email codes for this account. Try again in about ${hours} ${hours === 1 ? 'hour' : 'hours'}, or sign in from a device you used before.`,
+  announceLock: false,
+};
 
 /**
  * The account's daily budget of wrong second-factor codes at sign-in, on top of the per-challenge and per-address
@@ -54,35 +93,32 @@ export class MfaFailureLimit {
   constructor(
     private readonly cache: Pick<CacheService, 'getClient'>,
     /** The account's email for the alert, when it can be read. */
-    private readonly emailOf: (userId: string) => Promise<string | null | undefined> = async () => null
+    private readonly emailOf: (userId: string) => Promise<string | null | undefined> = async () => null,
+    private readonly budget: FailureBudget = MFA_FAILURE_BUDGET
   ) {}
 
   /** Takes an attempt of the account before its code is checked; throws 429 while the budget is used up. */
   async begin(userId: string): Promise<number> {
+    const { keyPrefix, limit, windowSeconds } = this.budget;
     const result = await this.cache
       .getClient()
-      .eval(TAKE_ATTEMPT_SCRIPT, 1, failuresKey(userId), MFA_FAILURE_LIMIT, MFA_FAILURE_WINDOW_SECONDS);
-    const [allowed, value] = Array.isArray(result) ? result.map(Number) : [0, MFA_FAILURE_WINDOW_SECONDS];
+      .eval(TAKE_ATTEMPT_SCRIPT, 1, failuresKey(userId, keyPrefix), limit, windowSeconds);
+    const [allowed, value] = Array.isArray(result) ? result.map(Number) : [0, windowSeconds];
     if (allowed === 1) return value ?? 0;
-    const retryAfterSeconds = Math.max(1, value || MFA_FAILURE_WINDOW_SECONDS);
+    const retryAfterSeconds = Math.max(1, value || windowSeconds);
     const hours = Math.ceil(retryAfterSeconds / 3600);
-    throw new AppError(
-      429,
-      'MFA_LOCKED',
-      `Too many wrong authentication codes for this account. Try again in about ${hours} ${hours === 1 ? 'hour' : 'hours'}, or ask an administrator to reset your second factor.`,
-      { retryAfterSeconds }
-    );
+    throw new AppError(429, this.budget.lockedCode, this.budget.lockedMessage(hours), { retryAfterSeconds });
   }
 
   /** The code was correct: its attempt does not count. */
   async succeeded(userId: string): Promise<void> {
-    await this.cache.getClient().eval(RELEASE_ATTEMPT_SCRIPT, 1, failuresKey(userId));
+    await this.cache.getClient().eval(RELEASE_ATTEMPT_SCRIPT, 1, failuresKey(userId, this.budget.keyPrefix));
   }
 
   /** The code was wrong: audited, and the failure that uses the budget up is announced. */
-  async failed(userId: string, factor: MfaFactor, failures: number): Promise<void> {
-    const locked = failures >= MFA_FAILURE_LIMIT;
-    if (locked) logger.warn('Second factor locked after repeated failures', { userId, failures });
+  async failed(userId: string, factor: MfaFactor | 'email_code', failures: number): Promise<void> {
+    const locked = failures >= this.budget.limit;
+    if (locked) logger.warn('Sign-in factor locked after repeated failures', { userId, factor, failures });
     if (container.isRegistered(AuditService)) {
       await container
         .resolve(AuditService)
@@ -91,15 +127,20 @@ export class MfaFailureLimit {
           action: 'auth.login_failed',
           resourceType: 'session',
           details: {
-            method: 'mfa',
+            method: this.budget.auditMethod,
             factor,
             failures,
-            ...(locked ? { reason: 'mfa_locked', lockSeconds: MFA_FAILURE_WINDOW_SECONDS } : {}),
+            ...(locked
+              ? {
+                  reason: this.budget.announceLock ? 'mfa_locked' : 'email_code_locked',
+                  lockSeconds: this.budget.windowSeconds,
+                }
+              : {}),
           },
         })
         .catch(() => undefined);
     }
-    if (locked && container.isRegistered(EventBusService)) {
+    if (locked && this.budget.announceLock && container.isRegistered(EventBusService)) {
       const email = await this.emailOf(userId).catch(() => null);
       container.resolve(EventBusService).publish(MFA_LOCKED_CHANNEL, { userId, email: email ?? null, failures });
     }

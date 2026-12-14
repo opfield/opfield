@@ -19,6 +19,7 @@ import { TOKEN_PREFIXES } from '@/lib/token-prefixes.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import { getAuditRequestContext } from '@/modules/audit/audit-request-context.js';
+import { credentialIssuedBeforeEpoch } from '@/modules/auth/credential-epoch.js';
 import { resolveLiveUser } from '@/modules/auth/live-session-user.js';
 import { apiTokenChangedChannel } from '@/modules/auth/user-resource-events.js';
 import type { EventBusService } from '@/services/event-bus.service.js';
@@ -343,6 +344,8 @@ export class TokensService {
 
     if (!user) return null;
     if (user.isBlocked) return null;
+    // Issued before the account's last security reset (a concurrent request outran the revocation).
+    if (credentialIssuedBeforeEpoch(token.createdAt, user.credentialsValidAfter)) return null;
 
     // Expand the token's own folder and node grants first, then bound them by the owner's expanded
     // scopes: a bounded folder grant is never expanded afterwards, so a token can never reach resources

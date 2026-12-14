@@ -7,6 +7,7 @@ import { canUseAI } from '@/lib/permissions.js';
 import { withRateLimitRedisTimeout } from '@/lib/rate-limit-timeout.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { runWithAuditRequestContext } from '@/modules/audit/audit-request-context.js';
+import { watchCredential } from '@/modules/auth/credential-watch.js';
 import {
   type LiveSessionUser,
   requiresSessionMfaReauthentication,
@@ -267,6 +268,32 @@ function subscribeToUserRuntime(ws: WSContext, state: WSConnectionState, userId:
         });
       });
   });
+  // A security reset of the account, sign-out or a block closes the socket without waiting for the next message.
+  const sessionId = state.sessionId;
+  if (sessionId) {
+    const unsubscribeRuntime = state.runtimeUnsubscribe;
+    const stopCredentialWatch = watchCredential(
+      userId,
+      async () => {
+        const fresh = await authenticateFromSession(sessionId);
+        return Boolean(fresh && !fresh.user.isBlocked);
+      },
+      () => {
+        state.authenticated = false;
+        unsubscribeFromUserRuntime(state);
+        send(ws, { type: 'auth_error', message: 'Session expired or role changed' });
+        try {
+          ws.close();
+        } catch {
+          /* ignore */
+        }
+      }
+    );
+    state.runtimeUnsubscribe = () => {
+      unsubscribeRuntime();
+      stopCredentialWatch();
+    };
+  }
 }
 
 function unsubscribeFromUserRuntime(state: WSConnectionState): void {

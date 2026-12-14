@@ -59,6 +59,18 @@ export interface BrowserSession {
   isCurrent: boolean;
 }
 
+/** An API token, OAuth grant or inference key of a user, as an administrator sees it (no secret). */
+export interface AdminUserToken {
+  kind: "api_token" | "oauth_grant" | "inference_token";
+  id: string;
+  name: string;
+  tokenPrefix: string | null;
+  scopes: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+}
+
 // Permission Group
 export interface PermissionGroup {
   id: string;

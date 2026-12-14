@@ -1,4 +1,5 @@
-import { container } from '@/container.js';
+import { container, TOKENS } from '@/container.js';
+import type { DrizzleClient } from '@/db/client.js';
 import { canManageUser, hasScope, hasScopeForCreation, isScopeSubset } from '@/lib/permissions.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { CreateUserInput, UpdateUserAuthMethodInput } from '@/modules/admin/admin.schemas.js';
@@ -16,11 +17,15 @@ import {
   requireManageableUser,
 } from '@/modules/admin/admin-user-guards.js';
 import { assertSmtpVerified, inviteCreatedUser, sendSignInOnboarding } from '@/modules/admin/admin-user-invitation.js';
+import { revokeUserCredentials } from '@/modules/auth/credential-revocation.js';
 import { LocalAuthService } from '@/modules/auth/local-auth.service.js';
 import { MfaService } from '@/modules/auth/mfa.service.js';
 import { isDemoVisitor } from '@/modules/demo/demo-mode.js';
 import { GroupService } from '@/modules/groups/group.service.js';
+import { InferenceTokenService } from '@/modules/inference/inference-token.service.js';
 import { resolveGitScopePathQualifiers } from '@/modules/integrations/git-scope-paths.js';
+import { OAuthService } from '@/modules/oauth/oauth.service.js';
+import { TokensService } from '@/modules/tokens/tokens.service.js';
 import { SessionService } from '@/services/session.service.js';
 import type { User } from '@/types.js';
 
@@ -223,6 +228,7 @@ export async function resetAdminUserMfa(
   if (denyReason) throw new AppError(403, 'PRIVILEGE_BOUNDARY', denyReason);
   await container.resolve(MfaService).resetMfa(targetUser.id);
   await container.resolve(SessionService).destroyAllUserSessions(targetUser.id);
+  await revokeUserCredentials(container.resolve<DrizzleClient>(TOKENS.DrizzleClient), targetUser.id);
   await auditServiceOf(services).log({
     userId: actor.user.id,
     action: 'user.mfa_reset',
@@ -231,7 +237,7 @@ export async function resetAdminUserMfa(
     details: { targetUserId: targetUser.id },
     userAgent: actor.userAgent,
   });
-  return { message: 'MFA reset and browser sessions revoked' };
+  return { message: 'MFA reset; sessions, tokens and grants revoked' };
 }
 
 export async function updateAdminUserGroups(
@@ -436,6 +442,102 @@ export async function listAdminUserSessions(
   return container.resolve(SessionService).listPublicUserSessions(userId, currentSessionId);
 }
 
+export const ADMIN_USER_TOKEN_KINDS = ['api_token', 'oauth_grant', 'inference_token'] as const;
+export type AdminUserTokenKind = (typeof ADMIN_USER_TOKEN_KINDS)[number];
+
+export interface AdminUserToken {
+  kind: AdminUserTokenKind;
+  id: string;
+  /** The token's name, or the OAuth client's. */
+  name: string;
+  /** The visible start of the token (none for an OAuth grant). */
+  tokenPrefix: string | null;
+  scopes: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+}
+
+/** The user's API tokens, OAuth grants and active inference keys, newest use first. No secret is part of it. */
+export async function listAdminUserTokens(
+  actor: AdminUserActor,
+  userId: string,
+  services: AdminUserActionServices = {}
+): Promise<AdminUserToken[]> {
+  assertNotOwnSignInFromProgrammaticCaller(actor, userId);
+  await requireManageableUser(actor, userId, services);
+  const [apiTokens, grants, inferenceTokens] = await Promise.all([
+    container.resolve(TokensService).listTokens(userId),
+    container.resolve(OAuthService).listUserAuthorizations(userId),
+    container.resolve(InferenceTokenService).listTokens(userId),
+  ]);
+  const tokens: AdminUserToken[] = [
+    ...apiTokens.map((token) => ({
+      kind: 'api_token' as const,
+      id: token.id,
+      name: token.name,
+      tokenPrefix: token.tokenPrefix,
+      scopes: token.scopes,
+      createdAt: token.createdAt,
+      lastUsedAt: token.lastUsedAt,
+      expiresAt: token.expiresAt ?? null,
+    })),
+    ...grants.map((grant) => ({
+      kind: 'oauth_grant' as const,
+      id: grant.id,
+      name: grant.clientName,
+      tokenPrefix: null,
+      scopes: grant.scopes,
+      createdAt: grant.createdAt,
+      lastUsedAt: grant.lastUsedAt,
+      expiresAt: grant.expiresAt,
+    })),
+    ...inferenceTokens
+      .filter((token) => token.status === 'active')
+      .map((token) => ({
+        kind: 'inference_token' as const,
+        id: token.id,
+        name: token.name,
+        tokenPrefix: token.tokenPrefix,
+        scopes: [],
+        createdAt: token.createdAt,
+        lastUsedAt: token.lastUsedAt,
+        expiresAt: token.expiresAt,
+      })),
+  ];
+  return tokens.sort((a, b) => Date.parse(b.lastUsedAt ?? b.createdAt) - Date.parse(a.lastUsedAt ?? a.createdAt));
+}
+
+/** Revokes one API token, OAuth grant or inference key of the user. */
+export async function revokeAdminUserToken(
+  actor: AdminUserActor,
+  userId: string,
+  kind: AdminUserTokenKind,
+  tokenId: string,
+  services: AdminUserActionServices = {}
+): Promise<void> {
+  assertNotOwnSignInFromProgrammaticCaller(actor, userId);
+  const targetUser = await requireManageableUser(actor, userId, services);
+  if (kind === 'api_token') await container.resolve(TokensService).revokeToken(userId, tokenId);
+  else if (kind === 'oauth_grant') await container.resolve(OAuthService).revokeUserAuthorization(userId, tokenId);
+  else if (kind === 'inference_token') await container.resolve(InferenceTokenService).revokeToken(userId, tokenId);
+  else throw new AppError(400, 'INVALID_TOKEN_KIND', 'Unknown token kind');
+  await auditServiceOf(services).log({
+    userId: actor.user.id,
+    action: 'user.token_revoke',
+    resourceType: 'user',
+    resourceId: userId,
+    details: {
+      kind,
+      tokenId,
+      targetUserId: targetUser.id,
+      targetUserEmail: targetUser.email,
+      targetUserName: targetUser.name,
+    },
+    userAgent: actor.userAgent,
+  });
+}
+
 export async function revokeAdminUserSession(
   actor: AdminUserActor,
   userId: string,
@@ -468,6 +570,8 @@ export async function revokeAllAdminUserSessions(
   assertNotOwnSignInFromProgrammaticCaller(actor, userId);
   const targetUser = await requireManageableUser(actor, userId, services);
   await container.resolve(SessionService).destroyAllUserSessions(userId);
+  // Everything signed in as the user goes: API tokens, OAuth grants, inference keys and route sign-ins too.
+  await revokeUserCredentials(container.resolve<DrizzleClient>(TOKENS.DrizzleClient), userId);
   await auditServiceOf(services).log({
     userId: actor.user.id,
     action: 'user.sessions_revoke_all',

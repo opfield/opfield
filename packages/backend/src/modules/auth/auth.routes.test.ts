@@ -557,6 +557,87 @@ describe('second-factor step-up', () => {
     expect(verifyAuthentication).toHaveBeenCalledWith('challenge-value-1234', { id: 'credential' }, USER.id, false);
     expect(grantStepUp).toHaveBeenCalledWith(USER.id, 'current-session-id');
   });
+
+  function accountProofApp(verified: { password?: unknown; email?: unknown }) {
+    registerDependencies();
+    const localUser = { ...USER, authMethod: 'password' as const };
+    container.registerInstance(TOKENS.DrizzleClient, {
+      query: {
+        users: { findFirst: vi.fn().mockResolvedValue(localUser) },
+        permissionGroups: {
+          findMany: vi
+            .fn()
+            .mockResolvedValue([{ id: USER.groupId, parentId: null, name: USER.groupName, scopes: USER.scopes }]),
+        },
+      },
+    } as unknown as DrizzleClient);
+    container.registerInstance(NetworkSettingsService, {
+      getConfig: vi
+        .fn()
+        .mockResolvedValue({ clientIpSource: 'auto', trustedProxyCidrs: [], trustCloudflareHeaders: false }),
+    } as unknown as NetworkSettingsService);
+    const localAuth = {
+      authenticatePassword: vi.fn().mockResolvedValue(verified.password ?? null),
+      verifyEmailOtp: vi.fn().mockResolvedValue(verified.email ?? null),
+    };
+    const grantAccountProof = vi.fn().mockResolvedValue(undefined);
+    container.registerInstance(LocalAuthService, localAuth as unknown as LocalAuthService);
+    container.registerInstance(MfaService, { grantAccountProof } as unknown as MfaService);
+    const app = new Hono<AppEnv>();
+    app.onError(errorHandler);
+    app.route('/auth', authRoutes);
+    const post = (path: string, body: unknown) =>
+      app.request(path, {
+        method: 'POST',
+        headers: {
+          Cookie: 'session_id=current-session-id',
+          'X-CSRF-Token': 'csrf-token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+    return { post, localAuth, grantAccountProof, localUser };
+  }
+
+  it('records an account proof for the session after the signed-in account password', async () => {
+    const { post, localAuth, grantAccountProof, localUser } = accountProofApp({
+      password: { ...USER, authMethod: 'password' },
+    });
+
+    const response = await post('/auth/me/mfa/account-proof/password', { password: 'correct horse' });
+
+    expect(response.status).toBe(200);
+    expect(localAuth.authenticatePassword).toHaveBeenCalledWith(localUser.email, 'correct horse', expect.any(Object));
+    expect(grantAccountProof).toHaveBeenCalledWith(USER.id, 'current-session-id');
+  });
+
+  it('refuses an account proof for a wrong password or another account', async () => {
+    const wrong = accountProofApp({});
+    expect((await wrong.post('/auth/me/mfa/account-proof/password', { password: 'wrong' })).status).toBe(401);
+    expect(wrong.grantAccountProof).not.toHaveBeenCalled();
+
+    const other = accountProofApp({ password: { ...USER, id: 'another-user' } });
+    expect((await other.post('/auth/me/mfa/account-proof/password', { password: 'other' })).status).toBe(401);
+    expect(other.grantAccountProof).not.toHaveBeenCalled();
+  });
+
+  it('records an account proof after an email code of the signed-in account only', async () => {
+    const valid = accountProofApp({ email: { ...USER } });
+    const accepted = await valid.post('/auth/me/mfa/account-proof/email/verify', {
+      challengeId: 'challenge-1',
+      code: '123456',
+    });
+    expect(accepted.status).toBe(200);
+    expect(valid.grantAccountProof).toHaveBeenCalledWith(USER.id, 'current-session-id');
+
+    const other = accountProofApp({ email: { ...USER, id: 'another-user' } });
+    const refused = await other.post('/auth/me/mfa/account-proof/email/verify', {
+      challengeId: 'challenge-1',
+      code: '123456',
+    });
+    expect(refused.status).toBe(401);
+    expect(other.grantAccountProof).not.toHaveBeenCalled();
+  });
 });
 
 describe('recovery code regeneration', () => {
@@ -691,6 +772,8 @@ describe('impersonated sessions', () => {
     ['/auth/me/mfa/totp/confirm', 'POST'],
     ['/auth/me/mfa/totp/reset', 'POST'],
     ['/auth/me/mfa/step-up', 'POST'],
+    ['/auth/me/mfa/account-proof/password', 'POST'],
+    ['/auth/me/mfa/account-proof/email/verify', 'POST'],
     ['/auth/me/sessions/revoke-others', 'POST'],
     ['/auth/me/sessions/session-public-id', 'DELETE'],
   ])('refuses %s %s while impersonating', async (path, method) => {

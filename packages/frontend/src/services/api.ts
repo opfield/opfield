@@ -6,6 +6,7 @@ import { hasLicenseFeature, type LicenseFeature } from "@/stores/license-paywall
 import { useUIStore } from "@/stores/ui";
 import { useUIBootstrapStore } from "@/stores/ui-bootstrap";
 import type {
+  AdminUserToken,
   Alert,
   ApiToken,
   AuditLogEntry,
@@ -593,6 +594,23 @@ class ApiClient extends withAppsApi(
 
   async revokeAdminUserSession(userId: string, sessionId: string): Promise<void> {
     await this.request(`/admin/users/${userId}/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async listAdminUserTokens(userId: string): Promise<AdminUserToken[]> {
+    const response = await this.request<{ data: AdminUserToken[] }>(
+      `/admin/users/${userId}/tokens`
+    );
+    return response.data;
+  }
+
+  async revokeAdminUserToken(
+    userId: string,
+    kind: AdminUserToken["kind"],
+    tokenId: string
+  ): Promise<void> {
+    await this.request(`/admin/users/${userId}/tokens/${kind}/${encodeURIComponent(tokenId)}`, {
       method: "DELETE",
     });
   }

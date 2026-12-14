@@ -11,18 +11,22 @@ import {
   UpdateUserNameSchema,
 } from '@/modules/admin/admin.schemas.js';
 import {
+  ADMIN_USER_TOKEN_KINDS,
   type AdminUserActionServices,
   type AdminUserActor,
+  type AdminUserTokenKind,
   createAdminUser,
   deleteAdminUser,
   listAdminUserSessions,
   listAdminUsers,
+  listAdminUserTokens,
   listDeletedAdminUsers,
   renameAdminUser,
   resetAdminUserAvatar,
   resetAdminUserMfa,
   restoreAdminUser,
   revokeAdminUserSession,
+  revokeAdminUserToken,
   revokeAllAdminUserSessions,
   sendAdminUserInvitation,
   sendAdminUserPasswordLink,
@@ -571,7 +575,27 @@ export abstract class AIServiceAdministrationTools extends AIServiceInteractionT
       }
       case 'revoke_all_sessions':
         await revokeAllAdminUserSessions(actor, userId, services);
-        return { message: 'All sessions revoked' };
+        return { message: 'All sessions, tokens and grants revoked' };
+      case 'list_tokens':
+        return { data: await listAdminUserTokens(actor, userId, services) };
+      case 'revoke_token': {
+        const kind = String(a.tokenKind ?? '');
+        if (!(ADMIN_USER_TOKEN_KINDS as readonly string[]).includes(kind)) {
+          throw new AppError(
+            400,
+            'INVALID_AI_TOOL_ARGUMENT',
+            `tokenKind must be one of ${ADMIN_USER_TOKEN_KINDS.join(', ')}`
+          );
+        }
+        await revokeAdminUserToken(
+          actor,
+          userId,
+          kind as AdminUserTokenKind,
+          requiredId(a.tokenId, 'tokenId'),
+          services
+        );
+        return { message: 'Token revoked' };
+      }
       case 'reset_mfa':
         return resetAdminUserMfa(actor, userId, services);
       case 'restore': {

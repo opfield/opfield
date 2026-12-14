@@ -39,6 +39,7 @@ export const MfaStepUpSchema = z
   .refine((value) => Number(Boolean(value.totpCode)) + Number(Boolean(value.recoveryCode)) === 1, {
     message: 'Provide exactly one verification method',
   });
+export const AccountProofPasswordSchema = z.object({ password: z.string().min(1).max(72) });
 export const MfaEnrollmentTokenSchema = z.object({ token: z.string().min(16).max(128) });
 export const MfaEnrollmentConfirmSchema = MfaEnrollmentTokenSchema.extend({ code: z.string().regex(/^\d{6}$/) });
 export const PasskeyResponseSchema = z.object({ response: z.any() });

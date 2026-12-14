@@ -165,10 +165,10 @@ const OPERATION_POLICIES: Record<string, Record<string, AIToolOperationPolicy>> 
   }),
   manage_system_alerts: operationPolicies({ read: ['list'], update: ['dismiss'] }),
   manage_user: operationPolicies({
-    read: ['list_sessions', 'list_deleted'],
+    read: ['list_sessions', 'list_tokens', 'list_deleted'],
     update: ['set_auth_method', 'rename', 'reset_avatar', 'restore'],
     external: ['send_password_link', 'send_invitation'],
-    delete: ['revoke_session', 'revoke_all_sessions'],
+    delete: ['revoke_session', 'revoke_all_sessions', 'revoke_token'],
     destructive: ['reset_mfa'],
   }),
   manage_node: operationPolicies({

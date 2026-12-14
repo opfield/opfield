@@ -1,6 +1,5 @@
 import { OpenAPIHono } from '@hono/zod-openapi';
 import type { Context } from 'hono';
-import { streamSSE } from 'hono/streaming';
 import { container } from '@/container.js';
 import { getFolderScopedIds } from '@/lib/folder-scopes.js';
 import { openApiValidationHook } from '@/lib/openapi.js';
@@ -19,6 +18,7 @@ import {
   requireScopeBase,
   requireScopeForResource,
 } from '@/modules/auth/auth.middleware.js';
+import { streamSSEWhileAuthenticated } from '@/modules/auth/credential-watch.js';
 import {
   FileBrowseSchema,
   FileMoveSchema,
@@ -786,7 +786,7 @@ nodesRoutes.openapi(
 
     c.header('Cache-Control', 'no-cache, no-transform');
     c.header('X-Accel-Buffering', 'no');
-    return streamSSE(c, async (stream) => {
+    return streamSSEWhileAuthenticated(c, async (stream) => {
       monitoringService.registerClient(nodeId, { focused });
 
       const history = await monitoringService.getHistory(nodeId);
@@ -835,7 +835,7 @@ nodesRoutes.openapi({ ...nodeDaemonLogsRoute, middleware: requireScopeForResourc
     search: c.req.query('search') ?? '',
   });
 
-  return streamSSE(c, async (stream) => {
+  return streamSSEWhileAuthenticated(c, async (stream) => {
     // Send buffered history (filtered)
     const history = getDaemonLogHistory(nodeId).filter(matchesFilter).slice(-300);
     await stream.writeSSE({
@@ -891,7 +891,7 @@ nodesRoutes.openapi({ ...nodeNginxLogsRoute, middleware: requireScopeForResource
     statuses: splitLogFilterList(c.req.query('status'), (status) => status),
   });
 
-  return streamSSE(c, async (stream) => {
+  return streamSSEWhileAuthenticated(c, async (stream) => {
     await stream.writeSSE({
       data: JSON.stringify({ connected: true, nodeId, hostCount: visibleHostIds.size }),
       event: 'connected',

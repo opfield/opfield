@@ -14,11 +14,13 @@ import type { GeneralSettingsService } from '@/modules/settings/general-settings
 import type { CacheService } from '@/services/cache.service.js';
 import type { SessionService } from '@/services/session.service.js';
 import type { User } from '@/types.js';
-import { AccountSignInThrottle, type SignInClient } from './account-sign-in-throttle.js';
+import { AccountSignInThrottle, isKnownDeviceOf, type SignInClient } from './account-sign-in-throttle.js';
 import type { AuthSettingsService } from './auth.settings.service.js';
 import type { AuthEmailRateSlot } from './auth-email-queue.service.js';
 import type { AuthMailService } from './auth-mail.service.js';
+import { revokeUserCredentials } from './credential-revocation.js';
 import { EmailCodeIssuanceLimit } from './email-code-issuance-limit.js';
+import { EMAIL_CODE_FAILURE_BUDGET, MfaFailureLimit } from './mfa-failure-limit.js';
 
 const EMAIL_CHALLENGE_TTL_SECONDS = 10 * 60;
 const PASSWORD_LINK_TTL_SECONDS = 30 * 60;
@@ -177,6 +179,7 @@ function normalizeEmail(email: string): string {
 export class LocalAuthService {
   private readonly signInThrottle: AccountSignInThrottle;
   private readonly emailCodeLimit: EmailCodeIssuanceLimit;
+  private readonly emailCodeFailures: MfaFailureLimit;
 
   constructor(
     @inject(TOKENS.DrizzleClient) private readonly db: DrizzleClient,
@@ -189,6 +192,7 @@ export class LocalAuthService {
   ) {
     this.signInThrottle = new AccountSignInThrottle(cacheService);
     this.emailCodeLimit = new EmailCodeIssuanceLimit(cacheService);
+    this.emailCodeFailures = new MfaFailureLimit(cacheService, undefined, EMAIL_CODE_FAILURE_BUDGET);
   }
 
   async authenticatePassword(email: string, password: string, client: SignInClient = {}): Promise<User | null> {
@@ -265,8 +269,22 @@ export class LocalAuthService {
     if (challenge?.purpose !== 'email_otp') return null;
     const subject = { userId: challenge.userId };
     await this.signInThrottle.beginAttempt(subject, 'email_otp', client);
-    const userId = await this.consumeChallenge(challengeId, 'email_otp', code);
-    if (!userId) return null;
+    // The account's daily budget of wrong codes. A device the account signed in on before is not counted, so codes
+    // guessed elsewhere do not lock the owner out there; every wrong code is audited.
+    const counted = !isKnownDeviceOf(subject, client);
+    const failures = counted ? await this.emailCodeFailures.begin(subject.userId) : 0;
+    let userId: string | null;
+    try {
+      userId = await this.consumeChallenge(challengeId, 'email_otp', code);
+    } catch (error) {
+      if (counted) await this.emailCodeFailures.succeeded(subject.userId).catch(() => undefined);
+      throw error;
+    }
+    if (!userId) {
+      await this.emailCodeFailures.failed(subject.userId, 'email_code', failures);
+      return null;
+    }
+    if (counted) await this.emailCodeFailures.succeeded(subject.userId);
     await this.signInThrottle.attemptSucceeded(subject, client);
     return resolveLiveUser(this.db, userId);
   }
@@ -366,6 +384,7 @@ export class LocalAuthService {
       .values({ userId: challenge, passwordHash, changedAt: new Date() })
       .onConflictDoUpdate({ target: userPasswordCredentials.userId, set: { passwordHash, changedAt: new Date() } });
     await this.sessionService.destroyAllUserSessions(challenge);
+    await revokeUserCredentials(this.db, challenge);
     await this.auditService.log({
       userId: challenge,
       action: 'auth.password_changed',

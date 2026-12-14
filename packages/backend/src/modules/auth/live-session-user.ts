@@ -127,6 +127,7 @@ export async function resolveLiveUser(db: DrizzleClient, userId: string): Promis
     isBlocked: dbUser.isBlocked || Boolean(dbUser.deletedAt),
     blockedBy: dbUser.isBlocked ? (dbUser.blockedBy ?? 'admin') : null,
     isDeleted: Boolean(dbUser.deletedAt),
+    credentialsValidAfter: dbUser.credentialsValidAfter?.getTime() ?? null,
     aiApprovalMode: dbUser.aiApprovalMode,
   };
 }

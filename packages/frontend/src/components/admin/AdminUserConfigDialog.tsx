@@ -28,29 +28,38 @@ import {
 import { toastApiError } from "@/lib/api-error-toast";
 import { getInitials } from "@/lib/utils";
 import { api } from "@/services/api";
-import type { BrowserSession, User } from "@/types";
+import type { AdminUserToken, BrowserSession, User } from "@/types";
 
 type LocalAuthMethod = "password" | "email_otp" | "oidc";
 
-/** The session count; the dialog opens once it is known. */
+/** The session or token count; the dialog opens once it is known. */
 function ActiveSessionsSummary({
   loading,
   count,
+  noun = "active session",
   onOpen,
 }: {
   loading: boolean;
   count: number;
+  noun?: string;
   onOpen: () => void;
 }) {
   useContentLoading(loading);
   if (loading) return null;
-  if (count === 0) return <span className="text-sm text-muted-foreground">No active sessions</span>;
+  if (count === 0) return <span className="text-sm text-muted-foreground">No {noun}s</span>;
   return (
     <Button variant="link" className="h-auto p-0" onClick={onOpen}>
-      {count} active session{count === 1 ? "" : "s"}
+      {count} {noun}
+      {count === 1 ? "" : "s"}
     </Button>
   );
 }
+
+const TOKEN_KIND_LABELS: Record<AdminUserToken["kind"], string> = {
+  api_token: "API token",
+  oauth_grant: "OAuth grant",
+  inference_token: "Inference key",
+};
 
 export function AdminUserConfigDialog({
   open,
@@ -72,6 +81,10 @@ export function AdminUserConfigDialog({
   // The user whose sessions this opening has loaded. Later reloads update in place.
   const [sessionsLoadedFor, setSessionsLoadedFor] = useState<string | null>(null);
   const [sessionsDialogOpen, setSessionsDialogOpen] = useState(false);
+  const [tokens, setTokens] = useState<AdminUserToken[]>([]);
+  // The user whose tokens this opening has loaded.
+  const [tokensLoadedFor, setTokensLoadedFor] = useState<string | null>(null);
+  const [tokensDialogOpen, setTokensDialogOpen] = useState(false);
   // The action whose request runs; every action is disabled meanwhile.
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const saving = busyAction !== null;
@@ -84,6 +97,7 @@ export function AdminUserConfigDialog({
   useEffect(() => {
     if (present) return;
     setSessionsDialogOpen(false);
+    setTokensDialogOpen(false);
     setPasswordLinkCoolingDown(false);
     if (passwordLinkCooldownTimer.current !== null) {
       window.clearTimeout(passwordLinkCooldownTimer.current);
@@ -107,6 +121,8 @@ export function AdminUserConfigDialog({
     if (open) {
       setSessions([]);
       setSessionsLoadedFor(null);
+      setTokens([]);
+      setTokensLoadedFor(null);
     }
   }
 
@@ -114,7 +130,19 @@ export function AdminUserConfigDialog({
     if (!open || !user) return;
     setName(user.name ?? user.email);
     setSessionsDialogOpen(false);
+    setTokensDialogOpen(false);
     let active = true;
+    void api
+      .listAdminUserTokens(user.id)
+      .then((result) => {
+        if (active) setTokens(result);
+      })
+      .catch((error) => {
+        if (active) toastApiError(error, "Failed to load tokens");
+      })
+      .finally(() => {
+        if (active) setTokensLoadedFor(user.id);
+      });
     void api
       .listAdminUserSessions(user.id)
       .then((result) => {
@@ -134,6 +162,7 @@ export function AdminUserConfigDialog({
   if (!user) return null;
 
   const sessionsLoading = sessionsLoadedFor !== user.id;
+  const tokensLoading = tokensLoadedFor !== user.id;
   const isBusy = (action: string) => busyAction === action;
 
   const authMethod = (user.authMethod ?? "oidc") as LocalAuthMethod;
@@ -172,6 +201,8 @@ export function AdminUserConfigDialog({
       const blocked = !user.isBlocked;
       await api.blockUser(user.id, blocked);
       onUserUpdated({ ...user, isBlocked: blocked, blockedBy: blocked ? "admin" : null });
+      // Blocking revokes the user's tokens and grants; unblocking does not bring them back.
+      if (blocked) setTokens([]);
       toast.success(blocked ? "User blocked" : "User unblocked");
     });
 
@@ -181,8 +212,8 @@ export function AdminUserConfigDialog({
       title: "Change Sign-In Method",
       description:
         nextMethod === "password"
-          ? "Existing browser sessions will be revoked and the user will receive a password-setup link."
-          : "Existing browser sessions will be revoked.",
+          ? "Existing sessions, API tokens, OAuth grants and inference keys will be revoked, and the user will receive a password-setup link."
+          : "Existing sessions, API tokens, OAuth grants and inference keys will be revoked.",
       confirmLabel: "Change method",
     });
     if (!accepted) return;
@@ -190,6 +221,7 @@ export function AdminUserConfigDialog({
       const updated = await api.updateUserAuthMethod(user.id, nextMethod);
       onUserUpdated(updated);
       setSessions([]);
+      setTokens([]);
       toast.success("Sign-in method updated");
     });
   };
@@ -230,14 +262,24 @@ export function AdminUserConfigDialog({
     run("sessions", async () => {
       await api.revokeAllAdminUserSessions(user.id);
       setSessions([]);
-      toast.success("All browser sessions revoked");
+      setTokens([]);
+      toast.success("All sessions, tokens and grants revoked");
+    });
+
+  const revokeToken = (token: AdminUserToken) =>
+    run(`token:${token.kind}:${token.id}`, async () => {
+      await api.revokeAdminUserToken(user.id, token.kind, token.id);
+      setTokens((current) =>
+        current.filter((entry) => !(entry.kind === token.kind && entry.id === token.id))
+      );
+      toast.success(`${TOKEN_KIND_LABELS[token.kind]} revoked`);
     });
 
   const resetMfa = async () => {
     const accepted = await confirm({
       title: "Reset MFA",
       description:
-        "This removes the user's Opfield TOTP, passkeys, recovery codes, and browser sessions.",
+        "This removes the user's Opfield TOTP, passkeys and recovery codes, ends their sessions, and revokes their API tokens, OAuth grants and inference keys.",
       confirmLabel: "Reset MFA",
       variant: "destructive",
     });
@@ -245,6 +287,7 @@ export function AdminUserConfigDialog({
     await run("mfa", async () => {
       await api.resetAdminUserMfa(user.id);
       setSessions([]);
+      setTokens([]);
       toast.success("MFA reset");
     });
   };
@@ -260,6 +303,7 @@ export function AdminUserConfigDialog({
     await run("delete", async () => {
       await api.deleteUser(user.id);
       setSessionsDialogOpen(false);
+      setTokensDialogOpen(false);
       onOpenChange(false);
       onUserDeleted(user);
       toast.success("User deleted");
@@ -431,6 +475,23 @@ export function AdminUserConfigDialog({
                 </div>
               </section>
 
+              <section className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                <div>
+                  <p className="text-sm font-medium">Tokens</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    API tokens, OAuth grants and inference keys that act as this account.
+                  </p>
+                </div>
+                <div className="shrink-0">
+                  <ActiveSessionsSummary
+                    loading={tokensLoading}
+                    count={tokens.length}
+                    noun="token"
+                    onOpen={() => setTokensDialogOpen(true)}
+                  />
+                </div>
+              </section>
+
               {canResetMfa && !isOidc && (
                 <section className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <div>
@@ -505,7 +566,8 @@ export function AdminUserConfigDialog({
             <DialogTitle>Active Sessions</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            Browser sessions currently authorized for this account.
+            Browser sessions currently authorized for this account. Revoke all also revokes its API
+            tokens, OAuth grants and inference keys.
           </p>
           <div className="border border-border">
             <div className={`${DIALOG_LIST_CLASS} divide-y divide-border overscroll-contain`}>
@@ -544,6 +606,56 @@ export function AdminUserConfigDialog({
             >
               Revoke all
             </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={tokensDialogOpen} onOpenChange={setTokensDialogOpen}>
+        <DialogContent aria-describedby={undefined} className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Tokens</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            API tokens, OAuth grants and inference keys that act as this account.
+          </p>
+          <div className="border border-border">
+            <div className={`${DIALOG_LIST_CLASS} divide-y divide-border overscroll-contain`}>
+              {tokens.length === 0 && (
+                <p className="px-3 py-3 text-sm text-muted-foreground">No tokens</p>
+              )}
+              {tokens.map((token) => (
+                <div
+                  key={`${token.kind}:${token.id}`}
+                  className="flex items-center justify-between gap-3 px-3 py-3"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">{token.name}</p>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {TOKEN_KIND_LABELS[token.kind]}
+                      {token.tokenPrefix ? ` · ${token.tokenPrefix}` : ""} ·{" "}
+                      {token.lastUsedAt ? (
+                        <>
+                          Last used <RelativeTime value={token.lastUsedAt} />
+                        </>
+                      ) : (
+                        "Never used"
+                      )}
+                    </p>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => revokeToken(token)}
+                    pending={isBusy(`token:${token.kind}:${token.id}`)}
+                    disabled={saving}
+                    aria-label={`Revoke ${TOKEN_KIND_LABELS[token.kind]} ${token.name}`}
+                    title="Revoke"
+                  >
+                    <Trash2 />
+                  </Button>
+                </div>
+              ))}
+            </div>
           </div>
         </DialogContent>
       </Dialog>

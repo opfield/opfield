@@ -21,6 +21,7 @@ import { OAUTH_CLIENT_ID_PREFIX, TOKEN_PREFIXES } from '@/lib/token-prefixes.js'
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import type { AuthSettingsService } from '@/modules/auth/auth.settings.service.js';
+import { credentialIssuedBeforeEpoch } from '@/modules/auth/credential-epoch.js';
 import { resolveLiveUser } from '@/modules/auth/live-session-user.js';
 import { oauthAuthorizationChangedChannel } from '@/modules/auth/user-resource-events.js';
 import type { GeneralSettingsService } from '@/modules/settings/general-settings.service.js';
@@ -424,6 +425,9 @@ export class OAuthService {
 
     const user = await resolveLiveUser(this.db, code.userId);
     if (!user || user.isBlocked) throw new AppError(400, 'INVALID_GRANT', 'User is no longer active');
+    if (credentialIssuedBeforeEpoch(code.createdAt, user.credentialsValidAfter)) {
+      throw new AppError(400, 'INVALID_GRANT', 'Invalid authorization code');
+    }
     const resource = code.resource ?? this.getApiResourceUrl();
     this.assertResourceAllowed(user, resource);
     const scopes = this.grantScopes(user, resource, code.scopes);
