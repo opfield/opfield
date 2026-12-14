@@ -27,6 +27,8 @@ export const sandboxJobs = pgTable(
     stderrCursor: varchar('stderr_cursor', { length: 128 }),
     revocationReason: text('revocation_reason'),
     error: text('error'),
+    /** What a finished job wrote (at most the output limit), kept once its container is removed. */
+    output: text('output'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp('started_at', { withTimezone: true }),
     finishedAt: timestamp('finished_at', { withTimezone: true }),

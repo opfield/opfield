@@ -125,6 +125,8 @@ export interface SandboxRunnerSendArtifactParams extends SandboxRunnerProcessPar
 
 export interface SandboxRunnerReadOutputParams extends SandboxRunnerProcessParams {
   tail?: number;
+  /** All of the output (up to the output limit) instead of the last `tail` lines. */
+  all?: boolean;
 }
 
 export interface SandboxRunnerWaitProcessParams extends SandboxRunnerProcessParams {
@@ -150,6 +152,8 @@ export interface SandboxRunnerExecutionResult {
   outputBytes: number;
   timedOut: boolean;
   workspaceUsageBytes: number;
+  /** The workspace watch stopped the sandbox for passing its reservation. */
+  workspaceQuotaStopped?: boolean;
 }
 
 export interface SandboxRunnerProcessResult {
@@ -170,6 +174,8 @@ export interface SandboxRunnerWaitProcessResult {
   exitCode: number;
   outputBytes: number;
   workspaceUsageBytes: number;
+  /** The workspace watch stopped the sandbox for passing its reservation. */
+  workspaceQuotaStopped?: boolean;
 }
 
 export interface SandboxRunnerFetchResult {
