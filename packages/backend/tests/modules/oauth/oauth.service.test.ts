@@ -411,7 +411,12 @@ describe('OAuthService.createConsentRequest', () => {
 
     expect(pending.grantableScopes).toEqual([...connectorScopes, 'nodes:details'].sort());
     expect(pending.unavailableScopes).toEqual(['admin:system', ...userOnlyScopes].sort());
-    expect(pending.manualApprovalScopes).toEqual(['integrations:gitlab:repo:write', 'integrations:ssh:use']);
+    expect(pending.manualApprovalScopes).toEqual([
+      'integrations:git:manage',
+      'integrations:github:manage',
+      'integrations:gitlab:repo:write',
+      'integrations:ssh:use',
+    ]);
   });
 
   it('rewrites retired scope names from older clients before computing the grant', async () => {
