@@ -368,7 +368,7 @@ Logging is optional and is configured in **Settings > Features** as disabled, ma
 
 ### ClickHouse Image Upgrades
 
-Opfield pins its managed local ClickHouse container to an explicit `clickhouse/clickhouse-server` release tag instead of using `latest`. Upgrade the pinned runtime intentionally and verify it against a copy of existing ClickHouse data.
+Opfield pins its managed local ClickHouse container to an explicit `clickhouse/clickhouse-server` release tag and its image digest instead of using `latest`; a local ClickHouse created from the tag alone is recreated from the pinned image on the next start, with its data kept. Upgrade the pinned runtime intentionally and verify it against a copy of existing ClickHouse data.
 
 An always-on guard monitors disk, structured logs, and ClickHouse internal logs. Enable **ClickHouse Internals** in **Settings > Features > Housekeeping** to allow the five-minute guard and manual Housekeeping runs to trim ClickHouse's system log tables (every `system.*_log` table, `query_log` last); enable it only when the entire ClickHouse instance is dedicated to Opfield. The guard follows the **Structured Logs** and **ClickHouse Internals** switches even while Housekeeping itself is turned off.
 
