@@ -11,6 +11,7 @@ import { requireRoutableIngressGroup } from '@/modules/ingress-groups/ingress-gr
 import { assertNodeAllowsServiceCreation } from '@/modules/nodes/service-creation-lock.js';
 import type { PageRouteNodeMigration } from '@/modules/pages/routes/page-route.service.js';
 import type { AdditionalRouteNodeMigration } from './additional-route.service.js';
+import { assertRegisteredHostnameAuthority, assertWildcardRouteCoverageAuthority } from './hostname-authority.js';
 import type { IngressMoveIssue } from './ingress-move-issues.js';
 import type { CreateProxyHostInput, CreateProxyHostRequest, UpdateProxyHostInput } from './proxy.schemas.js';
 import {
@@ -386,6 +387,20 @@ export abstract class ProxyServiceMutations extends ProxyServicePlacement {
     await assertFolderDomainsAllowed(this.db, 'routes', input.folderId, input.domainNames);
     await this.assertUpstreamNotAppFrozen(input);
     await assertRegisteredDomainsUseTarget(this.db, input.domainNames, placement);
+    // A caller's new names must not belong to another team's registered domain or wildcard route.
+    if (options.actorScopes) {
+      await assertRegisteredHostnameAuthority(this.db, options.actorScopes, input.domainNames, {
+        family: 'routes',
+        folderId: input.folderId,
+      });
+      await assertWildcardRouteCoverageAuthority(
+        this.db,
+        options.actorScopes,
+        placement.servingNodeIds,
+        input.domainNames,
+        { folderId: input.folderId }
+      );
+    }
 
     // 0b. Validate advanced config if provided
     if (input.advancedConfig && !options.bypassAdvancedValidation) {
@@ -824,6 +839,24 @@ export abstract class ProxyServiceMutations extends ProxyServicePlacement {
       });
     }
     const servingNodeIds = existing.ingressGroupId ? await this.ingressNodesOf(existing) : [effectiveNodeId];
+    if (options.actorScopes && !options.restoringPriorState && domainAssignmentChanged) {
+      // Names the route already served stay; names it adds (and every name on a new node) are checked.
+      const previousNames = new Set(existing.domainNames.map((name) => name.trim().toLowerCase()));
+      const addedNames = (input.domainNames ?? []).filter((name) => !previousNames.has(name.trim().toLowerCase()));
+      const destinationFolderId = input.folderId !== undefined ? input.folderId : existing.folderId;
+      const nodeChanged = input.nodeId !== undefined && input.nodeId !== existing.nodeId;
+      await assertRegisteredHostnameAuthority(this.db, options.actorScopes, addedNames, {
+        family: 'routes',
+        folderId: destinationFolderId,
+      });
+      await assertWildcardRouteCoverageAuthority(
+        this.db,
+        options.actorScopes,
+        servingNodeIds,
+        nodeChanged ? (input.domainNames ?? existing.domainNames) : addedNames,
+        { folderId: destinationFolderId, excludeHostId: id }
+      );
+    }
 
     assertSslPrerequisitesForUpdate(existing, input);
 

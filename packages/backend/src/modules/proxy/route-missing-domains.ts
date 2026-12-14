@@ -14,6 +14,7 @@ import { CreateDomainSchema } from '@/modules/domains/domain.schemas.js';
 import { DomainsService } from '@/modules/domains/domain.service.js';
 import { assertDomainCreationOnGroup } from '@/modules/ingress-groups/ingress-group-operations.js';
 import { IntegrationsService } from '@/modules/integrations/integrations.service.js';
+import { canUseCloudflareConnector } from '@/modules/ssl/acme-order-access.js';
 import { findRegisteredDomainNodes } from './proxy-domain-node.js';
 
 const logger = createChildLogger('RouteMissingDomains');
@@ -133,6 +134,8 @@ export async function planMissingRouteDomains(
       unavailable('APP_DOMAIN_NOT_ALLOWED', `Not allowed in ${policy.appName} · ${policy.environmentName}`);
     } else if (!canCreate) {
       unavailable('FORBIDDEN', 'You cannot create domains here');
+    } else if (!canUseCloudflareConnector(scopes)) {
+      unavailable('FORBIDDEN', 'You cannot use the Cloudflare connector');
     } else {
       try {
         result.push({ ...entry, status: 'create', zoneName: await cloudflareZoneOf(hostname) });
@@ -196,7 +199,8 @@ export async function createRouteWithMissingDomains<T>(
             folderId,
             ...(target.ingressGroupId ? { ingressGroupId: target.ingressGroupId } : { nginxNodeId: target.nodeId }),
           },
-          userId
+          userId,
+          scopes
         );
         outcome.created.push({ id: row.id, domain: row.domain, zoneName: row.providerZoneName ?? entry.zoneName });
       } catch (error) {
