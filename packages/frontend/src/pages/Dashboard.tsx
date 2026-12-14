@@ -25,6 +25,7 @@ import { usePkiAvailable } from "@/hooks/use-plan-gated-features";
 import { useRetainedDialogValue } from "@/hooks/use-retained-dialog-value";
 import { dockerResourceKey } from "@/lib/dashboard-attention";
 import { refreshDynamicScopes } from "@/lib/live-scopes";
+import { isRelayPoolCatchUp, relayPoolCatchUpSummary } from "@/lib/relay-pool-update";
 import { formatDateTime } from "@/lib/utils";
 import { api } from "@/services/api";
 import { useAuthStore } from "@/stores/auth";
@@ -709,7 +710,9 @@ export function Dashboard() {
               <p>
                 {dashboardBootstrap.update.updateAvailable
                   ? `Opfield ${dashboardBootstrap.update.latestVersion} is ready to install`
-                  : `Relay ${dashboardBootstrap.update.relay?.latestVersion} is ready to install`}
+                  : dashboardBootstrap.update.relay && isRelayPoolCatchUp(dashboardBootstrap.update.relay)
+                    ? relayPoolCatchUpSummary(dashboardBootstrap.update.relay.latestVersion)
+                    : `Relay ${dashboardBootstrap.update.relay?.latestVersion} is ready to install`}
               </p>
             </Notice>
           )}

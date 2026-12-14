@@ -33,6 +33,7 @@ import { visibleNavigationGroups } from "@/lib/app-navigation";
 import { hasDockerNodesForNavigation } from "@/lib/docker-tabs";
 import { hasLowInferenceUsage } from "@/lib/inference-self-usage";
 import { appContextOf } from "@/lib/navigation-trail";
+import { isRelayPoolCatchUp } from "@/lib/relay-pool-update";
 import { isSidebarNavigationActive } from "@/lib/sidebar-navigation";
 import { cn } from "@/lib/utils";
 import { api } from "@/services/api";
@@ -133,7 +134,9 @@ export function SidebarContent({
     updateStatus?.relay?.operation?.status !== "updating";
   const updateAvailable = opfieldUpdateAvailable || relayOnlyUpdateAvailable;
   const updateLabel = relayOnlyUpdateAvailable
-    ? "Relay update available"
+    ? updateStatus && isRelayPoolCatchUp(updateStatus.relay)
+      ? "Relays behind the Relay Pool"
+      : "Relay update available"
     : "Opfield update available";
   const showUpdateNotifications = useUIStore((s) => s.showUpdateNotifications);
   const relayUpdateLabel = useRelayPoolUpdateLabel();

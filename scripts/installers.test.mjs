@@ -2551,17 +2551,18 @@ test('install.sh --version installs an exact release on a fresh host, with the r
       assert.match(result.stdout + result.stderr, message, args.join(' '));
     }
 
-    // The relay: the pinned release's own, else the newest of its line, else the newest stable one not newer than the
-    // release; never one of the next line.
-    const relay = (published, resolverTag, stableTag = resolverTag) =>
+    // The relay: the pinned release's own, else the newest of its line up to the release, else the newest stable one
+    // not newer than the release; never one of the next line.
+    const relay = (published, resolverTag, stableTag = resolverTag, version = 'v2.12.1-rc.5') =>
       runShell(
         [
           'LOG_FILE=/dev/null',
           `download_release_artifact() { [[ " ${published.join(' ')} " == *" $2 "* ]]; }`,
           `fetch_release() { echo "fetch $*" >&2; local tag='${resolverTag ?? ''}'; [[ -n "$2" ]] || tag='${stableTag ?? ''}'; [[ -z "$tag" ]] || printf '{"target":{"tag_name":"%s"}}' "$tag"; }`,
           shellFunction(source, 'version_is_newer'),
-          shellFunction(source, 'pinned_relay_tag'),
-          'pinned_relay_tag v2.12.1-rc.5',
+          shellFunction(source, 'relay_release_published'),
+          shellFunction(source, 'release_relay_tag'),
+          `release_relay_tag ${version}`,
         ].join('\n')
       );
     const own = relay(['v2.12.1-rc.5-relay'], 'v2.12.1-rc.7-relay');
@@ -2576,9 +2577,68 @@ test('install.sh --version installs an exact release on a fresh host, with the r
     const earlierLine = relay([], 'v2.13.0-relay', 'v2.11.4-relay');
     assert.match(earlierLine.output, /fetch relay {2}stable/);
     assert.match(earlierLine.output, /^v2\.11\.4-relay$/m);
+    // A release installed after a newer relay is out keeps a relay up to it: its own, else the newest published one of
+    // its line before it (its own candidates first), never the newer one.
+    const ownBeforeNewer = relay(['v2.13.10-relay', 'v2.13.11-relay'], 'v2.13.11-relay', 'v2.13.11-relay', 'v2.13.10');
+    assert.equal(ownBeforeNewer.output.trim(), 'v2.13.10-relay');
+    const earlierPatch = relay(['v2.13.8-relay', 'v2.13.11-relay'], 'v2.13.11-relay', 'v2.13.11-relay', 'v2.13.10');
+    assert.match(earlierPatch.output, /^v2\.13\.8-relay$/m);
+    assert.doesNotMatch(earlierPatch.output, /^v2\.13\.11-relay$/m);
+    const earlierCandidate = relay(
+      ['v2.14.0-rc.1-relay', 'v2.14.0-rc.4-relay'],
+      'v2.14.0-rc.4-relay',
+      'v2.13.11-relay',
+      'v2.14.0-rc.3'
+    );
+    assert.match(earlierCandidate.output, /^v2\.14\.0-rc\.1-relay$/m);
+    // Nothing of the line up to the release is published and the newest stable relay is newer: the line's relay, which
+    // the manifest's minimum Opfield version still has to accept.
+    const lineOnly = relay(['v2.13.11-relay'], 'v2.13.11-relay', 'v2.13.11-relay', 'v2.13.4');
+    assert.match(lineOnly.output, /^v2\.13\.11-relay$/m);
   } finally {
     await rm(work, { recursive: true, force: true });
   }
+});
+
+// A fresh install of an older stable release after a newer one is out (the release feed still offers the older Opfield
+// release while the newer relay is published) runs the managed relay of its own release, the one the relay nodes set up
+// for it install, so the Relay Pool does not start with its nodes behind the managed relay.
+test('install.sh installs the managed relay of the release it installs, not a newer relay', async () => {
+  const source = readFileSync(path.join(scriptsDir, 'install.sh'), 'utf8');
+  const prepare = (settings, published = ['v2.13.10-relay', 'v2.13.11-relay']) =>
+    runShell(
+      [
+        'set -euo pipefail',
+        'LOG_FILE=/dev/null SOURCE_DIR= PIN_VERSION= RESTORE_FILE= IMAGE_REF=ghcr.io/opfield/opfield@sha256:abc',
+        `FRESH=${settings ? 0 : 1}`,
+        'info() { :; }',
+        'die() { echo "die: $*"; exit 1; }',
+        'verify_signed_release() { echo "opfield $1"; }',
+        'verify_signed_relay() { echo "relay $1"; }',
+        `setting_value() { case "$1" in ${settings ? `RELAY_BUILD_VERSION) echo ${settings.relay} ;; RELAY_IMAGE_REF) echo ${settings.relayImage} ;; VERSION) echo ${settings.opfield} ;;` : ''} *) : ;; esac; }`,
+        `download_release_artifact() { [[ " ${published.join(' ')} " == *" $2 "* ]]; }`,
+        // The feed: Opfield v2.13.10 is the newest it offers, the relay of v2.13.11 is out already.
+        `fetch_release() { case "$1" in opfield) printf '{"target":{"tag_name":"v2.13.10"}}' ;; relay) printf '{"target":{"tag_name":"v2.13.11-relay"}}' ;; esac; }`,
+        shellFunction(source, 'version_is_newer'),
+        shellFunction(source, 'relay_release_published'),
+        shellFunction(source, 'release_relay_tag'),
+        shellFunction(source, 'prepare_install_metadata'),
+        'prepare_install_metadata',
+      ].join('\n')
+    );
+  const fresh = prepare(null);
+  assert.equal(fresh.status, 0, fresh.output);
+  assert.match(fresh.output, /^opfield v2\.13\.10$/m);
+  assert.match(fresh.output, /^relay v2\.13\.10-relay$/m);
+  assert.doesNotMatch(fresh.output, /v2\.13\.11-relay/);
+  // An installation whose relay image setting went missing gets a relay up to its release too.
+  const repaired = prepare({ opfield: 'v2.13.10', relay: 'v2.13.9', relayImage: '' });
+  assert.equal(repaired.status, 0, repaired.output);
+  assert.match(repaired.output, /^relay v2\.13\.10-relay$/m);
+  // An installation with its relay leaves the relay to Opfield's own Relay Pool update.
+  const kept = prepare({ opfield: 'v2.13.10', relay: 'v2.13.10', relayImage: 'ghcr.io/opfield/opfield/relay@sha256:def' });
+  assert.equal(kept.status, 0, kept.output);
+  assert.doesNotMatch(kept.output, /^relay /m);
 });
 
 // install.sh verifies signed releases with pkeyutl -rawin (OpenSSL 3): on OpenSSL 1.1.1 a release install stops with

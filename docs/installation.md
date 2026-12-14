@@ -49,7 +49,7 @@ curl -fsSL https://get.opfield.dev | bash -s -- --https
 curl -fsSL https://get.opfield.dev | bash -s -- --http
 ```
 
-To install an exact release instead of the newest stable one, for example to test a release candidate, pass `--version` on a fresh host. It installs that release with the relay of the same release, or the newest relay of its line; the installation then updates through Opfield as usual:
+To install an exact release instead of the newest stable one, for example to test a release candidate, pass `--version` on a fresh host. It installs that release with the relay of the same release, or the newest relay of its line up to that release (never a newer one); the installation then updates through Opfield as usual:
 
 ```bash
 curl -fsSL https://get.opfield.dev | bash -s -- --version v2.12.1-rc.5
