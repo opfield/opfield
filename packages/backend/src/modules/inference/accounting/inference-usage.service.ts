@@ -14,6 +14,7 @@ import {
   users,
 } from '@/db/schema/index.js';
 import type { InferenceLimitDimension, InferenceRequestStatus } from '@/db/schema/inference-usage.js';
+import { escapeLike } from '@/lib/utils.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import type { EventBusService } from '@/services/event-bus.service.js';
@@ -291,17 +292,9 @@ export class InferenceUsageService {
       .where(
         and(
           or(isNull(users.oidcSubject), ne(users.oidcSubject, OPFIELD_SYSTEM_OIDC_SUBJECT)),
-          // A deleted account stays listed while it still has an override, so the override can be found and removed.
-          or(
-            isNull(users.deletedAt),
-            inArray(
-              users.id,
-              this.db
-                .select({ id: inferenceLimitPolicies.userId })
-                .from(inferenceLimitPolicies)
-                .where(and(eq(inferenceLimitPolicies.policyType, 'user'), isNotNull(inferenceLimitPolicies.userId)))
-            )
-          )
+          // Deleting an account removes its override too (and the update cleared those left before), so deleted
+          // accounts are never listed.
+          isNull(users.deletedAt)
         )
       );
     return Promise.all(
@@ -324,17 +317,9 @@ export class InferenceUsageService {
       .where(
         and(
           or(isNull(users.oidcSubject), ne(users.oidcSubject, OPFIELD_SYSTEM_OIDC_SUBJECT)),
-          // A deleted account stays listed while it still has an override, so the override can be found and removed.
-          or(
-            isNull(users.deletedAt),
-            inArray(
-              users.id,
-              this.db
-                .select({ id: inferenceLimitPolicies.userId })
-                .from(inferenceLimitPolicies)
-                .where(and(eq(inferenceLimitPolicies.policyType, 'user'), isNotNull(inferenceLimitPolicies.userId)))
-            )
-          )
+          // Deleting an account removes its override too (and the update cleared those left before), so deleted
+          // accounts are never listed.
+          isNull(users.deletedAt)
         )
       );
     return Promise.all(
@@ -363,7 +348,7 @@ export class InferenceUsageService {
     const conditions = [];
     const search = input.search?.trim();
     if (search) {
-      const pattern = `%${search.replaceAll('%', '\\%').replaceAll('_', '\\_')}%`;
+      const pattern = `%${escapeLike(search)}%`;
       conditions.push(
         or(
           ilike(users.email, pattern),

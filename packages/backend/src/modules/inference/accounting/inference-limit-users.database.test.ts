@@ -12,8 +12,8 @@ import { InferenceUsageService } from './inference-usage.service.js';
 const url = process.env.OPFIELD_MIGRATION_TEST_DATABASE_URL;
 
 /**
- * Opt-in (OPFIELD_MIGRATION_TEST_DATABASE_URL): the limits list drops deleted accounts, except one that still has an
- * override, which stays listed until the override is removed.
+ * Opt-in (OPFIELD_MIGRATION_TEST_DATABASE_URL): the limits list shows live accounts only. A deleted account is left out
+ * even while an override row of it is still there, and that row can still be removed.
  */
 describe.skipIf(!url)('inference limits list and deleted accounts', () => {
   let database: Awaited<ReturnType<typeof disposableDatabase>>;
@@ -62,17 +62,17 @@ describe.skipIf(!url)('inference limits list and deleted accounts', () => {
 
   const listed = async () => (await service.limitUsers()).map((user) => user.id);
 
-  it('lists a deleted account only while it has an override', async () => {
-    const ids = await listed();
-    expect(ids).toContain(live);
-    expect(ids).toContain(deletedWithOverride);
-    expect(ids).not.toContain(deleted);
-  });
-
-  it('drops the deleted account once its override is removed', async () => {
-    await service.removeUser(live, deletedWithOverride);
+  it('lists live accounts only, with or without an override', async () => {
     const ids = await listed();
     expect(ids).toContain(live);
     expect(ids).not.toContain(deletedWithOverride);
+    expect(ids).not.toContain(deleted);
+  });
+
+  it('still removes an override row left by a deleted account', async () => {
+    await service.removeUser(live, deletedWithOverride);
+    const rows = await pool.query(`select 1 from inference_limit_policies where user_id = $1`, [deletedWithOverride]);
+    expect(rows.rowCount).toBe(0);
+    expect(await listed()).toContain(live);
   });
 });
