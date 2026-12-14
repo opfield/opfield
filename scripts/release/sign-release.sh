@@ -11,6 +11,12 @@
 # <build-dir> of a component tag: <daemon>-linux-<amd64|arm64>; for relay also relay-worker-linux-<arch>,
 # relay-image.digest, secure-link-connector.digest and min-opfield-version.
 # <out-dir> receives the signed manifests under the names the release publishes.
+#
+# Offline signing (config/update-trust/README.md): with OFFLINE_SIGNATURES_DIR set the key is not used and need not be
+# set. Every manifest is written as a signing request (its unsigned payload) under SIGNING_REQUEST_DIR (default
+# <out-dir>-requests) and taken from OFFLINE_SIGNATURES_DIR under the same name, signed on an offline machine with
+# `update-trust sign-requests`, once `update-trust verify` finds it signed by a trusted key and equal to the request.
+# The run fails and names the manifests that are missing or do not match.
 set -euo pipefail
 
 die() {
@@ -36,10 +42,20 @@ source "${root}/scripts/legacy-compat.sh"
 classify_release_tag "$tag"
 [[ "$commit_sha" =~ ^[0-9a-f]{40}$ ]] || die "GIT_COMMIT_SHA is not a commit: ${commit_sha}"
 [[ "$run_id" =~ ^[0-9]+$ ]] || die "GIT_PIPELINE_ID is not a run id: ${run_id}"
-test -n "${UPDATE_SIGNING_PRIVATE_KEY_PEM_B64:-}" || die 'UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 is required'
+offline_dir=${OFFLINE_SIGNATURES_DIR:-}
+if [[ -z "$offline_dir" ]]; then
+  test -n "${UPDATE_SIGNING_PRIVATE_KEY_PEM_B64:-}" || die 'UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 is required'
+fi
 build_dir=$(cd "$build_dir" && pwd)
 mkdir -p "$out_dir"
 out_dir=$(cd "$out_dir" && pwd)
+request_dir=
+if [[ -n "$offline_dir" ]]; then
+  request_dir=${SIGNING_REQUEST_DIR:-${out_dir}-requests}
+  mkdir -p "$request_dir"
+  request_dir=$(cd "$request_dir" && pwd)
+fi
+offline_missing=()
 
 # The signing tool of this checkout, built once.
 "${root}/scripts/sync-update-trust-anchor.sh"
@@ -47,7 +63,37 @@ tool_dir=$(mktemp -d)
 trap 'rm -rf "$tool_dir"' EXIT
 (cd "${root}/packages/daemons" && go build -o "${tool_dir}/update-trust" ./shared/cmd/update-trust)
 update_trust() {
-  "${tool_dir}/update-trust" sign "$@"
+  if [[ -z "$offline_dir" ]]; then
+    "${tool_dir}/update-trust" sign "$@"
+    return
+  fi
+  # Offline: the same arguments write the signing request; the manifest signed offline is taken when it matches.
+  local args=() out='' name request signed
+  while (($# > 0)); do
+    if [[ "$1" == "--out" ]]; then
+      out=$2
+      shift 2
+      continue
+    fi
+    args+=("$1")
+    shift
+  done
+  [[ "$out" == "${out_dir}/"* ]] || die "Manifest ${out} is not under ${out_dir}"
+  name=${out#"${out_dir}/"}
+  request="${request_dir}/${name}"
+  signed="${offline_dir}/${name}"
+  mkdir -p "$(dirname "$request")"
+  "${tool_dir}/update-trust" sign --request "${args[@]}" --out "$request"
+  if [[ ! -f "$signed" || -L "$signed" ]]; then
+    offline_missing+=("${name} (not signed yet)")
+    return
+  fi
+  if ! "${tool_dir}/update-trust" verify --manifest "$signed" --request "$request"; then
+    offline_missing+=("${name} (not signed by a trusted key, or not this request)")
+    return
+  fi
+  mkdir -p "$(dirname "$out")"
+  cp "$signed" "$out"
 }
 
 # digest_of <file>: the image digest a build-dir file holds.
@@ -87,7 +133,9 @@ sign_opfield() {
     --out "${out_dir}/opfield-image.update.json"
   # legacy-name: the same manifest under the name updaters before 2.12.6 download — remove after every install runs
   # v2.12.6
-  cp "${out_dir}/opfield-image.update.json" "${out_dir}/${LEGACY_APP_IMAGE_MANIFEST_ASSET}"
+  if [[ -f "${out_dir}/opfield-image.update.json" ]]; then
+    cp "${out_dir}/opfield-image.update.json" "${out_dir}/${LEGACY_APP_IMAGE_MANIFEST_ASSET}"
+  fi
 
   # Setup commands check sibling installers against this list and the list against its signed manifest.
   local list="${build_dir}/installers/opfield-node-installers.sha256"
@@ -184,5 +232,10 @@ else
     watchdog) sign_binaries lease-watchdog watchdog lease-watchdog ;;
     *) die "Tag ${tag} is not a supported Opfield release tag" ;;
   esac
+fi
+if ((${#offline_missing[@]} > 0)); then
+  printf 'Manifests of %s to sign offline (requests in %s):\n' "$tag" "$request_dir" >&2
+  printf '  %s\n' "${offline_missing[@]}" >&2
+  die "Sign the requests with update-trust sign-requests and add them to ${offline_dir} (config/update-trust/README.md)"
 fi
 printf 'Signed the manifests of %s for commit %s into %s\n' "$tag" "$commit_sha" "$out_dir"

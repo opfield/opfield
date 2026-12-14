@@ -10,6 +10,12 @@ name: Release
 # which holds the update signing key and COMMERCIAL_CI_TOKEN: it receives the build job's files and digests, restores
 # no cache and runs only tools of the default branch (scripts/release/sign-release.sh), never the tagged tree. The
 # publish job uploads the signed manifests and publishes the GitHub release.
+#
+# With the repository variable UPDATE_SIGNING_OFFLINE=true the update signing key is not used here: the signing jobs
+# take manifests signed on an offline machine from the branch release-signatures (<tag>/<manifest>), check each against
+# the trust of the default branch and their own signing request, and otherwise fail and upload the requests as the
+# artifact <job>-signing-requests. Sign them, push them to release-signatures and re-run the failed jobs
+# (config/update-trust/README.md).
 on:
   push:
     tags:
@@ -238,9 +244,22 @@ jobs:
           name: opfield-release-build
           path: ${{ runner.temp }}/release
 
+      # Offline signing only. Data, not code: sign-release.sh verifies every manifest it takes from there. A missing
+      # branch or tag directory leaves the manifests unsigned and the signing step fails with the requests.
+      - name: Take the manifests signed offline
+        if: ${{ vars.UPDATE_SIGNING_OFFLINE == 'true' }}
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: release-signatures
+          path: .offline-signatures
+          persist-credentials: false
+
       - name: Sign the update manifests
         env:
-          UPDATE_SIGNING_PRIVATE_KEY_PEM_B64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 }}
+          UPDATE_SIGNING_PRIVATE_KEY_PEM_B64: ${{ vars.UPDATE_SIGNING_OFFLINE != 'true' && secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 || '' }}
+          OFFLINE_SIGNATURES_DIR: ${{ vars.UPDATE_SIGNING_OFFLINE == 'true' && format('{0}/.offline-signatures/{1}', github.workspace, github.ref_name) || '' }}
+          SIGNING_REQUEST_DIR: ${{ runner.temp }}/signing-requests
           GIT_COMMIT_SHA: ${{ needs.opfield.outputs.sha }}
           GIT_PIPELINE_ID: ${{ github.run_id }}
         run: |
@@ -250,11 +269,23 @@ jobs:
       # The signed list of license service addresses (config/license-service.json) installations fetch daily; the
       # update Worker serves it from the latest stable release until .github/workflows/license-endpoints.yml re-signs a
       # newer one onto the license-endpoints branch. Off until the repository variable LICENSE_ENDPOINTS_PUBLISH is true.
+      # With offline signing the release attaches none: the environment `release` holds no key, and the Worker serves
+      # the document of the license-endpoints branch.
       - name: Sign the license endpoints document
-        if: ${{ vars.LICENSE_ENDPOINTS_PUBLISH == 'true' }}
+        if: ${{ vars.LICENSE_ENDPOINTS_PUBLISH == 'true' && vars.UPDATE_SIGNING_OFFLINE != 'true' }}
         env:
           UPDATE_SIGNING_PRIVATE_KEY_PEM_B64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 }}
         run: node scripts/release/license-endpoints.mjs "${RUNNER_TEMP}/signed/license-endpoints.json"
+
+      - name: Hand the signing requests to the key holder
+        if: ${{ failure() && vars.UPDATE_SIGNING_OFFLINE == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: opfield-signing-requests
+          path: ${{ runner.temp }}/signing-requests
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
 
       - name: Hand the signed manifests to the publish job
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -455,14 +486,37 @@ jobs:
           name: component-release-build
           path: ${{ runner.temp }}/release
 
+      # Offline signing only. Data, not code: sign-release.sh verifies every manifest it takes from there. A missing
+      # branch or tag directory leaves the manifests unsigned and the signing step fails with the requests.
+      - name: Take the manifests signed offline
+        if: ${{ vars.UPDATE_SIGNING_OFFLINE == 'true' }}
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: release-signatures
+          path: .offline-signatures
+          persist-credentials: false
+
       - name: Sign the update manifests
         env:
-          UPDATE_SIGNING_PRIVATE_KEY_PEM_B64: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 }}
+          UPDATE_SIGNING_PRIVATE_KEY_PEM_B64: ${{ vars.UPDATE_SIGNING_OFFLINE != 'true' && secrets.UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 || '' }}
+          OFFLINE_SIGNATURES_DIR: ${{ vars.UPDATE_SIGNING_OFFLINE == 'true' && format('{0}/.offline-signatures/{1}', github.workspace, github.ref_name) || '' }}
+          SIGNING_REQUEST_DIR: ${{ runner.temp }}/signing-requests
           GIT_COMMIT_SHA: ${{ needs.component-build.outputs.sha }}
           GIT_PIPELINE_ID: ${{ github.run_id }}
         run: |
           echo "Signing tools from $(git rev-parse HEAD)"
           scripts/release/sign-release.sh "$GITHUB_REF_NAME" "${RUNNER_TEMP}/release" "${RUNNER_TEMP}/signed"
+
+      - name: Hand the signing requests to the key holder
+        if: ${{ failure() && vars.UPDATE_SIGNING_OFFLINE == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: component-signing-requests
+          path: ${{ runner.temp }}/signing-requests
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
 
       - name: Hand the signed manifests to the publish job
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

@@ -213,3 +213,126 @@ func TestVerifyWitnessManifest(t *testing.T) {
 		}
 	}
 }
+
+// useTrust makes the package verify against trust instead of the compiled one.
+func useTrust(t *testing.T, trust Trust) {
+	t.Helper()
+	previous := trustedKeys
+	trustedKeys = trust.Keys
+	t.Cleanup(func() { trustedKeys = previous })
+}
+
+func slotOf(t *testing.T, key ed25519.PublicKey) string {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(der)
+}
+
+func daemonManifest(t *testing.T, private ed25519.PrivateKey) (string, DaemonExpectation) {
+	t.Helper()
+	url := "https://get.opfield.dev/opfield/nginx-daemon/v2.14.0-nginx/nginx-daemon-linux-amd64"
+	payload, err := json.Marshal(DaemonManifestPayload{Kind: "daemon-binary", Version: "v2.14.0", Tag: "v2.14.0-nginx", DaemonType: "nginx",
+		Arch: "amd64", ArtifactName: "nginx-daemon-linux-amd64", DownloadURL: url, SHA256: testChecksum, CreatedAt: "2026-12-14T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(SignPayload(private, payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(envelope), DaemonExpectation{DaemonType: "nginx", Version: "v2.14.0", Tag: "v2.14.0-nginx", Arch: "amd64",
+		ArtifactName: "nginx-daemon-linux-amd64", DownloadURL: url, SHA256: testChecksum}
+}
+
+// A key rotation as a release carries it: before, the release key is primary and the standby key waits in its slot;
+// after, the standby key is primary and the old release key is revoked.
+func TestArtifactsAcrossAKeyRotation(t *testing.T) {
+	oldPublic, oldPrivate, _ := ed25519.GenerateKey(rand.Reader)
+	standbyPublic, standbyPrivate, _ := ed25519.GenerateKey(rand.Reader)
+	oldID, err := PublicKeyID(oldPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byOld, expected := daemonManifest(t, oldPrivate)
+	byStandby, _ := daemonManifest(t, standbyPrivate)
+
+	t.Run("before the rotation both keys verify", func(t *testing.T) {
+		useTrust(t, Trust{Slots: []string{pemOf(t, oldPublic), slotOf(t, standbyPublic)}})
+		if _, err := VerifyDaemonManifest(byOld, expected); err != nil {
+			t.Fatalf("an artifact of the release key is refused: %v", err)
+		}
+		if _, err := VerifyDaemonManifest(byStandby, expected); err != nil {
+			t.Fatalf("an artifact of the standby key is refused: %v", err)
+		}
+	})
+	t.Run("after the rotation the standby key verifies", func(t *testing.T) {
+		useTrust(t, Trust{Slots: []string{slotOf(t, standbyPublic), ""}, Revoked: []string{oldID}})
+		if _, err := VerifyDaemonManifest(byStandby, expected); err != nil {
+			t.Fatalf("an artifact of the standby key is refused after the rotation: %v", err)
+		}
+	})
+	t.Run("after the rotation an artifact of the revoked key is refused", func(t *testing.T) {
+		useTrust(t, Trust{Slots: []string{slotOf(t, standbyPublic), ""}, Revoked: []string{oldID}})
+		if _, err := VerifyDaemonManifest(byOld, expected); err == nil {
+			t.Fatal("an artifact of the revoked key is accepted")
+		}
+		witness := witnessManifest(t, oldPrivate, WitnessManifestPayload{Kind: WitnessBinaryKind, Component: "witness-clickhouse-keeper",
+			Version: "25.3.6", Arch: "amd64", DownloadURL: "https://get.opfield.dev/opfield/w", SHA256: testChecksum})
+		if _, err := VerifyWitnessManifest(witness, WitnessExpectation{Component: "witness-clickhouse-keeper", Version: "25.3.6",
+			Arch: "amd64", DownloadURL: "https://get.opfield.dev/opfield/w", SHA256: testChecksum}); err == nil {
+			t.Fatal("a witness artifact of the revoked key is accepted")
+		}
+	})
+	t.Run("a revoked key in a slot verifies nothing", func(t *testing.T) {
+		useTrust(t, Trust{Slots: []string{slotOf(t, standbyPublic), pemOf(t, oldPublic)}, Revoked: []string{oldID}})
+		if _, err := VerifyDaemonManifest(byOld, expected); err == nil {
+			t.Fatal("an artifact of a revoked key in the standby slot is accepted")
+		}
+	})
+}
+
+// Mixed versions while a fleet updates: a release keeps the release key primary and unrevoked and keeps the key id
+// of the envelope, so nodes and relays of the previous release accept its artifacts and its nodes accept updates
+// signed by the current release key (testManifest is one).
+func TestCompiledTrustKeepsTheReleaseKey(t *testing.T) {
+	release, err := ParsePublicKey(publicKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := CompiledTrust().Keys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := false
+	for _, key := range keys {
+		trusted = trusted || key.Equal(release)
+	}
+	if !trusted {
+		t.Fatal("the release key is not trusted")
+	}
+	if KeyID != "wiolett-update-v1" {
+		t.Fatalf("envelope key id %q: earlier releases accept only wiolett-update-v1", KeyID)
+	}
+	if _, err := VerifyEnvelope[DaemonManifestPayload](testManifest); err != nil {
+		t.Fatalf("an artifact signed by the release key is refused: %v", err)
+	}
+}
+
+func TestOpenEnvelopeNamesTheSigner(t *testing.T) {
+	firstPublic, _, _ := ed25519.GenerateKey(rand.Reader)
+	secondPublic, secondPrivate, _ := ed25519.GenerateKey(rand.Reader)
+	manifest, _ := daemonManifest(t, secondPrivate)
+	payload, signer, err := OpenEnvelope(manifest, []ed25519.PublicKey{firstPublic, secondPublic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !signer.Equal(secondPublic) || !strings.Contains(string(payload), `"daemon-binary"`) {
+		t.Fatalf("signer %x, payload %s", signer, payload)
+	}
+	if _, _, err := OpenEnvelope(manifest, []ed25519.PublicKey{firstPublic}); err == nil {
+		t.Fatal("a manifest of a key outside the set opens")
+	}
+}

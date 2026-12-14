@@ -18,8 +18,9 @@ import (
 // retired by a release signed with the standby key, without reinstalling a node. Release signing is unchanged: the
 // envelope's keyId names the update trust, not one key of it.
 //
-// The same slots and revocation list are in the backend (packages/backend/src/lib/update-artifact-trust.ts) and in
-// the node installers (scripts/setup-*.sh, UPDATE_TRUST_* lines); docs/security.md describes a rotation.
+// The same slots and revocation list are in the backend (packages/backend/src/lib/update-signing-trust.ts) and in
+// the installers (scripts/install.sh, scripts/setup-*.sh, UPDATE_TRUST_* lines). `update-trust trust` adds the standby
+// key, rotates to it and revokes a key in every copy at once (config/update-trust/README.md).
 
 // secondaryPublicKey is the standby key: the base64 body of its PEM PUBLIC KEY block (one line, e.g.
 // `openssl pkey -pubin -in standby.pem -outform DER | base64 -w0`). Empty: no standby key yet.
@@ -40,9 +41,28 @@ func PublicKeyID(key ed25519.PublicKey) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// Trust is a set of key slots (a PEM block or its base64 body; empty: an unused slot) and the ids of revoked keys, as
+// a release compiles them in. The update-trust tool checks the trust of a source tree with it, and offline signatures
+// against the trust of the tool's own release.
+type Trust struct {
+	Slots   []string
+	Revoked []string
+}
+
+// CompiledTrust is the trust of this build: the primary key, the standby slot and the revocation list.
+func CompiledTrust() Trust {
+	return Trust{Slots: []string{publicKeyPEM, secondaryPublicKey}, Revoked: append([]string(nil), revokedKeyIDs...)}
+}
+
+// Keys returns the trusted keys of the slots without the revoked ones; it fails when a slot does not parse or no key
+// is left.
+func (trust Trust) Keys() ([]ed25519.PublicKey, error) {
+	return trustedKeySet(trust.Slots, trust.Revoked)
+}
+
 // trustedKeys returns the keys a manifest may be signed by; tests of this package substitute test keys.
 var trustedKeys = func() ([]ed25519.PublicKey, error) {
-	return trustedKeySet([]string{publicKeyPEM, secondaryPublicKey}, revokedKeyIDs)
+	return CompiledTrust().Keys()
 }
 
 // trustedKeySet parses the key slots (a PEM block or its base64 body; empty: an unused slot) and leaves out the
@@ -73,6 +93,11 @@ func trustedKeySet(slots []string, revoked []string) ([]ed25519.PublicKey, error
 		return nil, errors.New("no trusted update public key is left")
 	}
 	return keys, nil
+}
+
+// ParsePublicKey reads an Ed25519 public key from a PEM PUBLIC KEY block or its base64 body.
+func ParsePublicKey(slot string) (ed25519.PublicKey, error) {
+	return parseTrustedKey(slot)
 }
 
 func parseTrustedKey(slot string) (ed25519.PublicKey, error) {

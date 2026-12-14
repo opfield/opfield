@@ -20,13 +20,21 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: update-trust <keygen|sign> [options]")
+		die("usage: update-trust <keygen|key-id|sign|sign-requests|verify|trust> [options]")
 	}
 	switch os.Args[1] {
 	case "keygen":
 		keygen(os.Args[2:])
+	case "key-id":
+		keyID(os.Args[2:])
 	case "sign":
 		sign(os.Args[2:])
+	case "sign-requests":
+		signRequests(os.Args[2:])
+	case "verify":
+		verify(os.Args[2:])
+	case "trust":
+		trust(os.Args[2:])
 	default:
 		die("unknown command %q", os.Args[1])
 	}
@@ -55,6 +63,7 @@ func keygen(args []string) {
 	must(os.WriteFile(filepath.Join(*outDir, "private.pem"), privatePEM, 0o600))
 	must(os.WriteFile(filepath.Join(*outDir, "public.pem"), publicPEM, 0o644))
 	must(os.WriteFile(filepath.Join(*outDir, "private.pem.b64"), []byte(base64.StdEncoding.EncodeToString(privatePEM)), 0o600))
+	printKey(publicKey)
 }
 
 func sign(args []string) {
@@ -76,13 +85,14 @@ func sign(args []string) {
 	minOpfieldVersion := fs.String("min-opfield-version", "", "minimum compatible Opfield version")
 	commitSHA := fs.String("git-commit-sha", "", "Git commit SHA")
 	pipelineID := fs.String("git-pipeline-id", "", "GitLab pipeline ID")
+	keyFile := fs.String("key-file", "", "private key PEM file (offline signing); default: UPDATE_SIGNING_PRIVATE_KEY_PEM_B64")
+	request := fs.Bool("request", false, "write the unsigned payload to --out, a signing request for sign-requests; no key")
 	must(fs.Parse(args))
 
 	if *out == "" {
 		die("--out is required")
 	}
 
-	privateKey := loadPrivateKeyFromEnv()
 	createdAt := time.Now().UTC().Format(time.RFC3339)
 
 	var payload any
@@ -203,20 +213,38 @@ func sign(args []string) {
 
 	payloadBytes, err := json.Marshal(payload)
 	must(err)
-	envelope := updateauth.SignPayload(privateKey, payloadBytes)
+	if *request {
+		must(os.WriteFile(*out, append(payloadBytes, '\n'), 0o644))
+		return
+	}
+	writeEnvelope(*out, updateauth.SignPayload(loadPrivateKey(*keyFile), payloadBytes))
+}
+
+func writeEnvelope(path string, envelope updateauth.Envelope) {
 	outputBytes, err := json.MarshalIndent(envelope, "", "  ")
 	must(err)
 	outputBytes = append(outputBytes, '\n')
-	must(os.WriteFile(*out, outputBytes, 0o644))
+	must(os.WriteFile(path, outputBytes, 0o644))
 }
 
-func loadPrivateKeyFromEnv() ed25519.PrivateKey {
+// loadPrivateKey reads the signing key from a PEM file when keyFile is set (offline signing), otherwise from
+// UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 (the release workflow).
+func loadPrivateKey(keyFile string) ed25519.PrivateKey {
+	if keyFile != "" {
+		privatePEM, err := os.ReadFile(keyFile)
+		must(err)
+		return parsePrivateKey(privatePEM)
+	}
 	encoded := os.Getenv("UPDATE_SIGNING_PRIVATE_KEY_PEM_B64")
 	if encoded == "" {
-		die("UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 is required")
+		die("UPDATE_SIGNING_PRIVATE_KEY_PEM_B64 or --key-file is required")
 	}
-	privatePEM, err := base64.StdEncoding.DecodeString(encoded)
+	privatePEM, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 	must(err)
+	return parsePrivateKey(privatePEM)
+}
+
+func parsePrivateKey(privatePEM []byte) ed25519.PrivateKey {
 	block, _ := pem.Decode(privatePEM)
 	if block == nil {
 		die("private key PEM is invalid")
