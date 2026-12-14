@@ -32,6 +32,7 @@ import {
 } from './notification-templates.js';
 import { CreateWebhookSchema, UpdateWebhookSchema, WebhookListQuerySchema } from './notification-webhook.schemas.js';
 import { NotificationWebhookService } from './notification-webhook.service.js';
+import { webhookSecretRevealer } from './notification-webhook-reveal.js';
 
 export const webhookRoutes = new OpenAPIHono<AppEnv>({ defaultHook: openApiValidationHook });
 
@@ -52,8 +53,7 @@ registerResourceFolderRoutes(webhookRoutes, {
 
 /** URL and headers (they often carry tokens) are shown to those who may manage the webhook. */
 function canRevealWebhook(c: { get(key: 'effectiveScopes'): string[] | undefined }) {
-  const scopes = c.get('effectiveScopes') ?? [];
-  return (webhookId: string) => hasScope(scopes, `notifications:webhooks:manage:${webhookId}`);
+  return webhookSecretRevealer(c.get('effectiveScopes') ?? []);
 }
 
 /** Webhooks the caller may list: every webhook with broad view, otherwise those granted one by one or by folder. */

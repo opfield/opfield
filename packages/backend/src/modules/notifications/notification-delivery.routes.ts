@@ -12,6 +12,7 @@ import {
 } from './notification.docs.js';
 import { DeliveryListQuerySchema } from './notification-delivery.schemas.js';
 import { NotificationDeliveryService } from './notification-delivery.service.js';
+import { webhookSecretRevealer } from './notification-webhook-reveal.js';
 
 export const deliveryRoutes = new OpenAPIHono<AppEnv>({ defaultHook: openApiValidationHook });
 
@@ -21,10 +22,7 @@ type ScopeContext = { get(key: 'effectiveScopes'): string[] | undefined };
 
 /** Payloads and full URLs are shown to those who may manage the delivery's webhook. */
 function canRevealDeliveryPayloads(c: ScopeContext) {
-  const scopes = c.get('effectiveScopes') ?? [];
-  return (webhookId: string | null) =>
-    hasScope(scopes, 'notifications:webhooks:manage') ||
-    (!!webhookId && hasScope(scopes, `notifications:webhooks:manage:${webhookId}`));
+  return webhookSecretRevealer(c.get('effectiveScopes') ?? []);
 }
 
 /** The delivery history belongs to webhooks: without broad view, only deliveries of the webhooks one may view. */
