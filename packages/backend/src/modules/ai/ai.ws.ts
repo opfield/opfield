@@ -17,6 +17,7 @@ import { isDemoRealtimeCapabilityAllowed } from '@/modules/demo/demo-mode.js';
 import { LicensePolicyService } from '@/modules/license/license-policy.service.js';
 import { EventBusService } from '@/services/event-bus.service.js';
 import type { User } from '@/types.js';
+import { closeAndCut } from '@/ws/close-and-cut.js';
 import { AISettingsService } from './ai.settings.service.js';
 import type { WSClientMessage, WSServerMessage } from './ai.types.js';
 import { validateWSCommand, wsCommandFailure } from './ai.ws-commands.js';
@@ -38,6 +39,28 @@ interface WSConnectionState {
   subscribedConversationIds: Set<string>;
   runtimeUnsubscribe: (() => void) | null;
   keepaliveInterval: ReturnType<typeof setInterval> | null;
+  /** Messages a socket sent before its authentication finished. */
+  preAuthMessageCount: number;
+  /** Closed by the server: nothing more is read or processed. */
+  closed: boolean;
+}
+
+/** Messages a socket may send before it is authenticated; the client sends none but pings. */
+export const AI_WS_MAX_PRE_AUTH_MESSAGES = 32;
+
+function releaseConnectionState(state: WSConnectionState): void {
+  unsubscribeFromUserRuntime(state);
+  if (state.keepaliveInterval) clearInterval(state.keepaliveInterval);
+  state.keepaliveInterval = null;
+}
+
+/** Answers why, closes the socket and stops reading it (see closeAndCut). */
+function closeConnection(ws: WSContext, state: WSConnectionState, code: number, message: string): void {
+  send(ws, { type: 'auth_error', message });
+  state.closed = true;
+  state.authenticated = false;
+  releaseConnectionState(state);
+  closeAndCut(ws, code, message);
 }
 
 function send(ws: WSContext, msg: WSServerMessage): void {
@@ -388,6 +411,8 @@ export function createWSHandlers() {
         subscribedConversationIds: new Set(),
         runtimeUnsubscribe: null,
         keepaliveInterval: null,
+        preAuthMessageCount: 0,
+        closed: false,
       };
 
       wsStates.set(ws, state);
@@ -403,7 +428,7 @@ export function createWSHandlers() {
 
     async onMessage(event: MessageEvent, ws: WSContext) {
       const state = wsStates.get(ws);
-      if (!state) return;
+      if (!state || state.closed) return;
 
       return runWithAuditRequestContext(
         {
@@ -438,6 +463,11 @@ export function createWSHandlers() {
           }
 
           if (!state.authenticated) {
+            state.preAuthMessageCount += 1;
+            if (state.preAuthMessageCount > AI_WS_MAX_PRE_AUTH_MESSAGES) {
+              closeConnection(ws, state, 4008, 'Too many messages before authentication');
+              return;
+            }
             send(ws, { type: 'auth_error', message: 'Not authenticated' });
             return;
           }
@@ -453,12 +483,7 @@ export function createWSHandlers() {
               !isDemoRealtimeCapabilityAllowed(freshUser, freshIdentity.effectiveScopes, 'ai:workspace') ||
               !canUseAI(freshUser.scopes)
             ) {
-              send(ws, { type: 'auth_error', message: 'Session expired or role changed' });
-              try {
-                ws.close();
-              } catch {
-                /* ignore */
-              }
+              closeConnection(ws, state, 4001, 'Session expired or role changed');
               return;
             }
             state.user = freshUser;
@@ -1294,8 +1319,7 @@ export function createWSHandlers() {
     onClose(_event: unknown, ws: WSContext) {
       const state = wsStates.get(ws);
       if (state) {
-        unsubscribeFromUserRuntime(state);
-        if (state.keepaliveInterval) clearInterval(state.keepaliveInterval);
+        releaseConnectionState(state);
         wsStates.delete(ws);
       }
     },
@@ -1304,8 +1328,7 @@ export function createWSHandlers() {
       logger.error('WebSocket error');
       const state = wsStates.get(ws);
       if (state) {
-        unsubscribeFromUserRuntime(state);
-        if (state.keepaliveInterval) clearInterval(state.keepaliveInterval);
+        releaseConnectionState(state);
         wsStates.delete(ws);
       }
     },
@@ -1318,28 +1341,29 @@ export function createWSHandlers() {
  */
 export async function authenticateWSConnection(ws: WSContext, sessionId: string): Promise<boolean> {
   const state = wsStates.get(ws);
-  if (!state) return false;
+  if (!state || state.closed) return false;
+  // A socket that does not authenticate is closed and no longer read.
+  const refuse = (message: string) => {
+    if (!state.closed) closeConnection(ws, state, 4001, message);
+    return false;
+  };
 
   const identity = await authenticateFromSession(sessionId);
+  // Closed while the session was read: it stays closed.
+  if (state.closed) return false;
   const user = identity?.user;
-  if (!identity || !user) {
-    send(ws, { type: 'auth_error', message: 'Invalid or expired session' });
-    return false;
-  }
+  if (!identity || !user) return refuse('Invalid or expired session');
 
   if (user.isBlocked) {
-    send(ws, { type: 'auth_error', message: 'Account is blocked' });
-    return false;
+    return refuse('Account is blocked');
   }
 
   if (!isDemoRealtimeCapabilityAllowed(user, identity.effectiveScopes, 'ai:workspace')) {
-    send(ws, { type: 'auth_error', message: 'AI Workspace is unavailable in demo mode' });
-    return false;
+    return refuse('AI Workspace is unavailable in demo mode');
   }
 
   if (!canUseAI(user.scopes)) {
-    send(ws, { type: 'auth_error', message: 'Insufficient permissions to use AI Workspace' });
-    return false;
+    return refuse('Insufficient permissions to use AI Workspace');
   }
 
   const settingsService = container.resolve(AISettingsService);
@@ -1347,9 +1371,9 @@ export async function authenticateWSConnection(ws: WSContext, sessionId: string)
     ? (await container.resolve(AIProviderRuntimeService).statusForUser(user)).enabled
     : await settingsService.isEnabled();
   if (!enabled) {
-    send(ws, { type: 'auth_error', message: 'AI Workspace is not enabled' });
-    return false;
+    return refuse('AI Workspace is not enabled');
   }
+  if (state.closed) return false;
 
   state.user = user;
   state.impersonation = identity.impersonation ?? null;

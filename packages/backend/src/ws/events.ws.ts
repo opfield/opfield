@@ -19,6 +19,7 @@ import {
 } from '@/modules/inference/accounting/inference-usage-events.js';
 import { INFERENCE_CATALOG_CHANGED_CHANNEL } from '@/modules/inference/inference-catalog-events.service.js';
 import { EventBusService } from '@/services/event-bus.service.js';
+import { closeAndCut, WEBSOCKET_CLOSE_GRACE_MS } from '@/ws/close-and-cut.js';
 import type { User } from '@/types.js';
 import {
   AVAILABILITY_SET_CHANNEL,
@@ -43,7 +44,7 @@ export const MAX_SUBSCRIPTIONS_PER_SOCKET = 1024;
 /** The longest channel name accepted (resource channels carry ids, far below this). */
 export const MAX_CHANNEL_NAME_LENGTH = 512;
 /** After the close frame the socket is cut this soon, without waiting for the peer's close frame. */
-export const CLOSE_GRACE_MS = 1_000;
+export const CLOSE_GRACE_MS = WEBSOCKET_CLOSE_GRACE_MS;
 
 interface ConnState {
   sessionToken?: string;
@@ -455,7 +456,7 @@ async function authenticate(token: string): Promise<{ user: User; scopes: string
 function closeUnauthenticated(ws: WSContext, state: ConnState, message = 'unauthenticated') {
   send(ws, { type: 'error', message });
   clearAll(state);
-  closeAndCut(ws, state, 4001, message);
+  closeAndCutEvents(ws, state, 4001, message);
 }
 
 function closePolicyViolation(ws: WSContext, state: ConnState, message: string) {
@@ -464,35 +465,12 @@ function closePolicyViolation(ws: WSContext, state: ConnState, message: string) 
   state.preAuthMessageCount = 0;
   state.pendingMessageBytes = 0;
   clearAll(state);
-  closeAndCut(ws, state, 4008, message);
+  closeAndCutEvents(ws, state, 4008, message);
 }
 
-/**
- * Sends the close frame, stops reading the socket at once and cuts it after CLOSE_GRACE_MS: a peer that keeps sending
- * instead of answering the close frame gets nothing more read.
- */
-function closeAndCut(ws: WSContext, state: ConnState, code: number, reason: string) {
+function closeAndCutEvents(ws: WSContext, state: ConnState, code: number, reason: string) {
   state.closed = true;
-  try {
-    ws.close(code, reason);
-  } catch {
-    /* ignore */
-  }
-  const raw = ws.raw as { pause?: () => void; terminate?: () => void } | undefined;
-  try {
-    raw?.pause?.();
-  } catch {
-    /* ignore */
-  }
-  if (typeof raw?.terminate !== 'function') return;
-  const timer = setTimeout(() => {
-    try {
-      raw.terminate?.();
-    } catch {
-      /* ignore */
-    }
-  }, CLOSE_GRACE_MS);
-  timer.unref?.();
+  closeAndCut(ws, code, reason);
 }
 
 function clearAll(state: ConnState) {
