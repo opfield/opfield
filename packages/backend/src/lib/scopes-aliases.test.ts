@@ -5,13 +5,16 @@ import {
   canonicalizeInboundScopes,
   canonicalizeScopes,
   isApiTokenScope,
+  isMigration0200RetiredScope,
   isValidBaseScope,
   isValidInboundScope,
+  MIGRATION_0200_KEPT_ADDITIONS,
   MIGRATION_0200_RETIRED_SCOPES,
   MIGRATION_0294_MERGED_SCOPES,
   RETIRED_SCOPE_REPLACEMENTS,
   replaceRetiredScopes,
   retiredScopeBase,
+  withMigration0200Conversion,
   withoutRetiredScopes,
   withRetiredScopeReplacements,
 } from './scopes.js';
@@ -133,7 +136,7 @@ describe('retired scope aliases', () => {
     expect(RETIRED_SCOPE_REPLACEMENTS['integrations:gitlab:ci:edit']).toEqual(['integrations:git:repo:write']);
   });
 
-  it('no longer adds the v2.11 companion grants', () => {
+  it('no longer adds the v2.11 companion grants to grants this release converts', () => {
     const stored = [
       'pki:ca:create:root',
       'integrations:git:view',
@@ -141,6 +144,40 @@ describe('retired scope aliases', () => {
       'docker:volumes:create:node-1',
     ];
     expect(withRetiredScopeReplacements(stored)).toEqual(stored);
+  });
+
+  it('gives the non-Git 0200 additions again after a rollback before v2.11, never the Git ones', () => {
+    expect(
+      withMigration0200Conversion([
+        'pki:ca:create:root',
+        'docker:volumes:create:node-1',
+        `docker:volumes:create:folder/${FOLDER}`,
+        'integrations:github:view',
+        'integrations:github:manage:c1',
+        'integrations:git:manage',
+      ]).sort()
+    ).toEqual(
+      [
+        'docker:volumes:create:node-1',
+        `docker:volumes:create:folder/${FOLDER}`,
+        'docker:volumes:edit:node-1',
+        'integrations:git:manage',
+        'integrations:git:manage:c1',
+        'integrations:git:view',
+        'integrations:github:manage:c1',
+        'integrations:github:view',
+        'pki:ca:create:root',
+        'pki:ca:edit',
+        'pki:ca:export',
+      ].sort()
+    );
+    expect(
+      Object.values(MIGRATION_0200_KEPT_ADDITIONS)
+        .flat()
+        .some((scope) => scope.startsWith('integrations:'))
+    ).toBe(false);
+    expect(isMigration0200RetiredScope('notifications:manage')).toBe(true);
+    expect(isMigration0200RetiredScope('nodes:lock')).toBe(false);
   });
 
   it('reads admin:users:folders:manage as the retired name, never as admin:users with a qualifier', () => {

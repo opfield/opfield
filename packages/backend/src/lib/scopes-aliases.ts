@@ -241,3 +241,44 @@ export function replaceRetiredScopes(scopes: readonly string[]): string[] {
 export function withRetiredScopeReplacements(scopes: readonly string[]): string[] {
   return [...new Set([...scopes, ...replaceRetiredScopes(scopes)])];
 }
+
+/**
+ * Grants migration 0200 gave holders of a scope whose capability moved out of it, so nobody lost access that used to
+ * hide behind it. A release before v2.11 drops them again on a rollback, so the startup conversion after such a
+ * rollback gives them again. Nothing else adds them. The 0200 Git repository additions (view → repo:read,
+ * manage → repo:read and repo:write) are not given again: Git repository access is granted by its own names.
+ */
+export const MIGRATION_0200_KEPT_ADDITIONS: Readonly<Record<string, readonly string[]>> = {
+  // CA key export and CA edits used to require pki:ca:create:root.
+  'pki:ca:create:root': ['pki:ca:edit', 'pki:ca:export'],
+  // Volume resize and adoption used to require the create scope (broad or on the volume's node).
+  'docker:volumes:create': ['docker:volumes:edit'],
+};
+
+/**
+ * The kept 0200 additions for one scope. An unqualified trigger adds unqualified scopes; a qualified trigger passes
+ * its qualifier on only when it names a resource or a bare Docker node ID. Folder and `node/` destinations never
+ * receive additions: a destination-only creation grant must not turn into access to the resources already there.
+ */
+export function migration0200Additions(scope: string): string[] {
+  for (const [trigger, additions] of Object.entries(MIGRATION_0200_KEPT_ADDITIONS)) {
+    if (scope === trigger) return [...additions];
+    if (!scope.startsWith(`${trigger}:`)) continue;
+    const qualifier = scope.slice(trigger.length + 1);
+    if (!qualifier || qualifier.startsWith('folder/') || qualifier.startsWith('node/')) return [];
+    return additions.map((addition) => `${addition}:${qualifier}`);
+  }
+  return [];
+}
+
+/** What migration 0200 did to a stored grant list, on today's names: the replacements plus the kept additions. */
+export function withMigration0200Conversion(scopes: readonly string[]): string[] {
+  const converted = withRetiredScopeReplacements(scopes);
+  return [...new Set([...converted, ...replaceRetiredScopes(scopes).flatMap(migration0200Additions)])];
+}
+
+/** Whether a scope is a name migration 0200 retired: only a release before v2.11 still writes one. */
+export function isMigration0200RetiredScope(scope: string): boolean {
+  const base = retiredScopeBase(scope.trim());
+  return base !== null && Object.hasOwn(MIGRATION_0200_RETIRED_SCOPES, base);
+}

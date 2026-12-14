@@ -323,7 +323,7 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
     // Grants v2.10.1 writes before the next upgrade use its names too.
     await q(`insert into permission_groups (id, name, scopes) values ($1, 'made-on-v2101', $2)`, [
       id('103'),
-      JSON.stringify(['notifications:manage', 'pki:ca:create:root']),
+      JSON.stringify(['notifications:manage', 'pki:ca:create:root', 'integrations:github:view']),
     ]);
     await q(`update users set additional_group_ids = array[$1::uuid] where id = $2`, [id('103'), QUALIFIED_USER]);
     await q(
@@ -335,23 +335,21 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
     await migrateDatabase(pool);
     await syncPermissionGroupsAtStartup(db, 'standard');
     const reupgraded = await effectiveAccess();
-    // The startup conversion no longer adds the v2.11 companion grants (only the 0200 SQL did): after a rollback to
-    // v2.10.1 that dropped them, only those stay away, everything else comes back.
-    const companion = (scope: string) =>
-      MIGRATION_0200_ADDITIONS.some((addition) => scope === addition || scope.startsWith(`${addition}:`));
-    const notBack = upgradedAccess[OPS_USER].filter((scope) => !reupgraded[OPS_USER].includes(scope));
-    expect(notBack.filter((scope) => !companion(scope))).toEqual([]);
-    expect(reupgraded[OPS_USER].filter((scope) => !upgradedAccess[OPS_USER].includes(scope))).toEqual([]);
+    expect(reupgraded[OPS_USER]).toEqual(upgradedAccess[OPS_USER]);
     expect(reupgraded[TOKEN]).toEqual(upgradedAccess[TOKEN]);
     expect(reupgraded[QUALIFIED_USER]).toEqual(
       expect.arrayContaining([
-        ...upgradedAccess[QUALIFIED_USER].filter((scope) => !companion(scope)),
+        ...upgradedAccess[QUALIFIED_USER],
         'notifications:alerts:manage',
         'notifications:webhooks:manage',
+        'pki:ca:edit',
+        'pki:ca:export',
       ])
     );
-    // The startup conversion no longer adds the v2.11 companion grants (only the 0200 SQL did).
-    expect(reupgraded[QUALIFIED_USER]).not.toContain('pki:ca:edit');
+    // The 0200 Git repository additions are not given again: Git view stays view.
+    const madeOnV2101 = await stored('permission_groups', 'scopes', id('103'));
+    expect(madeOnV2101).toContain('integrations:git:view');
+    expect(madeOnV2101.filter((scope) => scope.includes(':repo:'))).toEqual([]);
     // nodes:manage also brings the ingress group scopes it covered before they had their own (migration 0228); node
     // firewall rules are part of nodes:manage again.
     expect(reupgraded[id('302')]).toEqual(['ingress:groups:manage', 'ingress:groups:view', 'nodes:manage']);
@@ -369,7 +367,7 @@ describe.skipIf(!url)('rollback to v2.10.1 after the v2.11 migrations on disposa
     ]);
     await syncPermissionGroupsAtStartup(db, 'standard');
     expect(await stored('permission_groups', 'scopes', QUALIFIED)).not.toContain(`docker:volumes:edit:${NODE}`);
-    expect((await effectiveAccess())[OPS_USER]).toEqual(reupgraded[OPS_USER]);
+    expect((await effectiveAccess())[OPS_USER]).toEqual(upgradedAccess[OPS_USER]);
   });
 
   it('lets v2.10.1 create a Pages project without a preview hash', async () => {
