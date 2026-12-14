@@ -46,6 +46,7 @@ import {
   sessionOnly,
 } from './auth.middleware.js';
 import { AuthService } from './auth.service.js';
+import { OIDC_RETURN_COOKIE_NAME, OIDC_RETURN_TO_MAX_LENGTH, readOidcReturnTo, signOidcReturnTo } from './oidc-return-cookie.js';
 import {
   AccountProofPasswordSchema,
   EmailCodeSchema,
@@ -229,7 +230,7 @@ const loginRoute = createRoute({
   summary: 'Initiate OIDC login',
   request: {
     query: z.object({
-      return_to: z.string().url().optional(),
+      return_to: z.string().url().max(OIDC_RETURN_TO_MAX_LENGTH).optional(),
     }),
   },
   responses: {
@@ -285,7 +286,8 @@ authRoutes.openapi(loginRoute, async (c) => {
   const oidc = await container.resolve(OidcSettingsService).getRuntimeConfig();
   const callbackOriginLogin = oidc ? loginOnCallbackOriginUrl(c, oidc.redirectUri) : null;
   if (callbackOriginLogin) return c.redirect(callbackOriginLogin, 302);
-  const authUrl = await authService.getAuthorizationUrl(return_to);
+  // The return address stays in this browser (a signed cookie below), not in the server-side sign-in state.
+  const authUrl = await authService.getAuthorizationUrl();
   const state = new URL(authUrl).searchParams.get('state');
   if (!state) throw new AppError(500, 'AUTH_ERROR', 'Failed to initiate login');
   // Bind the pending authorization to this browser. Without it, an attacker
@@ -293,13 +295,16 @@ authRoutes.openapi(loginRoute, async (c) => {
   // callback URL, signing the victim into the attacker's Opfield account.
   // The cookie is read back on the callback, i.e. on the redirect URI's origin.
   const cookieOrigin = oidc?.redirectUri ?? (await getPublicUrl());
-  setCookie(c, OIDC_STATE_COOKIE_NAME, hashOidcState(state), {
+  const cookieOptions = {
     httpOnly: true,
     secure: new URL(cookieOrigin).protocol === 'https:',
     sameSite: 'Lax',
     maxAge: OIDC_STATE_COOKIE_MAX_AGE_SECONDS,
     path: '/',
-  });
+  } as const;
+  setCookie(c, OIDC_STATE_COOKIE_NAME, hashOidcState(state), cookieOptions);
+  if (return_to) setCookie(c, OIDC_RETURN_COOKIE_NAME, signOidcReturnTo(state, return_to), cookieOptions);
+  else deleteCookie(c, OIDC_RETURN_COOKIE_NAME, { path: '/' });
   return c.redirect(authUrl, 302);
 });
 
@@ -329,7 +334,9 @@ authRoutes.openapi(callbackRoute, async (c) => {
   const auditService = container.resolve(AuditService);
   const { state, error, error_description } = c.req.valid('query');
   const stateBinding = getCookie(c, OIDC_STATE_COOKIE_NAME);
+  const returnCookie = getCookie(c, OIDC_RETURN_COOKIE_NAME);
   deleteCookie(c, OIDC_STATE_COOKIE_NAME, { path: '/' });
+  if (returnCookie !== undefined) deleteCookie(c, OIDC_RETURN_COOKIE_NAME, { path: '/' });
 
   if (error) {
     await auditService.log({
@@ -367,10 +374,12 @@ authRoutes.openapi(callbackRoute, async (c) => {
     const callbackUrl = new URL(oidc.redirectUri);
     callbackUrl.search = requestUrl.search;
 
-    const result = await authService.handleCallback(callbackUrl.toString(), state, {
+    const signedIn = await authService.handleCallback(callbackUrl.toString(), state, {
       ipAddress: await getClientIpForContext(c),
       userAgent: c.req.header('user-agent'),
     });
+    // A sign-in started before this release kept its return address in the server-side state.
+    const result = { ...signedIn, returnTo: readOidcReturnTo(state, returnCookie) ?? signedIn.returnTo };
     await auditService.log({
       userId: result.user.id,
       action: 'auth.login',

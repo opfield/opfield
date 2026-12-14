@@ -16,6 +16,7 @@ import { authRoutes, hashOidcState, OIDC_STATE_COOKIE_NAME } from './auth.routes
 import { AuthService } from './auth.service.js';
 import { LocalAuthService } from './local-auth.service.js';
 import { MfaService } from './mfa.service.js';
+import { OIDC_RETURN_COOKIE_NAME, OIDC_RETURN_TO_MAX_LENGTH, signOidcReturnTo } from './oidc-return-cookie.js';
 import { OidcSettingsService } from './oidc-settings.service.js';
 import { PasskeyService } from './passkey.service.js';
 import { getSessionCookieName } from './session-cookie.js';
@@ -449,6 +450,67 @@ describe('OIDC login CSRF binding', () => {
     expect(handleCallback).not.toHaveBeenCalled();
     expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'auth.login_failed' }));
     expect(mismatched.headers.get('set-cookie')).toContain(`${OIDC_STATE_COOKIE_NAME}=;`);
+  });
+
+  it('keeps the return address in a signed cookie of this browser instead of the server-side sign-in state', async () => {
+    const { app } = registerOidcRouteDependencies();
+    const returnTo = 'https://opfield.example.com/nodes';
+
+    const response = await app.request(`/auth/login?return_to=${encodeURIComponent(returnTo)}`, {
+      headers: { host: 'opfield.example.com', 'x-forwarded-proto': 'https' },
+    });
+
+    expect(response.status).toBe(302);
+    expect(container.resolve(AuthService).getAuthorizationUrl).toHaveBeenCalledWith();
+    const cookies = response.headers.get('set-cookie') ?? '';
+    expect(cookies).toContain(`${OIDC_RETURN_COOKIE_NAME}=${signOidcReturnTo('state-from-login', returnTo)}`);
+    expect(cookies).toContain('HttpOnly');
+  });
+
+  it('refuses a return address longer than a cookie can carry', async () => {
+    const { app } = registerOidcRouteDependencies();
+    app.onError(errorHandler);
+    const returnTo = `https://opfield.example.com/${'a'.repeat(OIDC_RETURN_TO_MAX_LENGTH)}`;
+
+    const response = await app.request(`/auth/login?return_to=${encodeURIComponent(returnTo)}`, {
+      headers: { host: 'opfield.example.com', 'x-forwarded-proto': 'https' },
+    });
+
+    expect(response.status).toBe(400);
+    expect(container.resolve(AuthService).getAuthorizationUrl).not.toHaveBeenCalled();
+  });
+
+  it('returns to the address signed for this sign-in after the callback', async () => {
+    const { app } = registerOidcRouteDependencies(
+      vi.fn().mockResolvedValue({ sessionId: 'new-session-id', user: USER })
+    );
+    const returnTo = 'https://opfield.example.com/nodes?tab=all';
+
+    const response = await app.request('/auth/callback?code=code&state=state', {
+      headers: {
+        Cookie: `${OIDC_STATE_COOKIE_NAME}=${hashOidcState('state')}; ${OIDC_RETURN_COOKIE_NAME}=${signOidcReturnTo('state', returnTo)}`,
+      },
+    });
+
+    expect(response.headers.get('location')).toBe(
+      `https://opfield.example.com/callback?return_to=${encodeURIComponent(returnTo)}`
+    );
+    expect(response.headers.get('set-cookie')).toContain(`${OIDC_RETURN_COOKIE_NAME}=;`);
+  });
+
+  it('ignores a return cookie signed for another sign-in or altered', async () => {
+    const { app } = registerOidcRouteDependencies(
+      vi.fn().mockResolvedValue({ sessionId: 'new-session-id', user: USER })
+    );
+    const other = signOidcReturnTo('other-state', 'https://opfield.example.com/admin');
+    const altered = `${Buffer.from('https://opfield.example.com/admin').toString('base64url')}.${signOidcReturnTo('state', 'https://opfield.example.com/nodes').split('.')[1]}`;
+
+    for (const value of [other, altered, 'garbage']) {
+      const response = await app.request('/auth/callback?code=code&state=state', {
+        headers: { Cookie: `${OIDC_STATE_COOKIE_NAME}=${hashOidcState('state')}; ${OIDC_RETURN_COOKIE_NAME}=${value}` },
+      });
+      expect(response.headers.get('location')).toBe('https://opfield.example.com/callback');
+    }
   });
 
   it('clears the binding cookie after a successful callback', async () => {
