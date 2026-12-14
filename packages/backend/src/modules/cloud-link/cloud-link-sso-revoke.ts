@@ -38,9 +38,9 @@ function issuerForms(issuer: string): string[] {
  * installation moved to another account, or the account suspended): the accounts that signed in here as those
  * subjects of the account issuer are blocked as the Opfield account's, whichever provider is active now. Only the
  * issuer of this installation's Opfield account is accepted: another issuer's accounts are never touched, and all its
- * subjects are answered unknown. Their
- * browser sessions end and their API, OAuth and MCP tokens are refused while blocked (not deleted); their next sign-in
- * through the same issuer lifts the block, which an administrator's block never is. Idempotent: an account blocked
+ * subjects are answered unknown. Their browser sessions end and their API, OAuth and MCP tokens are revoked (lifting
+ * the block does not bring them back); their next sign-in through the same issuer lifts the block, which an
+ * administrator's block never is. Idempotent: an account blocked
  * already (by either) stays as it is and is reported as revoked; subjects without an account here are reported unknown.
  * The last active system administrator is never blocked (LAST_SYSTEM_ADMIN, reported as kept).
  */

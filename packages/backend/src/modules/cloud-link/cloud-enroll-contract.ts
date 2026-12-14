@@ -108,10 +108,10 @@ export interface CloudSsoClientRequestParams {
  * issuer as in sso-client, 1 to 500 account ids (the OIDC `sub`), and one of the reasons below. The accounts that
  * signed in here as those subjects of that issuer, whichever sign-in provider is active now, are blocked as the Opfield
  * account's: their browser sessions end on every replica, live connections close as on any block, and their API,
- * OAuth and MCP tokens are refused while blocked (not deleted). Their next sign-in through the same issuer lifts the
- * block (audited `user.opfield_account_unblock`); an administrator's block is never lifted by a sign-in, an
- * administrator's unblock lifts either, and an administrator blocking such an account makes it an administrator's
- * block. It needs no "Allow remote management", is idempotent (an account blocked already, by either, stays as it is
+ * OAuth and MCP tokens are revoked; lifting the block does not bring them back. Their next sign-in through the same
+ * issuer lifts the block (audited `user.opfield_account_unblock`); an administrator's block is never lifted by a
+ * sign-in, an administrator's unblock lifts either, and an administrator blocking such an account makes it an
+ * administrator's block. It needs no "Allow remote management", is idempotent (an account blocked already, by either, stays as it is
  * and is listed as revoked) and answers `{ revoked: [{ sub, userId }], unknown: [sub] }`; the last active system
  * administrator is never blocked and is listed in `kept: [{ sub, userId, code: "LAST_SYSTEM_ADMIN" }]` (only present
  * when not empty). Invalid params: ok:false with code INVALID_SSO_REVOKE. Audited as `cloud.sso_revoke` with the

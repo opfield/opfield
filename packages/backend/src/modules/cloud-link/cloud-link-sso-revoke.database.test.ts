@@ -165,7 +165,7 @@ describe.skipIf(!url)('Opfield account access removal over the cloud link (Postg
     expect(revokeEntries()[1]).toMatchObject({ details: { blocked: 0, alreadyBlocked: 2, unknown: 1 } });
   });
 
-  it('refuses the tokens of a blocked account without deleting them, and the next sign-in through the issuer lifts it', async () => {
+  it('revokes the tokens of a blocked account, and the next sign-in through the issuer lifts the block but not the revocation', async () => {
     const tokens = new TokensService(db, { log: audit } as never);
     const created = await tokens.createToken(ids.bob, { name: 'ci', scopes: ['nodes:details'] } as never);
     const raw = created.token;
@@ -177,7 +177,7 @@ describe.skipIf(!url)('Opfield account access removal over the cloud link (Postg
     expect(await resolveLiveUser(db, ids.bob)).toMatchObject({ isBlocked: true, blockedBy: 'opfield_account' });
     expect(
       (await pool.query(`select count(*)::int as n from api_tokens where user_id = $1`, [ids.bob])).rows[0].n
-    ).toBe(1);
+    ).toBe(0);
 
     // A sign-in through another issuer with the same subject is refused as before and lifts nothing.
     await expect(signIn(SUB_BOB, OTHER_ISSUER)).rejects.toMatchObject({ code: 'OIDC_ISSUER_MISMATCH' });
@@ -189,7 +189,7 @@ describe.skipIf(!url)('Opfield account access removal over the cloud link (Postg
     expect(audit.mock.calls.map(([entry]) => entry)).toContainEqual(
       expect.objectContaining({ action: 'user.opfield_account_unblock', resourceId: ids.bob })
     );
-    expect(await tokens.validateToken(raw)).not.toBeNull();
+    expect(await tokens.validateToken(raw)).toBeNull();
   });
 
   it("never lifts an administrator's block by a sign-in, and an administrator's unblock lifts either", async () => {
