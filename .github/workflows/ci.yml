@@ -110,6 +110,12 @@ jobs:
       - name: Test
         run: pnpm test
 
+      # The backend's one event loop also serves the node gRPC streams and lease timers: it has to stay responsive
+      # while sign-in passwords are hashed and runaway templates are stopped. Runs after the suite, on an idle runner.
+      - name: Event-loop delay under hashing load
+        working-directory: packages/backend
+        run: pnpm bench:event-loop
+
   database:
     name: Database (PostgreSQL 16)
     runs-on: ubuntu-latest

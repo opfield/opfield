@@ -693,7 +693,7 @@ export abstract class ProxyServiceCore {
     }
 
     try {
-      this.nginxTemplateService.previewWithSampleData(snippet);
+      await this.nginxTemplateService.previewWithSampleData(snippet);
     } catch (err) {
       return {
         valid: false,

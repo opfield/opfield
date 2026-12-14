@@ -176,12 +176,12 @@ export abstract class AIServiceInteractionTools extends AIServiceExecution {
           // Mirrors POST /nginx-templates/preview.
           if (!hasScopeBase(user.scopes, 'proxy:templates:view')) this.ensureToolScope(user, 'proxy:templates:view');
           const input = PreviewNginxTemplateSchema.parse({ content: a.content, hostId: a.routeId });
-          if (!input.hostId) return { rendered: templateService.previewWithSampleData(input.content) };
+          if (!input.hostId) return { rendered: await templateService.previewWithSampleData(input.content) };
           this.ensureToolScope(user, `proxy:view:${input.hostId}`);
           const host = await this.proxyService.getProxyHost(input.hostId);
           const includeAdvancedConfig = hasScope(user.scopes, `proxy:advanced:${input.hostId}`);
           return {
-            rendered: renderTemplatePreviewForHost(templateService, input.content, host, includeAdvancedConfig),
+            rendered: await renderTemplatePreviewForHost(templateService, input.content, host, includeAdvancedConfig),
           };
         }
         if (a.operation === 'test') {

@@ -7,6 +7,7 @@ import type { LogStreamControl, LogStreamMessage } from '../generated/types.js';
 import { extractDaemonCertificateIdentity, normalizeCertificateSerial } from '../interceptors/auth.js';
 import { matchEnrolledNodeCertificate } from '../node-certificate.js';
 import type { GrpcServerDeps } from '../server.js';
+import { handleStreamMessages } from '../stream-backpressure.js';
 import { TokenBucket, weighsAtMost } from './daemon-message-bounds.js';
 
 const logger = createChildLogger('GrpcLogStream');
@@ -229,14 +230,15 @@ export function createLogStreamHandlers(deps: GrpcServerDeps) {
           }
         };
 
-        stream.on('data', (msg: LogStreamMessage) => {
+        // Read at the pace entries are handled (back-pressure), so waiting handlers cannot pile up.
+        handleStreamMessages<LogStreamMessage>(stream, (msg) =>
           handleLogStreamMessage(msg).catch((error) => {
             logger.warn('Failed to handle nginx log stream message', {
               nodeId: authenticatedNodeId,
               error: error instanceof Error ? error.message : String(error),
             });
-          });
-        });
+          })
+        );
       })().catch((err) => {
         logger.error('Log stream authentication failed', { error: (err as Error).message });
         stream.end();

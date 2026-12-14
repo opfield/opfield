@@ -37,6 +37,7 @@ import { extractDaemonCertificateIdentity, normalizeCertificateSerial } from '..
 import { raiseReceiveLimit } from '../interceptors/receive-limit.js';
 import { matchEnrolledNodeCertificate, promotePendingNodeCertificate } from '../node-certificate.js';
 import type { GrpcServerDeps } from '../server.js';
+import { handleStreamMessages } from '../stream-backpressure.js';
 import { createDaemonMessageGate, weightLeft } from './daemon-message-bounds.js';
 import {
   decodeHealthDiskMounts,
@@ -1575,9 +1576,10 @@ export function createControlHandlers(deps: GrpcServerDeps) {
       // Not tracked for shutdown: a message may await a long build rollout, which the orchestration
       // drain already bounds and durable recovery resumes; its periodic state is re-sent on reconnect.
       const admitDaemonMessage = createDaemonMessageGate(() => ({ nodeId }));
-      stream.on('data', (msg: DaemonMessage) => {
+      // A node that sends faster than its messages are handled is read at the pace they finish (back-pressure).
+      handleStreamMessages<DaemonMessage>(stream, (msg) => {
         const verdict = admitDaemonMessage(msg);
-        if (verdict.accepted) void handleMessage(verdict.message);
+        return verdict.accepted ? handleMessage(verdict.message) : undefined;
       });
 
       const handleDisconnect = async (details: Record<string, unknown>) => {

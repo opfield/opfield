@@ -155,9 +155,9 @@ nginxTemplateRoutes.openapi(
       const { ProxyService } = await import('./proxy.service.js');
       const proxyService = container.resolve(ProxyService);
       const host = await proxyService.getProxyHost(input.hostId);
-      rendered = renderTemplatePreviewForHost(service, input.content, host, canPreviewAdvancedConfig);
+      rendered = await renderTemplatePreviewForHost(service, input.content, host, canPreviewAdvancedConfig);
     } else {
-      rendered = service.previewWithSampleData(input.content);
+      rendered = await service.previewWithSampleData(input.content);
     }
 
     return c.json({ data: { rendered } });

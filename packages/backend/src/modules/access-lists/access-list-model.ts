@@ -1,5 +1,5 @@
-import bcrypt from 'bcryptjs';
 import type { AccessListUser, AccessRule, AccessSignInMethod, accessLists } from '@/db/schema/access-lists.js';
+import { passwordHashPool } from '@/lib/password-hash-pool.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { fallbackAccess, nginxAccessListOf } from '@/modules/proxy/nginx-access-list.js';
 import type { AccessListUserInput, CreateAccessListInput, UpdateAccessListInput } from './access-list.schemas.js';
@@ -50,7 +50,10 @@ async function nextUsers(input: AccessListUserInput[], current: AccessListUser[]
   return Promise.all(
     input.map(async (user): Promise<AccessListUser> => {
       if (user.password) {
-        return { username: user.username, passwordHash: await bcrypt.hash(user.password, BCRYPT_ROUNDS) };
+        return {
+          username: user.username,
+          passwordHash: await passwordHashPool.hash(user.password, BCRYPT_ROUNDS, { wait: true }),
+        };
       }
       const existing = current.find((candidate) => candidate.username === user.username);
       if (existing) return existing;
@@ -105,7 +108,7 @@ export async function nextAccessListModel(
       ? base.sharedPasswordHash
       : input.sharedPassword === null
         ? null
-        : await bcrypt.hash(input.sharedPassword, BCRYPT_ROUNDS);
+        : await passwordHashPool.hash(input.sharedPassword, BCRYPT_ROUNDS, { wait: true });
   const model: AccessListModel = {
     ...rules,
     users,

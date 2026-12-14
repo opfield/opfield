@@ -113,7 +113,7 @@ export class OCSPService {
     // This cert is used to sign OCSP responses without exposing the CA key
     const { ca } = await this.caService.getCASigningMaterials(caId);
 
-    const { privateKeyPem } = this.cryptoService.generateKeyPair(ca.keyAlgorithm);
+    const { privateKeyPem } = await this.cryptoService.generateKeyPair(ca.keyAlgorithm);
 
     const notAfter = new Date();
     notAfter.setFullYear(notAfter.getFullYear() + 1); // OCSP responder cert valid for 1 year

@@ -92,7 +92,7 @@ export class CAService {
     const serialNumber = this.cryptoService.generateSerialNumber();
 
     // Generate key pair
-    const { publicKeyPem, privateKeyPem } = this.cryptoService.generateKeyPair(input.keyAlgorithm);
+    const { publicKeyPem, privateKeyPem } = await this.cryptoService.generateKeyPair(input.keyAlgorithm);
 
     // Calculate validity
     const notBefore = new Date();
@@ -181,7 +181,7 @@ export class CAService {
     }
 
     const serialNumber = this.cryptoService.generateSerialNumber();
-    const { publicKeyPem, privateKeyPem } = this.cryptoService.generateKeyPair(input.keyAlgorithm);
+    const { publicKeyPem, privateKeyPem } = await this.cryptoService.generateKeyPair(input.keyAlgorithm);
 
     const notBefore = new Date();
     const notAfter = new Date();

@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "bench:event-loop": "tsx scripts/event-loop-benchmark.ts",
     "e2e:api": "tsx e2e-api/src/run.ts",
     "e2e:matrix": "tsx e2e-api/src/matrix/run.ts",
     "lint": "biome check .",

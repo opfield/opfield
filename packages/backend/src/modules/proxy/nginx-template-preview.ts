@@ -13,7 +13,7 @@ export function renderTemplatePreviewForHost(
   content: string,
   host: PreviewHost,
   includeAdvancedConfig: boolean
-): string {
+): Promise<string> {
   return service.renderTemplate(content, {
     id: host.id,
     type: host.type,
@@ -54,7 +54,7 @@ export async function testTemplateContent(
   content: string,
   scopes: readonly string[]
 ): Promise<{ rendered: string; valid: boolean; errors: string[] }> {
-  const rendered = service.previewWithSampleData(content);
+  const rendered = await service.previewWithSampleData(content);
   const contentErrors = service.templateContentErrors(content, scopes, rendered);
   if (contentErrors.length > 0) return { rendered, valid: false, errors: contentErrors };
   try {

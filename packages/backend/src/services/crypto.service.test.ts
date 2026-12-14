@@ -70,54 +70,64 @@ describe('CryptoService', () => {
   });
 
   describe('key pair generation', () => {
-    it('should generate RSA-2048 key pair', () => {
-      const { publicKeyPem, privateKeyPem } = cryptoService.generateRSAKeyPair(2048);
+    it('should generate RSA-2048 key pair', async () => {
+      const { publicKeyPem, privateKeyPem } = await cryptoService.generateRSAKeyPair(2048);
 
       expect(publicKeyPem).toContain('-----BEGIN PUBLIC KEY-----');
       expect(privateKeyPem).toContain('-----BEGIN PRIVATE KEY-----');
     });
 
-    it('should generate RSA-4096 key pair', () => {
-      const { publicKeyPem, privateKeyPem } = cryptoService.generateRSAKeyPair(4096);
+    it('should generate RSA-4096 key pair', async () => {
+      const { publicKeyPem, privateKeyPem } = await cryptoService.generateRSAKeyPair(4096);
 
       expect(publicKeyPem).toContain('-----BEGIN PUBLIC KEY-----');
       expect(privateKeyPem).toContain('-----BEGIN PRIVATE KEY-----');
     });
 
-    it('should generate ECDSA P-256 key pair', () => {
-      const { publicKeyPem, privateKeyPem } = cryptoService.generateECDSAKeyPair('P-256');
+    it('should generate ECDSA P-256 key pair', async () => {
+      const { publicKeyPem, privateKeyPem } = await cryptoService.generateECDSAKeyPair('P-256');
 
       expect(publicKeyPem).toContain('-----BEGIN PUBLIC KEY-----');
       expect(privateKeyPem).toContain('-----BEGIN PRIVATE KEY-----');
     });
 
-    it('should generate ECDSA P-384 key pair', () => {
-      const { publicKeyPem, privateKeyPem } = cryptoService.generateECDSAKeyPair('P-384');
+    it('should generate ECDSA P-384 key pair', async () => {
+      const { publicKeyPem, privateKeyPem } = await cryptoService.generateECDSAKeyPair('P-384');
 
       expect(publicKeyPem).toContain('-----BEGIN PUBLIC KEY-----');
       expect(privateKeyPem).toContain('-----BEGIN PRIVATE KEY-----');
     });
 
-    it('should generate unique key pairs each time', () => {
-      const pair1 = cryptoService.generateECDSAKeyPair('P-256');
-      const pair2 = cryptoService.generateECDSAKeyPair('P-256');
+    it('should generate unique key pairs each time', async () => {
+      const pair1 = await cryptoService.generateECDSAKeyPair('P-256');
+      const pair2 = await cryptoService.generateECDSAKeyPair('P-256');
 
       expect(pair1.publicKeyPem).not.toBe(pair2.publicKeyPem);
       expect(pair1.privateKeyPem).not.toBe(pair2.privateKeyPem);
     });
 
-    it('should generate key pair by algorithm string', () => {
+    it('should generate key pair by algorithm string', async () => {
       const algorithms = ['rsa-2048', 'ecdsa-p256', 'ecdsa-p384'];
 
       for (const algo of algorithms) {
-        const { publicKeyPem, privateKeyPem } = cryptoService.generateKeyPair(algo);
+        const { publicKeyPem, privateKeyPem } = await cryptoService.generateKeyPair(algo);
         expect(publicKeyPem).toContain('-----BEGIN PUBLIC KEY-----');
         expect(privateKeyPem).toContain('-----BEGIN PRIVATE KEY-----');
       }
     });
 
-    it('should throw for unsupported algorithm', () => {
-      expect(() => cryptoService.generateKeyPair('rsa-1024')).toThrow('Unsupported key algorithm');
+    it('leaves the event loop free while an RSA-4096 key is generated', async () => {
+      const started = performance.now();
+      const pending = cryptoService.generateKeyPair('rsa-4096');
+      const returnedAfterMs = performance.now() - started;
+      const { publicKeyPem } = await pending;
+
+      expect(returnedAfterMs).toBeLessThan(100);
+      expect(publicKeyPem).toContain('-----BEGIN PUBLIC KEY-----');
+    });
+
+    it('should throw for unsupported algorithm', async () => {
+      await expect(cryptoService.generateKeyPair('rsa-1024')).rejects.toThrow('Unsupported key algorithm');
     });
   });
 
@@ -167,8 +177,8 @@ describe('CryptoService', () => {
   });
 
   describe('encrypt then decrypt key pair round-trip', () => {
-    it('should encrypt a generated RSA key and decrypt it back', () => {
-      const { privateKeyPem } = cryptoService.generateRSAKeyPair(2048);
+    it('should encrypt a generated RSA key and decrypt it back', async () => {
+      const { privateKeyPem } = await cryptoService.generateRSAKeyPair(2048);
 
       const encrypted = cryptoService.encryptPrivateKey(privateKeyPem);
       const decrypted = cryptoService.decryptPrivateKey(encrypted);
@@ -176,8 +186,8 @@ describe('CryptoService', () => {
       expect(decrypted).toBe(privateKeyPem);
     });
 
-    it('should encrypt a generated ECDSA key and decrypt it back', () => {
-      const { privateKeyPem } = cryptoService.generateECDSAKeyPair('P-256');
+    it('should encrypt a generated ECDSA key and decrypt it back', async () => {
+      const { privateKeyPem } = await cryptoService.generateECDSAKeyPair('P-256');
 
       const encrypted = cryptoService.encryptPrivateKey(privateKeyPem);
       const decrypted = cryptoService.decryptPrivateKey(encrypted);

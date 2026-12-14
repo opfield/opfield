@@ -3,6 +3,7 @@ import type { ServerUnaryCall, sendUnaryData } from '@grpc/grpc-js';
 import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { nodes, relayInstances } from '@/db/schema/index.js';
 import { createChildLogger } from '@/lib/logger.js';
+import { isPasswordChecksBusy } from '@/lib/password-hash-pool.js';
 import { validateEnrollmentDaemonProfile } from '@/modules/nodes/node-daemon-profile.js';
 import { bumpRelayPolicyRevision } from '@/services/relay-policy-reconciler.js';
 import { requestedRelayServicePort } from '@/services/relay-service-endpoint.js';
@@ -370,6 +371,12 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps, sourceLimiter = n
       } catch (err) {
         if (err instanceof EnrollmentTokenConsumedError) {
           await refuse({ code: 16, message: 'Invalid enrollment token' }, 'token_consumed');
+          return;
+        }
+        // The token checks share the backend's password hash pool; when its queue is full the daemon tries again.
+        if (isPasswordChecksBusy(err)) {
+          logger.debug('Enrollment refused: token checks are busy', { source });
+          callback({ code: 8, message: 'Enrollment token checks are busy; try again in a moment' });
           return;
         }
         // Drizzle wraps the driver error: the constraint is on its cause. Reached when two enrollments race.
