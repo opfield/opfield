@@ -88,19 +88,34 @@ export async function manageManagedDatabaseAvailability(
     );
   }
   await ensureManagedDatabaseScopes(user, databaseId, 'databases:edit');
+  // As the availability routes: a member on another node needs databases:create there.
+  const assertMemberNodes = async (nodeIds: string[]) => {
+    const placement = await service.availabilityPlacement(databaseId);
+    for (const nodeId of new Set(nodeIds)) {
+      if (nodeId === placement.nodeId) continue;
+      if (!hasScopeForCreation(user.scopes, 'databases:create', placement.folderId, nodeId)) {
+        throw new AppError(403, 'FORBIDDEN', 'Missing databases:create permission for a selected node');
+      }
+    }
+  };
   switch (operation) {
-    case 'availability_preflight':
-      return service.availabilityPreflight(databaseId, ManagedAvailabilityPreflightSchema.parse(preflightInput));
-    case 'make_available':
-      return service.enableAvailability(databaseId, ManagedAvailabilityEnableSchema.parse(input), user.id);
+    case 'availability_preflight': {
+      const parsed = ManagedAvailabilityPreflightSchema.parse(preflightInput);
+      await assertMemberNodes(parsed.nodeIds);
+      return service.availabilityPreflight(databaseId, parsed);
+    }
+    case 'make_available': {
+      const parsed = ManagedAvailabilityEnableSchema.parse(input);
+      await assertMemberNodes(parsed.nodeIds);
+      return service.enableAvailability(databaseId, parsed, user.id);
+    }
     case 'update_availability':
       return service.updateAvailability(databaseId, ManagedAvailabilitySettingsSchema.parse(input), user.id);
-    case 'add_member':
-      return service.addAvailabilityMember(
-        databaseId,
-        ManagedAvailabilityAddMemberSchema.parse({ nodeId: args.nodeId, priority: args.priority }),
-        user.id
-      );
+    case 'add_member': {
+      const parsed = ManagedAvailabilityAddMemberSchema.parse({ nodeId: args.nodeId, priority: args.priority });
+      await assertMemberNodes([parsed.nodeId]);
+      return service.addAvailabilityMember(databaseId, parsed, user.id);
+    }
     case 'reorder_members':
       // The failover order: every member once, the preferred one first. It never moves the primary by itself.
       return service.reorderAvailabilityMembers(

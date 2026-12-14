@@ -531,6 +531,10 @@ export class ManagedDatabaseService {
   async availabilityPreflight(_id: string, _input: ManagedAvailabilityPreflightInput): Promise<unknown> {
     return commercialModuleUnavailable();
   }
+  /** The database's node and the folder of its connection (the per-node checks of the member routes). */
+  async availabilityPlacement(_id: string): Promise<{ nodeId: string; folderId: string | null }> {
+    return commercialModuleUnavailable();
+  }
   async enableAvailability(_id: string, _input: ManagedAvailabilityEnableInput, _userId: string): Promise<unknown> {
     return commercialModuleUnavailable();
   }

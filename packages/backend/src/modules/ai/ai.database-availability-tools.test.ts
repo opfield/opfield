@@ -9,6 +9,7 @@ const DATABASE = '11111111-1111-4111-8111-111111111111';
 const CONNECTION = '22222222-2222-4222-8222-222222222222';
 const MEMBER = '33333333-3333-4333-8333-333333333333';
 const NODE = '44444444-4444-4444-8444-444444444444';
+const PRIMARY_NODE = '55555555-5555-4555-8555-555555555555';
 
 const view = { setId: 'set', mode: 'automatic', state: 'healthy', members: [] };
 
@@ -19,6 +20,7 @@ function setup() {
   };
   const service = {
     getCanonicalScopeResourceId: vi.fn(async () => CONNECTION),
+    availabilityPlacement: vi.fn(async () => ({ nodeId: PRIMARY_NODE, folderId: null })),
     availabilityView: vi.fn(async () => view),
     availabilityEvents: vi.fn(async () => ({ data: [], page: 1, limit: 50 })),
     availabilityPreflight: vi.fn(async () => ({ mode: 'automatic', blockers: [] })),
@@ -53,7 +55,7 @@ afterEach(() => container.reset());
 describe('manage_managed_database availability', () => {
   it('runs every availability operation with the REST scopes and inputs', async () => {
     const { service } = setup();
-    const edit = [`databases:edit:${CONNECTION}`];
+    const edit = [`databases:edit:${CONNECTION}`, `databases:create:node/${NODE}`];
 
     await call([`databases:view:${CONNECTION}`], { operation: 'availability', databaseId: DATABASE });
     expect(service.availabilityView).toHaveBeenCalledWith(DATABASE);
@@ -157,7 +159,7 @@ describe('manage_managed_database availability', () => {
 
   it('gates the database feature like the routes: changes need the current plan, switches keep working', async () => {
     const { license } = setup();
-    await call(['databases:edit'], { operation: 'add_member', databaseId: DATABASE, nodeId: NODE });
+    await call(['databases:edit', 'databases:create'], { operation: 'add_member', databaseId: DATABASE, nodeId: NODE });
     expect(license.requireFeature).toHaveBeenLastCalledWith('external-database-connections');
     license.requireFeature.mockClear();
     await call(['databases:edit'], { operation: 'reorder_members', databaseId: DATABASE, memberIds: [MEMBER, NODE] });
@@ -173,5 +175,33 @@ describe('manage_managed_database availability', () => {
     await call(['databases:edit'], { operation: 'disable_availability', databaseId: DATABASE });
     expect(license.requireFeature).not.toHaveBeenCalled();
     expect(license.requireFeatureForExistingRuntime).toHaveBeenCalledWith('external-database-connections');
+  });
+
+  it("refuses a member on a node without databases:create there, and allows the database's own node", async () => {
+    const { service } = setup();
+    const edit = `databases:edit:${CONNECTION}`;
+    await expect(call([edit], { operation: 'add_member', databaseId: DATABASE, nodeId: NODE })).rejects.toMatchObject({
+      statusCode: 403,
+    });
+    await expect(
+      call([edit, `databases:create:node/${PRIMARY_NODE}`], {
+        operation: 'make_available',
+        databaseId: DATABASE,
+        availability: { nodeIds: [PRIMARY_NODE, NODE] },
+      })
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      call([edit], { operation: 'availability_preflight', databaseId: DATABASE, availability: { nodeIds: [NODE] } })
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(service.addAvailabilityMember).not.toHaveBeenCalled();
+    expect(service.enableAvailability).not.toHaveBeenCalled();
+    expect(service.availabilityPreflight).not.toHaveBeenCalled();
+
+    await call([edit], {
+      operation: 'availability_preflight',
+      databaseId: DATABASE,
+      availability: { nodeIds: [PRIMARY_NODE] },
+    });
+    expect(service.availabilityPreflight).toHaveBeenCalledWith(DATABASE, { nodeIds: [PRIMARY_NODE] });
   });
 });
