@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import bcrypt from 'bcryptjs';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { DrizzleClient } from '@/db/client.js';
 import {
@@ -19,6 +18,7 @@ import {
 import { sameTimestamp } from '@/db/timestamp-equality.js';
 import { LEGACY_LOCK_RELAY_POOL_REBALANCE, LEGACY_RELAY_SOURCE_KIND } from '@/lib/legacy-compat.js';
 import { logger } from '@/lib/logger.js';
+import { passwordHashPool } from '@/lib/password-hash-pool.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import { runOutsideAuditRequestContext } from '@/modules/audit/audit-request-context.js';
@@ -1323,7 +1323,7 @@ export class RelayPoolService {
       );
     }
     const token = createNodeEnrollmentToken();
-    const tokenHash = await bcrypt.hash(token.token, 10);
+    const tokenHash = await passwordHashPool.hash(token.token, 10, { wait: true });
     const expiresAt = nodeEnrollmentTokenExpiresAt();
     const [node] = await this.db
       .update(nodes)

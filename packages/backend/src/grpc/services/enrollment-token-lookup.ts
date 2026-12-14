@@ -1,6 +1,6 @@
-import bcrypt from 'bcryptjs';
 import { and, eq, isNotNull, isNull, ne } from 'drizzle-orm';
 import { nodes } from '@/db/schema/index.js';
+import { passwordHashPool } from '@/lib/password-hash-pool.js';
 import { isNodeEnrollmentTokenExpired, parseNodeEnrollmentToken } from '@/modules/nodes/node-enrollment-token.js';
 import type { GrpcServerDeps } from '../server.js';
 
@@ -18,7 +18,7 @@ export async function findPendingNodeByEnrollmentToken(deps: GrpcServerDeps, tok
       return null;
     }
 
-    if (!(await bcrypt.compare(token, candidate.enrollmentTokenHash))) return null;
+    if (!(await passwordHashPool.compare(token, candidate.enrollmentTokenHash))) return null;
     return isNodeEnrollmentTokenExpired(candidate.enrollmentTokenExpiresAt) ? 'expired' : candidate;
   }
 
@@ -34,7 +34,7 @@ export async function findPendingNodeByEnrollmentToken(deps: GrpcServerDeps, tok
 
   let matchedNode = null;
   for (const node of legacyPendingNodes) {
-    if (node.enrollmentTokenHash && (await bcrypt.compare(token, node.enrollmentTokenHash))) {
+    if (node.enrollmentTokenHash && (await passwordHashPool.compare(token, node.enrollmentTokenHash))) {
       if (!matchedNode) {
         matchedNode = node;
       }
@@ -69,6 +69,6 @@ export async function findRelayNodeByReenrollmentToken(deps: GrpcServerDeps, tok
     )
     .limit(1);
   if (!candidate?.enrollmentTokenHash) return null;
-  if (!(await bcrypt.compare(token, candidate.enrollmentTokenHash))) return null;
+  if (!(await passwordHashPool.compare(token, candidate.enrollmentTokenHash))) return null;
   return isNodeEnrollmentTokenExpired(candidate.enrollmentTokenExpiresAt) ? 'expired' : candidate;
 }

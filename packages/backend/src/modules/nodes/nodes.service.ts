@@ -1,5 +1,4 @@
 import { isIP } from 'node:net';
-import bcrypt from 'bcryptjs';
 import { and, asc, count, eq, ilike, inArray, isNotNull, notInArray, or, type SQL, sql } from 'drizzle-orm';
 import type { DrizzleClient, DrizzleExecutor, DrizzleTransaction } from '@/db/client.js';
 import {
@@ -23,6 +22,7 @@ import {
 } from '@/db/schema/index.js';
 import { grantCreatedResourcePermissions } from '@/lib/created-resource-permissions.js';
 import { createChildLogger } from '@/lib/logger.js';
+import { passwordHashPool } from '@/lib/password-hash-pool.js';
 import { transactionWithScopeCleanup } from '@/lib/resource-scope-cleanup.js';
 import { writeWithAllocatedSlug } from '@/lib/resource-slugs.js';
 import { buildWhere } from '@/lib/utils.js';
@@ -429,7 +429,7 @@ export class NodesService {
     }
     // Generate enrollment token
     const enrollmentToken = createNodeEnrollmentToken();
-    const tokenHash = await bcrypt.hash(enrollmentToken.token, 10);
+    const tokenHash = await passwordHashPool.hash(enrollmentToken.token, 10, { wait: true });
     const enrollmentTokenExpiresAt = nodeEnrollmentTokenExpiresAt(new Date(), options.enrollmentTokenTtlMs);
 
     const createNode = (executor: DrizzleExecutor) =>
@@ -493,7 +493,7 @@ export class NodesService {
    */
   async regenerateEnrollmentToken(id: string, userId: string) {
     const enrollmentToken = createNodeEnrollmentToken();
-    const tokenHash = await bcrypt.hash(enrollmentToken.token, 10);
+    const tokenHash = await passwordHashPool.hash(enrollmentToken.token, 10, { wait: true });
     const expiresAt = nodeEnrollmentTokenExpiresAt();
     const [node] = await this.db
       .update(nodes)

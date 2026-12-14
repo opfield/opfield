@@ -37,8 +37,18 @@ const WORKER_SOURCE = `
 
 type HashTask = { op: 'compare'; plain: string; hash: string } | { op: 'hash'; plain: string; rounds: number };
 
+export interface PasswordHashOptions {
+  /**
+   * Hashing an administrator asked for (a new enrollment token, an access list password) waits for a worker instead
+   * of being refused, and does not take a place in the queue that sign-in attempts share. Only callers that already
+   * hold an administrator's grant use it, so what waits this way is bounded by what administrators asked for.
+   */
+  wait?: boolean;
+}
+
 interface QueuedTask {
   task: HashTask;
+  refusable: boolean;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
 }
@@ -52,16 +62,23 @@ export function passwordChecksBusy(): AppError {
   );
 }
 
+/** A check the pool refused because its queue was full (see passwordChecksBusy). */
+export function isPasswordChecksBusy(error: unknown): boolean {
+  return error instanceof AppError && error.code === 'PASSWORD_CHECKS_BUSY';
+}
+
 /**
  * bcrypt off the event loop: a few worker threads, each checking one password at a time, and a short queue in front
- * of them shared by every caller (console sign-in, second-factor recovery codes, route sign-in pages). A request that
- * finds the queue full is refused at once (503, Retry-After), so a flood of sign-in attempts costs those workers and
- * never the loop that serves the API, the gRPC streams and the timers.
+ * of them shared by every caller (console sign-in, second-factor recovery codes, route sign-in pages, node
+ * enrollment). A request that finds the queue full is refused at once (503, Retry-After), so a flood of sign-in
+ * attempts costs those workers and never the loop that serves the API, the gRPC streams and the timers.
  */
 export class PasswordHashPool {
   private readonly idle: Worker[] = [];
   private readonly running = new Map<Worker, QueuedTask>();
   private readonly queue: QueuedTask[] = [];
+  /** Queued checks that are refused once the queue is full (all but those with `wait`). */
+  private refusableQueued = 0;
   private bcryptUrl: string | undefined;
 
   constructor(
@@ -69,12 +86,12 @@ export class PasswordHashPool {
     private readonly queueLimit = PASSWORD_HASH_QUEUE_LIMIT
   ) {}
 
-  compare(plain: string, hash: string): Promise<boolean> {
-    return this.submit({ op: 'compare', plain, hash }).then(Boolean);
+  compare(plain: string, hash: string, options: PasswordHashOptions = {}): Promise<boolean> {
+    return this.submit({ op: 'compare', plain, hash }, options).then(Boolean);
   }
 
-  hash(plain: string, rounds: number): Promise<string> {
-    return this.submit({ op: 'hash', plain, rounds }).then(String);
+  hash(plain: string, rounds: number, options: PasswordHashOptions = {}): Promise<string> {
+    return this.submit({ op: 'hash', plain, rounds }, options).then(String);
   }
 
   /** Checks running and waiting, for tests and diagnostics. */
@@ -82,12 +99,14 @@ export class PasswordHashPool {
     return { running: this.running.size, queued: this.queue.length };
   }
 
-  private submit(task: HashTask): Promise<unknown> {
-    if (this.running.size >= this.workers && this.queue.length >= this.queueLimit) {
+  private submit(task: HashTask, options: PasswordHashOptions): Promise<unknown> {
+    const refusable = options.wait !== true;
+    if (refusable && this.running.size >= this.workers && this.refusableQueued >= this.queueLimit) {
       return Promise.reject(passwordChecksBusy());
     }
     return new Promise((resolve, reject) => {
-      this.queue.push({ task, resolve, reject });
+      this.queue.push({ task, refusable, resolve, reject });
+      if (refusable) this.refusableQueued += 1;
       this.drain();
     });
   }
@@ -95,6 +114,7 @@ export class PasswordHashPool {
   private drain(): void {
     while (this.queue.length > 0 && this.running.size < this.workers) {
       const next = this.queue.shift()!;
+      if (next.refusable) this.refusableQueued -= 1;
       let worker: Worker;
       try {
         worker = this.idle.pop() ?? this.spawn();
@@ -137,5 +157,8 @@ export class PasswordHashPool {
   }
 }
 
-/** The backend's one pool: every password and recovery-code check of a request goes through it. */
+/**
+ * The backend's one pool: every bcrypt hash and compare goes through it (sign-in passwords, recovery codes, route
+ * sign-in pages, enrollment tokens, access list passwords), so none of them runs on the event loop.
+ */
 export const passwordHashPool = new PasswordHashPool();

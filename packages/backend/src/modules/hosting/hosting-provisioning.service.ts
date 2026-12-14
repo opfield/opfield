@@ -1,4 +1,3 @@
-import bcrypt from 'bcryptjs';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import type { DrizzleClient } from '@/db/client.js';
 import {
@@ -10,6 +9,7 @@ import {
   nodes,
 } from '@/db/schema/index.js';
 import { grantCreatedResourcePermissions } from '@/lib/created-resource-permissions.js';
+import { passwordHashPool } from '@/lib/password-hash-pool.js';
 import { hasScopeForCreation } from '@/lib/permissions.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
@@ -557,7 +557,7 @@ export class HostingProvisioningService {
         await tx
           .update(nodes)
           .set({
-            enrollmentTokenHash: await bcrypt.hash(token.token, 10),
+            enrollmentTokenHash: await passwordHashPool.hash(token.token, 10, { wait: true }),
             enrollmentTokenSelector: token.selector,
             enrollmentTokenExpiresAt: nodeEnrollmentTokenExpiresAt(),
           })

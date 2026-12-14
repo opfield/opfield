@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import { nodes, relayInstances } from '@/db/schema/index.js';
+import { passwordChecksBusy, passwordHashPool } from '@/lib/password-hash-pool.js';
 import { createNodeEnrollmentToken } from '@/modules/nodes/node-enrollment-token.js';
 import { createEnrollmentHandlers } from './enrollment.js';
 import { ENROLLMENT_BURST, EnrollmentSourceLimiter } from './enrollment-rate-limit.js';
@@ -476,13 +477,13 @@ describe('Enroll token lookup', () => {
     expect(callback).toHaveBeenCalledWith(null, expect.objectContaining({ relayInstanceId: instanceId }));
   });
 
-  it('enrolls a v2 token with a selector lookup and one bcrypt comparison', async () => {
+  it('enrolls a v2 token with a selector lookup and one bcrypt comparison in the password hash pool', async () => {
     const enrollmentToken = createNodeEnrollmentToken();
     const tokenHash = await bcrypt.hash(enrollmentToken.token, 4);
     const updateSet = vi.fn();
     const deps = makeDeps(makeEnrollDb([makePendingNode(tokenHash, enrollmentToken.selector)], updateSet));
     deps.relayPolicy = { refreshNodeIdentity: vi.fn().mockRejectedValue(new Error('relay unavailable')) };
-    const compareSpy = vi.spyOn(bcrypt, 'compare');
+    const compareSpy = vi.spyOn(passwordHashPool, 'compare');
     const callback = vi.fn();
 
     await createEnrollmentHandlers(deps).Enroll(makeEnrollCall(enrollmentToken.token), callback);
@@ -587,7 +588,7 @@ describe('Enroll token lookup', () => {
     const wrongHash = await bcrypt.hash(`gw_node_${'b'.repeat(48)}`, 4);
     const tokenHash = await bcrypt.hash(legacyToken, 4);
     const deps = makeDeps(makeEnrollDb([makePendingNode(wrongHash), makePendingNode(tokenHash)]));
-    const compareSpy = vi.spyOn(bcrypt, 'compare');
+    const compareSpy = vi.spyOn(passwordHashPool, 'compare');
     const callback = vi.fn();
 
     await createEnrollmentHandlers(deps).Enroll(makeEnrollCall(legacyToken), callback);
@@ -598,9 +599,28 @@ describe('Enroll token lookup', () => {
     compareSpy.mockRestore();
   });
 
+  it('asks the daemon to try again when the token checks are busy, without auditing a failure', async () => {
+    const enrollmentToken = createNodeEnrollmentToken();
+    const tokenHash = await bcrypt.hash(enrollmentToken.token, 4);
+    const deps = makeDeps(makeEnrollDb([makePendingNode(tokenHash, enrollmentToken.selector)]));
+    const compareSpy = vi.spyOn(passwordHashPool, 'compare').mockRejectedValue(passwordChecksBusy());
+    const callback = vi.fn();
+
+    await createEnrollmentHandlers(deps).Enroll(makeEnrollCall(enrollmentToken.token), callback);
+
+    expect(callback).toHaveBeenCalledWith({
+      code: 8,
+      message: 'Enrollment token checks are busy; try again in a moment',
+    });
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(deps.systemCA.issueNodeCert).not.toHaveBeenCalled();
+    expect(deps.auditService.log).not.toHaveBeenCalled();
+    compareSpy.mockRestore();
+  });
+
   it('rejects malformed v2 tokens without bcrypt work', async () => {
     const deps = makeDeps(makeEnrollDb([]));
-    const compareSpy = vi.spyOn(bcrypt, 'compare');
+    const compareSpy = vi.spyOn(passwordHashPool, 'compare');
     const callback = vi.fn();
 
     await createEnrollmentHandlers(deps).Enroll(makeEnrollCall('gw_node_v2_bad_selector_secret'), callback);
@@ -613,7 +633,7 @@ describe('Enroll token lookup', () => {
 
   it('rejects malformed legacy-like tokens without bcrypt work', async () => {
     const deps = makeDeps(makeEnrollDb([]));
-    const compareSpy = vi.spyOn(bcrypt, 'compare');
+    const compareSpy = vi.spyOn(passwordHashPool, 'compare');
     const callback = vi.fn();
 
     await createEnrollmentHandlers(deps).Enroll(makeEnrollCall('gw_node_nothex'), callback);

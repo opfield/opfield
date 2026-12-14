@@ -1,9 +1,9 @@
-import bcrypt from 'bcryptjs';
 import { and, eq, isNull } from 'drizzle-orm';
 import ssh2 from 'ssh2';
 import type { DrizzleClient } from '@/db/client.js';
 import { nodes } from '@/db/schema/index.js';
 import { normalizeIp } from '@/lib/ip-cidr.js';
+import { passwordHashPool } from '@/lib/password-hash-pool.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import type { ExternalSshService } from '@/modules/integrations/external-ssh.service.js';
@@ -135,7 +135,7 @@ export async function rotateSshInstallToken(db: DrizzleClient, nodeId: string): 
   const [node] = await db
     .update(nodes)
     .set({
-      enrollmentTokenHash: await bcrypt.hash(token.token, 10),
+      enrollmentTokenHash: await passwordHashPool.hash(token.token, 10, { wait: true }),
       enrollmentTokenSelector: token.selector,
       enrollmentTokenExpiresAt: nodeEnrollmentTokenExpiresAt(new Date(), SSH_INSTALL_TOKEN_TTL_MS),
     })

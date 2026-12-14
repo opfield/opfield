@@ -29,6 +29,22 @@ describe('PasswordHashPool', () => {
     await expect(pool.compare('a', await accepted[0]!)).resolves.toBe(true);
   });
 
+  it('lets hashing an administrator asked for wait for a worker, outside the queue sign-in checks share', async () => {
+    const pool = new PasswordHashPool(1, 1);
+    const running = pool.hash('running', 8);
+    const queued = pool.hash('queued', 4);
+    // Sign-in checks are refused once the queue is full; work with `wait` is not, and takes no place in it.
+    await expect(pool.compare('x', '$2b$04$abcdefghijklmnopqrstuu')).rejects.toMatchObject({ statusCode: 503 });
+    const waiting = [pool.hash('token-1', 4, { wait: true }), pool.hash('token-2', 4, { wait: true })];
+    expect(pool.load()).toEqual({ running: 1, queued: 3 });
+    await expect(pool.compare('x', '$2b$04$abcdefghijklmnopqrstuu')).rejects.toMatchObject({ statusCode: 503 });
+    const hashes = await Promise.all([running, queued, ...waiting]);
+    await expect(pool.compare('token-2', hashes[3]!, { wait: true })).resolves.toBe(true);
+    // The sign-in queue has room again.
+    await expect(pool.compare('queued', hashes[1]!)).resolves.toBe(true);
+    expect(pool.load()).toEqual({ running: 0, queued: 0 });
+  });
+
   it('keeps the event loop free while it hashes', async () => {
     const pool = new PasswordHashPool(2, 4);
     await pool.hash('warm up', 4);
