@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { useScrollToNavigationTarget } from "@/hooks/use-scroll-to-navigation-target";
 import { toastApiError } from "@/lib/api-error-toast";
 import { isDevForceUpdatesEnabled } from "@/lib/dev-force-updates";
+import { isRelayPoolCatchUp, relayPoolCatchUpSummary } from "@/lib/relay-pool-update";
 import { cn } from "@/lib/utils";
 import { api } from "@/services/api";
 import { useUpdateStore } from "@/stores/update";
@@ -62,7 +63,7 @@ export function UpdateSection({ canUpdate }: UpdateSectionProps) {
     } else if (s?.relay?.updateAvailable) {
       toast.info(
         isRelayPoolCatchUp(s.relay)
-          ? `Relays behind the pool can be updated to ${s.relay.latestVersion}`
+          ? relayPoolCatchUpSummary(s.relay.latestVersion)
           : `Relay update available: ${s.relay.latestVersion}`
       );
     } else {
@@ -269,7 +270,7 @@ export function UpdateSection({ canUpdate }: UpdateSectionProps) {
                 label="Relay Pool"
                 value={
                   relayCatchUp
-                    ? `Relays behind are updated to ${updateStatus?.relay.latestVersion}`
+                    ? relayPoolCatchUpSummary(updateStatus?.relay.latestVersion ?? null)
                     : `${updateStatus?.relay.currentVersion} → ${updateStatus?.relay.latestVersion}`
                 }
               />
@@ -345,15 +346,6 @@ export function UpdateSection({ canUpdate }: UpdateSectionProps) {
       </Dialog>
     </>
   );
-}
-
-/**
- * The Relay Pool update brings relays behind the pool to the release it already runs (a relay node installed with an
- * older release, or one skipped while offline), not to a new release.
- */
-export function isRelayPoolCatchUp(relay: { currentVersion: string; latestVersion: string | null }): boolean {
-  const version = (value: string) => value.replace(/^v/, "");
-  return relay.latestVersion !== null && version(relay.latestVersion) === version(relay.currentVersion);
 }
 
 function ReleaseNotesBody({
