@@ -767,6 +767,7 @@
         "ping",
         "structuredTableExists",
         "listStructuredPartitions",
+        "getEnvironmentUsage",
         "listInternalLogTables"
       ]
     },
@@ -854,7 +855,8 @@
       "emptyConstructor": true,
       "emptyMethods": [
         "setEventBus",
-        "setLicensePolicyService"
+        "setLicensePolicyService",
+        "release"
       ],
       "sharedMethods": []
     },
