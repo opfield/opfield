@@ -25,7 +25,7 @@ command -v curl >/dev/null || { echo 'curl is required to fetch the node install
 # with OPFIELD_RELEASE_DOWNLOAD_BASE serves both files copied unchanged from the release. The key slots are the ones
 # setup-node.sh carries (docs/operations.md describes a key rotation).
 UPDATE_TRUST_PRIMARY='MCowBQYDK2VwAyEAxLXGD8vCYQCYboK301miZXyAaoOLc43zFVnMlH3FeWg='
-UPDATE_TRUST_SECONDARY=''
+UPDATE_TRUST_SECONDARY='MCowBQYDK2VwAyEASpEjRes04CdMD5p4zvIkbSC5HRZnqSZRG9DgJo/3oK4='
 UPDATE_TRUST_REVOKED='' # key ids, separated by spaces
 # A development build without signed manifests installs only from an artifact server on this host, when the operator
 # allows it.

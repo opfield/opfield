@@ -15,7 +15,7 @@ import { createHash, createPublicKey, type KeyObject, verify } from 'node:crypto
  * The standby key: the base64 body of its PEM PUBLIC KEY block (one line, e.g.
  * `openssl pkey -pubin -in standby.pem -outform DER | base64 -w0`). Empty: no standby key yet.
  */
-export const SECONDARY_UPDATE_SIGNING_PUBLIC_KEY = '';
+export const SECONDARY_UPDATE_SIGNING_PUBLIC_KEY = 'MCowBQYDK2VwAyEASpEjRes04CdMD5p4zvIkbSC5HRZnqSZRG9DgJo/3oK4=';
 
 /**
  * Keys that verify nothing any more, by key id (updateSigningKeyId): the SHA-256 of the key's SubjectPublicKeyInfo

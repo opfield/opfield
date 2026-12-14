@@ -4010,7 +4010,7 @@ verify_checksum() {
 # owner's standby key (empty until it is added). A key whose id (SHA-256 of its SubjectPublicKeyInfo DER, hex) is
 # listed in UPDATE_TRUST_REVOKED verifies nothing. docs/security.md describes a key rotation.
 UPDATE_TRUST_PRIMARY='MCowBQYDK2VwAyEAxLXGD8vCYQCYboK301miZXyAaoOLc43zFVnMlH3FeWg='
-UPDATE_TRUST_SECONDARY=''
+UPDATE_TRUST_SECONDARY='MCowBQYDK2VwAyEASpEjRes04CdMD5p4zvIkbSC5HRZnqSZRG9DgJo/3oK4='
 UPDATE_TRUST_REVOKED='' # key ids, separated by spaces
 
 # A release without signed manifests (a development build on an artifact server on this host) installs only when the

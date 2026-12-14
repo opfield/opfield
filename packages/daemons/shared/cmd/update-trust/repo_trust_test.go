@@ -117,7 +117,8 @@ func TestTrustRotationEditsEveryCopy(t *testing.T) {
 	standbyKeyFile, standby := newKeyFile(t)
 	nextStandbyFile, nextStandby := newKeyFile(t)
 
-	withStandby, err := addStandby(before, readKeyLine(standbyKeyFile), false)
+	// The tree may carry a standby key already: the test key replaces it.
+	withStandby, err := addStandby(before, readKeyLine(standbyKeyFile), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,14 +173,14 @@ func TestTrustRotationEditsEveryCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(ts), "readonly string[] = [\n  '"+oldID+"',\n];") {
+	if !tsRevoked.Match(ts) || !strings.Contains(string(tsRevoked.Find(ts)), "\n  '"+oldID+"',\n") {
 		t.Fatalf("%s revocation list:\n%s", backendTrust, ts)
 	}
 	goSource, err := os.ReadFile(filepath.Join(repo, daemonTrustPath))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(goSource), `var revokedKeyIDs = []string{"`+oldID+`"}`) {
+	if !strings.Contains(string(goRevoked.Find(goSource)), `"`+oldID+`"`) {
 		t.Fatalf("%s revocation list", daemonTrustPath)
 	}
 	installers, err := installerFiles(repo)
@@ -191,7 +192,8 @@ func TestTrustRotationEditsEveryCopy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(data), "\nUPDATE_TRUST_REVOKED='"+oldID+"' # key ids, separated by spaces\n") {
+		line := shRevoked.FindSubmatch(data)
+		if line == nil || !contains(strings.Fields(string(line[1])), oldID) || string(line[2]) != " # key ids, separated by spaces" {
 			t.Fatalf("%s revocation line", path)
 		}
 	}
@@ -212,7 +214,7 @@ func TestTrustRevocation(t *testing.T) {
 		t.Fatal("a malformed key id was revoked")
 	}
 	standbyKeyFile, _ := newKeyFile(t)
-	withStandby, err := addStandby(current, readKeyLine(standbyKeyFile), false)
+	withStandby, err := addStandby(current, readKeyLine(standbyKeyFile), true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,7 +24,7 @@ import (
 
 // secondaryPublicKey is the standby key: the base64 body of its PEM PUBLIC KEY block (one line, e.g.
 // `openssl pkey -pubin -in standby.pem -outform DER | base64 -w0`). Empty: no standby key yet.
-const secondaryPublicKey = ""
+const secondaryPublicKey = "MCowBQYDK2VwAyEASpEjRes04CdMD5p4zvIkbSC5HRZnqSZRG9DgJo/3oK4="
 
 // revokedKeyIDs are keys that no longer verify anything, by key id (PublicKeyID): the SHA-256 of the key's
 // SubjectPublicKeyInfo DER in hex (`openssl pkey -pubin -in key.pem -outform DER | sha256sum`).
