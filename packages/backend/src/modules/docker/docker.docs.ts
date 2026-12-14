@@ -1082,7 +1082,14 @@ export const listRegistriesRoute = appRoute({
   path: '/registries',
   tags: ['Docker Registries'],
   summary: 'List registries',
-  request: { query: z.object({ nodeId: z.string().optional() }) },
+  request: {
+    query: z.object({
+      nodeId: z
+        .string()
+        .optional()
+        .describe('Only the registries scoped to this node; global registries and the internal registry are left out.'),
+    }),
+  },
   responses: okJson(UnknownDataResponseSchema),
 });
 export const createRegistryRoute = appRoute({

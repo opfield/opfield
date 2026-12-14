@@ -3,7 +3,7 @@ import type { DrizzleClient } from '@/db/client.js';
 import { notificationAlertRules, notificationWebhookFolders, notificationWebhooks } from '@/db/schema/index.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { transactionWithScopeCleanup } from '@/lib/resource-scope-cleanup.js';
-import { buildWhere } from '@/lib/utils.js';
+import { buildWhere, escapeLike } from '@/lib/utils.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import { folderListOrder, folderTreeOrder } from '@/modules/resource-folders/resource-folder-order.js';
@@ -71,7 +71,7 @@ export class NotificationWebhookService {
     }
 
     if (query.search) {
-      conditions.push(ilike(notificationWebhooks.name, `%${query.search}%`));
+      conditions.push(ilike(notificationWebhooks.name, `%${escapeLike(query.search)}%`));
     }
     if (query.enabled !== undefined) {
       conditions.push(eq(notificationWebhooks.enabled, query.enabled));

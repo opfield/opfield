@@ -89,12 +89,10 @@ export class DockerRegistryService {
     this.eventBus?.publish('docker.registry.changed', { id, action });
   }
 
+  /** Every registry, or with nodeId only the registries scoped to that node (global ones and the internal one are not). */
   async list(nodeId?: string) {
     const conditions = [];
-    if (nodeId) {
-      // Return global registries + node-specific registries for this node
-      conditions.push(or(eq(dockerRegistries.scope, 'global'), eq(dockerRegistries.nodeId, nodeId)));
-    }
+    if (nodeId) conditions.push(eq(dockerRegistries.nodeId, nodeId));
     const rows = await this.db
       .select()
       .from(dockerRegistries)
@@ -102,7 +100,7 @@ export class DockerRegistryService {
       .orderBy(desc(dockerRegistries.createdAt));
 
     const registries = await this.toSafeRegistries(rows);
-    if (!this.internalRegistryService) return registries;
+    if (!this.internalRegistryService || nodeId) return registries;
     return [await this.internalRegistryView(), ...registries];
   }
 

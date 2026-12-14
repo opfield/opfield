@@ -679,7 +679,11 @@ export const DOCKER_AI_TOOLS: AIToolDefinition[] = [
           ],
         },
         registryId: { type: 'string', description: 'Registry UUID for get/update/delete/test' },
-        nodeId: { type: 'string', description: 'Optional node filter for list, or node scoped registry owner' },
+        nodeId: {
+          type: 'string',
+          description:
+            'list: only the registries scoped to this node (global registries and the internal registry are left out); create: the node a node-scoped registry belongs to',
+        },
         name: { type: 'string' },
         url: { type: 'string' },
         username: { type: 'string' },
