@@ -396,6 +396,16 @@ export class AIServiceLifecycleTools extends AIServiceAdministrationTools {
         if (!instance) throw new AppError(404, 'RELAY_INSTANCE_NOT_FOUND', 'Relay instance not found');
         return instance;
       }
+      case 'set_trust_class': {
+        // PATCH /system/relay/instances/{id} { trustClass }: the relay row.
+        const instanceId = z.string().uuid().parse(a.instanceId);
+        const trustClass = z.enum(['own', 'third_party']).parse(a.trustClass);
+        const relayPool = container.resolve(RelayPoolService);
+        await relayPool.setTrustClass(instanceId, trustClass, user.id);
+        const instance = (await relayPool.getSnapshot()).instances.find((candidate) => candidate.id === instanceId);
+        if (!instance) throw new AppError(404, 'RELAY_INSTANCE_NOT_FOUND', 'Relay instance not found');
+        return instance;
+      }
       case 'set_service_port': {
         // POST /system/relay/instances/{id}/service-port { servicePort }: starts the change; portChange follows it.
         const instanceId = z.string().uuid().parse(a.instanceId);

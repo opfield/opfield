@@ -125,8 +125,8 @@ systemRoutes.post('/relay/instances/:instanceId/force-disconnect', requireScope(
   return c.json({ data: await container.resolve(RelayPoolService).getSnapshot() });
 });
 
-// Relay settings an admin changes: whether availability witnesses (database/storage sets) may run on this relay, and
-// the addresses daemons dial and its certificate names (a relay's own reports never change them).
+// Relay settings an admin changes: whether availability witnesses (database/storage sets) may run on this relay, the
+// addresses daemons dial and its certificate names (a relay's own reports never change them), and who runs it.
 systemRoutes.patch('/relay/instances/:instanceId', requireScope('admin:system'), async (c) => {
   const user = c.get('user')!;
   const instanceId = z.string().uuid().parse(c.req.param('instanceId'));
@@ -148,6 +148,9 @@ systemRoutes.patch('/relay/instances/:instanceId', requireScope('admin:system'),
   }
   if (body.witnessHostingAllowed !== undefined) {
     await pool.setWitnessHosting(instanceId, body.witnessHostingAllowed, user.id);
+  }
+  if (body.trustClass !== undefined) {
+    await pool.setTrustClass(instanceId, body.trustClass, user.id);
   }
   const snapshot = await pool.getSnapshot();
   const instance = snapshot.instances.find((candidate) => candidate.id === instanceId);

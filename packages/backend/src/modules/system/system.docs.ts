@@ -155,11 +155,21 @@ export const RelayInstanceSettingsSchema = z
       .describe(
         'The addresses daemons dial for this remote relay; its certificate names them from its next renewal. A relay does not change them itself.'
       ),
+    trustClass: z
+      .enum(['own', 'third_party'])
+      .optional()
+      .describe(
+        "Who runs the relay: own (Opfield's operator, every relay by default) or third_party (a machine run by someone else). Workload endpoints are not placed on a third-party relay. The local relay is always own."
+      ),
   })
   .strict()
-  .refine((body) => body.witnessHostingAllowed !== undefined || body.advertisedAddresses !== undefined, {
-    message: 'Provide witnessHostingAllowed or advertisedAddresses',
-  });
+  .refine(
+    (body) =>
+      body.witnessHostingAllowed !== undefined ||
+      body.advertisedAddresses !== undefined ||
+      body.trustClass !== undefined,
+    { message: 'Provide witnessHostingAllowed, advertisedAddresses or trustClass' }
+  );
 const RELAY_POOL_ANSWER = 'Answers the relay pool snapshot after the change (the same data as GET /system/relay).';
 
 export const getRelayPoolRoute = appRoute({
@@ -231,7 +241,7 @@ export const updateRelayInstanceRoute = appRoute({
   path: '/relay/instances/{instanceId}',
   tags: ['System'],
   summary: 'Change relay instance settings',
-  description: `Whether availability witnesses (database and storage sets) may run on this relay, and the addresses daemons dial for it. Answers the relay instance. ${RELAY_ADMIN}`,
+  description: `Whether availability witnesses (database and storage sets) may run on this relay, the addresses daemons dial for it, and who runs it (trustClass: workload endpoints are not placed on a third-party relay). Answers the relay instance. ${RELAY_ADMIN}`,
   request: {
     params: RelayInstanceParamSchema,
     ...jsonBody(RelayInstanceSettingsSchema),
