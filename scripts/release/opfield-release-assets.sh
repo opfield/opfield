@@ -43,6 +43,7 @@ assets=(
   "${root}/CONTINUITY-GRANT.md"
   "${signed}/opfield-image.update.json"
   "${signed}/${LEGACY_APP_IMAGE_MANIFEST_ASSET}"
+  "${signed}/opfield-node-installers.sha256.update.json"
   "${build}/installers"/*
   "${build}/witness-artifacts"/*
   "${signed}/witness-artifacts"/*

@@ -89,6 +89,19 @@ sign_opfield() {
   # v2.12.6
   cp "${out_dir}/opfield-image.update.json" "${out_dir}/${LEGACY_APP_IMAGE_MANIFEST_ASSET}"
 
+  # Setup commands check sibling installers against this list and the list against its signed manifest.
+  local list="${build_dir}/installers/opfield-node-installers.sha256"
+  [[ -f "$list" && ! -L "$list" ]] || die 'The build left no opfield-node-installers.sha256'
+  update_trust \
+    --kind node-installers \
+    --version "$tag" \
+    --tag "$tag" \
+    --artifact-name opfield-node-installers.sha256 \
+    --sha256 "$(sha256sum "$list" | cut -d' ' -f1)" \
+    --git-commit-sha "$commit_sha" \
+    --git-pipeline-id "$run_id" \
+    --out "${out_dir}/opfield-node-installers.sha256.update.json"
+
   # Witness binaries (scripts/release/witness-artifacts.sh): the update Worker serves them at
   # <base>/<component>/<tag>/<artifact>.
   mkdir -p "${out_dir}/witness-artifacts"
