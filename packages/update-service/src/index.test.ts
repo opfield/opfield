@@ -54,6 +54,7 @@ describe("update facade", () => {
 		await expect(response.json()).resolves.toEqual({
 			ok: true,
 			service: "opfield-updates",
+			installerListManifest: true,
 		});
 		expect(fetcher).not.toHaveBeenCalled();
 	});

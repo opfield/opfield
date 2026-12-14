@@ -969,7 +969,7 @@ export async function handleRequest(
 	const pathname = new URL(request.url).pathname;
 	if (pathname === "/health" || pathname === "/opfield/health")
 		return jsonResponse(
-			{ ok: true, service: "opfield-updates" },
+			{ ok: true, service: "opfield-updates", installerListManifest: true },
 			200,
 			"no-store",
 		);
