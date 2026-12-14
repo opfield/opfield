@@ -710,7 +710,8 @@ export function Dashboard() {
               <p>
                 {dashboardBootstrap.update.updateAvailable
                   ? `Opfield ${dashboardBootstrap.update.latestVersion} is ready to install`
-                  : dashboardBootstrap.update.relay && isRelayPoolCatchUp(dashboardBootstrap.update.relay)
+                  : dashboardBootstrap.update.relay &&
+                      isRelayPoolCatchUp(dashboardBootstrap.update.relay)
                     ? relayPoolCatchUpSummary(dashboardBootstrap.update.relay.latestVersion)
                     : `Relay ${dashboardBootstrap.update.relay?.latestVersion} is ready to install`}
               </p>

@@ -141,7 +141,8 @@ export function UpdateSection({ canUpdate }: UpdateSectionProps) {
   const relayUpdateAvailable = Boolean(
     updateStatus?.relay?.updateAvailable && updateStatus.relay.latestVersion && !relayRolloutRunning
   );
-  const relayCatchUp = relayUpdateAvailable && Boolean(updateStatus && isRelayPoolCatchUp(updateStatus.relay));
+  const relayCatchUp =
+    relayUpdateAvailable && Boolean(updateStatus && isRelayPoolCatchUp(updateStatus.relay));
   const showRelayPanel = relayUpdateAvailable || relayOperationAbandonable;
   const anyUpdateAvailable = opfieldUpdateAvailable || relayUpdateAvailable;
   const activeReleaseNotes =
@@ -223,9 +224,9 @@ export function UpdateSection({ canUpdate }: UpdateSectionProps) {
               ? "Some relays run an older release than the Relay Pool"
               : relayUpdateAvailable
                 ? "A signed Relay release is ready for a one-instance-at-a-time rollout"
-              : relayRolloutRunning
-                ? "Relays update one at a time while Opfield stays usable"
-                : "A Relay Pool rollout has not finished"
+                : relayRolloutRunning
+                  ? "Relays update one at a time while Opfield stays usable"
+                  : "A Relay Pool rollout has not finished"
           }
           className={cn(
             "xl:col-span-2",
