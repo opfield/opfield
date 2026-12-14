@@ -3,6 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import type { DrizzleClient } from '@/db/client.js';
 import { settings } from '@/db/schema/index.js';
 import type { InferenceCatalogEventsService } from '@/modules/inference/inference-catalog-events.service.js';
+import type { LicenseFeature } from '@/modules/license/license-features.js';
 import { type LicensePolicyService, requireConfiguredLicensePolicy } from '@/modules/license/license-policy.service.js';
 import type { EventBusService } from '@/services/event-bus.service.js';
 
@@ -132,6 +133,12 @@ export interface GeneralFeatureSettings {
   siemEnabled: boolean;
   inferenceEnabled: boolean;
 }
+
+/** Feature switches whose turning on needs a license feature. */
+const ENTITLED_FEATURE_SWITCHES: ReadonlyArray<readonly [keyof GeneralFeatureSettings, LicenseFeature]> = [
+  ['pkiEnabled', 'internal-pki'],
+  ['siemEnabled', 'siem-export'],
+];
 
 export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   publicUrl: null,
@@ -323,16 +330,22 @@ export class GeneralSettingsService {
   }
 
   async updateConfig(updates: GeneralSettingsUpdate): Promise<GeneralSettings> {
-    if (updates.features?.pkiEnabled === true) {
-      // LICENSE ENFORCEMENT: Enabling user-managed PKI requires Enterprise under the project license/TOS.
-      await requireConfiguredLicensePolicy(this.licensePolicy).requireFeature('internal-pki');
-    }
-    if (updates.features?.siemEnabled === true) {
-      // LICENSE ENFORCEMENT: Enabling SIEM export requires Enterprise under the project license/TOS.
-      await requireConfiguredLicensePolicy(this.licensePolicy).requireFeature('siem-export');
-    }
-    const { current, next } = await this.writeConfig((current) =>
-      this.normalize({
+    // LICENSE ENFORCEMENT: Turning on user-managed PKI or SIEM export requires Enterprise under the project
+    // license/TOS. A switch that is on in the stored settings may be sent again unchanged: clients send the whole
+    // features object with any change (the update channel, branding). Checked against the cached settings first,
+    // and again against the stored settings under the write lock, so a concurrent change cannot slip past it.
+    const entitled = new Set<LicenseFeature>();
+    const requireTurnedOnFeatures = async (stored: GeneralFeatureSettings) => {
+      for (const [flag, feature] of ENTITLED_FEATURE_SWITCHES) {
+        if (updates.features?.[flag] !== true || stored[flag] || entitled.has(feature)) continue;
+        await requireConfiguredLicensePolicy(this.licensePolicy).requireFeature(feature);
+        entitled.add(feature);
+      }
+    };
+    if (updates.features) await requireTurnedOnFeatures((await this.getConfig()).features);
+    const { current, next } = await this.writeConfig(async (current) => {
+      await requireTurnedOnFeatures(current.features);
+      return this.normalize({
         ...current,
         ...updates,
         features: {
@@ -344,8 +357,8 @@ export class GeneralSettingsService {
           ...current.relay,
           ...updates.relay,
         },
-      })
-    );
+      });
+    });
     await this.afterConfigChanged(current, next);
     return next;
   }
@@ -380,13 +393,13 @@ export class GeneralSettingsService {
    * reconciler) never lose each other's fields.
    */
   private async writeConfig(
-    merge: (current: GeneralSettings) => GeneralSettings
+    merge: (current: GeneralSettings) => GeneralSettings | Promise<GeneralSettings>
   ): Promise<{ current: GeneralSettings; next: GeneralSettings }> {
     const result = await this.db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${SETTINGS_KEY}))`);
       const [row] = await tx.select().from(settings).where(eq(settings.key, SETTINGS_KEY)).limit(1);
       const current = this.normalize(row?.value);
-      const next = merge(current);
+      const next = await merge(current);
       await tx
         .insert(settings)
         .values({ key: SETTINGS_KEY, value: next, updatedAt: new Date() })
