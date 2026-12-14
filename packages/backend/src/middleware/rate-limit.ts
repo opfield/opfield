@@ -4,7 +4,8 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { container, TOKENS } from '@/container.js';
 import { createChildLogger } from '@/lib/logger.js';
 import { withRateLimitRedisTimeout } from '@/lib/rate-limit-timeout.js';
-import { getClientIpForContext } from '@/lib/request-ip.js';
+import { resolveClientIpForContext } from '@/lib/request-ip.js';
+import { noteSharedClientAddress } from '@/lib/shared-client-address.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { EnvironmentSettings } from '@/modules/settings/environment-settings.schemas.js';
 import { getEnvironmentSettingsSnapshot } from '@/modules/settings/environment-settings.service.js';
@@ -204,11 +205,18 @@ function ipv6Groups(address: string): number[] | null {
     : null;
 }
 
+/** The counter name of the request's client; a client address shared by everyone behind a proxy is reported. */
+async function clientSubject(c: Context<AppEnv>): Promise<string> {
+  const resolution = await resolveClientIpForContext(c);
+  noteSharedClientAddress(resolution);
+  return rateLimitAddress(resolution.ipAddress ?? '');
+}
+
 export function createRateLimiter(config: RateLimitConfig): MiddlewareHandler<AppEnv> {
   const { windowMs, maxRequests, keyPrefix = 'ratelimit' } = config;
 
   return async (c, next) => {
-    const subject = config.key ? await config.key(c) : rateLimitAddress((await getClientIpForContext(c)) ?? '');
+    const subject = config.key ? await config.key(c) : await clientSubject(c);
 
     const key = `${keyPrefix}:${subject}`;
     const now = Date.now();
@@ -282,6 +290,12 @@ export const authRateLimitMiddleware = createEnvironmentRateLimiter(
 export const authLoginRateLimitMiddleware = createEnvironmentRateLimiter(
   'ratelimit:auth:login',
   (settings) => settings.authLoginMaxRequests
+);
+
+/** The sign-in pages (/login, /reset-password, /callback): anonymous, so counted per client like the auth API. */
+export const authPageRateLimitMiddleware = createEnvironmentRateLimiter(
+  'ratelimit:auth:page',
+  (settings) => settings.authMaxRequests
 );
 
 export const authCallbackRateLimitMiddleware = createEnvironmentRateLimiter(

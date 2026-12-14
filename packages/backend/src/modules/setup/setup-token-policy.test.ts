@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SetupTokenPolicyService } from './setup-token-policy.js';
+import { SETUP_COMPLETE_CACHE_MS, SetupTokenPolicyService } from './setup-token-policy.js';
 
 function makeUserCountDb(realUserCount: number) {
   return {
@@ -114,5 +114,69 @@ describe('SetupTokenPolicyService', () => {
     await service.ensureSetupStarted();
 
     expect(markComplete).toHaveBeenCalledOnce();
+  });
+
+  it('answers a completed setup from memory for a few seconds instead of a query per request', async () => {
+    vi.useFakeTimers();
+    try {
+      const db = makeMarkerDb({ 'setup:completed_at': new Date().toISOString() });
+      const service = new SetupTokenPolicyService(db);
+
+      for (let index = 0; index < 50; index += 1) await expect(service.isSetupComplete()).resolves.toBe(true);
+      expect(db.select).toHaveBeenCalledOnce();
+
+      vi.advanceTimersByTime(SETUP_COMPLETE_CACHE_MS + 1);
+      await expect(service.isSetupComplete()).resolves.toBe(true);
+      expect(db.select).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads an open setup every time, so completing it takes effect at once', async () => {
+    const markers: Record<string, unknown> = {};
+    const db = makeMarkerDb(markers);
+    db.select = vi.fn(() => ({
+      from: vi.fn(() => ({
+        where: vi.fn(async () => Object.entries(markers).map(([key, value]) => ({ key, value }))),
+      })),
+    }));
+    const service = new SetupTokenPolicyService(db);
+
+    await expect(service.isSetupComplete()).resolves.toBe(false);
+    await expect(service.isSetupComplete()).resolves.toBe(false);
+    markers['setup:completed_at'] = new Date().toISOString();
+
+    await expect(service.isSetupComplete()).resolves.toBe(true);
+    expect(db.select).toHaveBeenCalledTimes(3);
+  });
+
+  it('forgets a remembered completed setup when it is reopened', async () => {
+    const markers: Record<string, unknown> = { 'setup:completed_at': new Date().toISOString() };
+    const db = {
+      select: vi.fn(() => ({
+        from: vi.fn(() => ({
+          where: vi.fn(async () => Object.entries(markers).map(([key, value]) => ({ key, value }))),
+        })),
+      })),
+      delete: vi.fn(() => ({
+        where: vi.fn(async () => {
+          delete markers['setup:completed_at'];
+        }),
+      })),
+      insert: vi.fn(() => ({
+        values: vi.fn(() => ({
+          onConflictDoUpdate: vi.fn(async () => {
+            markers['setup:forced_open'] = 'true';
+          }),
+        })),
+      })),
+    } as any;
+    const service = new SetupTokenPolicyService(db);
+    await expect(service.isSetupComplete()).resolves.toBe(true);
+
+    await service.reopenSetup();
+
+    await expect(service.isSetupComplete()).resolves.toBe(false);
   });
 });

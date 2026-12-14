@@ -16,7 +16,13 @@ function parseTimestamp(value: unknown): Date | null {
   return Number.isNaN(timestamp.getTime()) ? null : timestamp;
 }
 
+/** How long a completed setup is taken as read (isSetupComplete). */
+export const SETUP_COMPLETE_CACHE_MS = 5_000;
+
 export class SetupTokenPolicyService {
+  private completeUntil = 0;
+  private reopenGeneration = 0;
+
   constructor(
     private readonly db: DrizzleClient,
     private readonly installerBootstrapEnabled = false
@@ -54,15 +60,26 @@ export class SetupTokenPolicyService {
     await this.markSetupComplete();
   }
 
-  /** Read on every request (host and setup guards): both markers in one query. */
+  /**
+   * Read on every request (host and setup guards): both markers in one query. A completed setup is remembered for
+   * SETUP_COMPLETE_CACHE_MS, so requests do not each cost a query; an open setup is read every time, so completing it
+   * takes effect at once. Reopening it in this process forgets the remembered answer; reopened from another process
+   * (the reset CLI), it takes effect within the cache time.
+   */
   async isSetupComplete(): Promise<boolean> {
+    const now = Date.now();
+    if (this.completeUntil > now) return true;
+    const generation = this.reopenGeneration;
     const rows = await this.db
       .select({ key: settings.key, value: settings.value })
       .from(settings)
       .where(inArray(settings.key, [SETUP_FORCED_OPEN_KEY, SETUP_COMPLETED_AT_KEY]));
     const value = (key: string) => rows.find((row) => row.key === key)?.value;
     if (isForcedOpenValue(value(SETUP_FORCED_OPEN_KEY))) return false;
-    return Boolean(parseTimestamp(value(SETUP_COMPLETED_AT_KEY)));
+    const complete = Boolean(parseTimestamp(value(SETUP_COMPLETED_AT_KEY)));
+    // A read that started before a reopen must not remember the answer it replaced.
+    if (complete && generation === this.reopenGeneration) this.completeUntil = now + SETUP_COMPLETE_CACHE_MS;
+    return complete;
   }
 
   async markSetupComplete(): Promise<void> {
@@ -83,8 +100,15 @@ export class SetupTokenPolicyService {
   }
 
   async reopenSetup(): Promise<void> {
+    this.forgetSetupComplete();
     await this.db.delete(settings).where(eq(settings.key, SETUP_COMPLETED_AT_KEY));
     await this.upsertSetting(SETUP_FORCED_OPEN_KEY, 'true');
+    this.forgetSetupComplete();
+  }
+
+  private forgetSetupComplete(): void {
+    this.completeUntil = 0;
+    this.reopenGeneration += 1;
   }
 
   private async isForcedOpen(): Promise<boolean> {

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { container, TOKENS } from '@/container.js';
 import { RATE_LIMIT_REDIS_TIMEOUT_MS } from '@/lib/rate-limit-timeout.js';
+import { noteSharedClientAddress, resetSharedClientAddressWarningForTests } from '@/lib/shared-client-address.js';
 import { AppError } from '@/middleware/error-handler.js';
 import { NetworkSettingsService } from '@/modules/settings/network-settings.service.js';
 import type { AppEnv } from '@/types.js';
@@ -9,6 +10,7 @@ import {
   aiWebSocketRateLimitMiddleware,
   authCallbackRateLimitMiddleware,
   authLoginRateLimitMiddleware,
+  authPageRateLimitMiddleware,
   authRateLimitMiddleware,
   createApiRateLimitMiddleware,
   createRateLimiter,
@@ -368,6 +370,7 @@ describe('client address buckets', () => {
       api: rateLimitMiddleware,
       auth: authRateLimitMiddleware,
       login: authLoginRateLimitMiddleware,
+      loginPage: authPageRateLimitMiddleware,
       callback: authCallbackRateLimitMiddleware,
       setup: setupRateLimitMiddleware,
       status: publicStatusRateLimitMiddleware,
@@ -410,5 +413,52 @@ describe('client address buckets', () => {
     expect(redis.sets.get('test:reserve:client')).toHaveLength(2);
     expect(await reserveRateLimit('test:reserve', 'client', 3)).not.toBeNull();
     expect(await reserveRateLimit('test:reserve', 'client', 3)).toBeNull();
+  });
+});
+
+describe('sign-in page limiter', () => {
+  it('limits the sign-in pages per client on the sign-in budget', async () => {
+    const redis = registerMemoryRedis();
+    container.registerInstance(NetworkSettingsService, {
+      getConfig: async () => ({ clientIpSource: 'auto', trustedProxyCidrs: [], trustCloudflareHeaders: true }),
+    } as unknown as NetworkSettingsService);
+    const app = createTestApp();
+    app.use('*', authPageRateLimitMiddleware);
+    app.get('/', (c) => c.text('ok'));
+    const ip = { 'cf-connecting-ip': '192.0.2.91' };
+
+    // Default sign-in budget: 120 a minute.
+    for (let index = 0; index < 120; index++) expect((await app.request('/', { headers: ip })).status).toBe(200);
+    expect((await app.request('/', { headers: ip })).status).toBe(429);
+    expect((await app.request('/', { headers: { 'cf-connecting-ip': '192.0.2.92' } })).status).toBe(200);
+    expect([...redis.sets.keys()].every((key) => key.startsWith('ratelimit:auth:page:'))).toBe(true);
+  });
+});
+
+describe('shared client address warning', () => {
+  afterEach(() => resetSharedClientAddressWarningForTests());
+
+  const shared = { ipAddress: '10.0.0.5', remoteAddress: '10.0.0.5', source: 'remote', sharedAddress: true } as const;
+
+  it('warns on the first request through an untrusted proxy, then at most once an hour', () => {
+    expect(noteSharedClientAddress(shared as never, 0)).toBe(true);
+    expect(noteSharedClientAddress(shared as never, 59 * 60 * 1000)).toBe(false);
+    expect(noteSharedClientAddress(shared as never, 60 * 60 * 1000)).toBe(true);
+  });
+
+  it('stays quiet for a client address that tells clients apart', () => {
+    expect(noteSharedClientAddress({ ipAddress: '192.0.2.1', source: 'remote' } as never, 0)).toBe(false);
+  });
+
+  it('notes a request whose proxy headers are not trusted when it is counted', async () => {
+    registerMemoryRedis();
+    const app = createTestApp();
+    app.use('*', createRateLimiter({ windowMs: 60_000, maxRequests: 10, keyPrefix: 'test:shared' }));
+    app.get('/', (c) => c.text('ok'));
+
+    const proxy = { incoming: { socket: { remoteAddress: '10.0.0.5', remotePort: 40000, remoteFamily: 'IPv4' } } };
+    expect((await app.request('/', { headers: { 'x-forwarded-for': '198.51.100.7' } }, proxy)).status).toBe(200);
+    // Already warned by the request above.
+    expect(noteSharedClientAddress(shared as never)).toBe(false);
   });
 });

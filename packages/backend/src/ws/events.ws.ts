@@ -38,6 +38,12 @@ const MAX_EVENT_MESSAGE_BYTES = 64 * 1024;
 const MAX_PENDING_MESSAGES = 32;
 const MAX_PENDING_MESSAGE_BYTES = 64 * 1024;
 const KEEPALIVE_INTERVAL_MS = 5_000;
+/** Channels one socket may hold; a console tab subscribes to a few dozen. */
+export const MAX_SUBSCRIPTIONS_PER_SOCKET = 1024;
+/** The longest channel name accepted (resource channels carry ids, far below this). */
+export const MAX_CHANNEL_NAME_LENGTH = 512;
+/** After the close frame the socket is cut this soon, without waiting for the peer's close frame. */
+export const CLOSE_GRACE_MS = 1_000;
 
 interface ConnState {
   sessionToken?: string;
@@ -59,6 +65,8 @@ interface ConnState {
   pendingMessages: ClientMsg[];
   preAuthMessageCount: number;
   pendingMessageBytes: number;
+  /** Closed by the server: nothing more is read or processed. */
+  closed?: boolean;
 }
 
 interface ClientMsg {
@@ -447,11 +455,7 @@ async function authenticate(token: string): Promise<{ user: User; scopes: string
 function closeUnauthenticated(ws: WSContext, state: ConnState, message = 'unauthenticated') {
   send(ws, { type: 'error', message });
   clearAll(state);
-  try {
-    ws.close(4001, message);
-  } catch {
-    /* ignore */
-  }
+  closeAndCut(ws, state, 4001, message);
 }
 
 function closePolicyViolation(ws: WSContext, state: ConnState, message: string) {
@@ -460,11 +464,35 @@ function closePolicyViolation(ws: WSContext, state: ConnState, message: string) 
   state.preAuthMessageCount = 0;
   state.pendingMessageBytes = 0;
   clearAll(state);
+  closeAndCut(ws, state, 4008, message);
+}
+
+/**
+ * Sends the close frame, stops reading the socket at once and cuts it after CLOSE_GRACE_MS: a peer that keeps sending
+ * instead of answering the close frame gets nothing more read.
+ */
+function closeAndCut(ws: WSContext, state: ConnState, code: number, reason: string) {
+  state.closed = true;
   try {
-    ws.close(4008, message);
+    ws.close(code, reason);
   } catch {
     /* ignore */
   }
+  const raw = ws.raw as { pause?: () => void; terminate?: () => void } | undefined;
+  try {
+    raw?.pause?.();
+  } catch {
+    /* ignore */
+  }
+  if (typeof raw?.terminate !== 'function') return;
+  const timer = setTimeout(() => {
+    try {
+      raw.terminate?.();
+    } catch {
+      /* ignore */
+    }
+  }, CLOSE_GRACE_MS);
+  timer.unref?.();
 }
 
 function clearAll(state: ConnState) {
@@ -643,7 +671,7 @@ export function createEventsWSHandlers() {
 
     async onMessage(event: MessageEvent, ws: WSContext) {
       const state = states.get(ws);
-      if (!state) return;
+      if (!state || state.closed) return;
 
       let msg: ClientMsg;
       const rawText = typeof event.data === 'string' ? event.data : String(event.data);
@@ -720,6 +748,11 @@ function processMessage(ws: WSContext, state: ConnState, msg: ClientMsg) {
         accepted.push(ch);
         continue;
       }
+      // Every subscription holds a listener: one socket gets a bounded number of them.
+      if (ch.length > MAX_CHANNEL_NAME_LENGTH || state.subs.size >= MAX_SUBSCRIPTIONS_PER_SOCKET) {
+        rejected.push(ch.length > MAX_CHANNEL_NAME_LENGTH ? ch.slice(0, MAX_CHANNEL_NAME_LENGTH) : ch);
+        continue;
+      }
       if (!hasChannelAccess(state.scopes, ch)) {
         rejected.push(ch);
         continue;
@@ -780,8 +813,10 @@ function processMessage(ws: WSContext, state: ConnState, msg: ClientMsg) {
  */
 export async function authenticateEventsConnection(ws: WSContext, token: string): Promise<void> {
   const state = states.get(ws);
-  if (!state) return;
+  if (!state || state.closed) return;
   const authResult = await authenticate(token);
+  // Closed while the session was read (a message over the limits): it stays closed.
+  if (state.closed) return;
   if (!authResult) {
     closeUnauthenticated(ws, state);
     return;

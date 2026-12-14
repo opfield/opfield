@@ -29,10 +29,12 @@ import { emptyJsonBodyMiddleware } from '@/middleware/empty-json-body.js';
 import { type ApiError, errorHandler } from '@/middleware/error-handler.js';
 import { IDEMPOTENCY_REPLAYED_HEADER } from '@/middleware/idempotency.js';
 import { loggerMiddleware } from '@/middleware/logger.js';
+import { createClientRequestBudget } from '@/middleware/client-request-budget.js';
 import {
   aiWebSocketRateLimitMiddleware,
   authCallbackRateLimitMiddleware,
   authLoginRateLimitMiddleware,
+  authPageRateLimitMiddleware,
   authRateLimitMiddleware,
   createApiRateLimitMiddleware,
   createRateLimiter,
@@ -74,7 +76,7 @@ import {
 } from '@/modules/auth/auth.middleware.js';
 import { authRoutes } from '@/modules/auth/auth.routes.js';
 import { AVATAR_UPLOAD_BODY_MAX_BYTES } from '@/modules/auth/avatar-storage.service.js';
-import { getPublicAuthMethods } from '@/modules/auth/public-auth-methods.js';
+import { getPublicAuthMethods, type PublicAuthMethods } from '@/modules/auth/public-auth-methods.js';
 import {
   admitWebSocketSessionCookie,
   getProgrammaticWebSocketCredential,
@@ -156,13 +158,19 @@ import { uiBootstrapRoutes } from '@/modules/ui-bootstrap/ui-bootstrap.routes.js
 import type { RedisClient } from '@/services/cache.service.js';
 import { EventBusService } from '@/services/event-bus.service.js';
 import { OpfieldLifecycleService } from '@/services/opfield-lifecycle.service.js';
+import { SessionService } from '@/services/session.service.js';
 import type { AppEnv } from '@/types.js';
 import { authenticateEventsConnection, createEventsWSHandlers } from '@/ws/events.ws.js';
+import {
+  INFERENCE_RESPONSES_WEBSOCKET_PATH,
+  limitWebSocketPayloadPerPath,
+  WEBSOCKET_MAX_PAYLOAD_BYTES,
+  websocketMaxPayloadBytes,
+} from '@/ws/websocket-limits.js';
 
 const STATUS_PREVIEW_PREFIX = '/_status-preview';
 const OPENAPI_DOCUMENT_PATH = '/api/openapi.json';
 const HEALTH_REDIS_TIMEOUT_MS = 1000;
-const INFERENCE_RESPONSES_WEBSOCKET_PATH = '/api/inference/v1/responses';
 const ENVIRONMENT_SETTINGS_KEY = 'environment:settings';
 const OPFIELD_RESTARTING_SCRIPT_PATH = '/opfield-restarting.js';
 // legacy-name: restart page script path of error pages rendered before 2.12.1 (nginx node configs re-render on their
@@ -357,6 +365,57 @@ function getWebSocketSessionId(
   return admitWebSocketSessionCookie(credential).catch(() => '');
 }
 
+type UpgradeCredentialKind = 'session' | 'programmatic';
+
+async function sessionExists(sessionId: string): Promise<boolean> {
+  let sessions: SessionService;
+  try {
+    sessions = container.resolve(SessionService);
+  } catch {
+    // Isolated route tests run without sessions; the socket authenticates itself after the upgrade.
+    return true;
+  }
+  try {
+    return (await sessions.getSession(sessionId)) !== null;
+  } catch {
+    // Not decidable now (Redis unavailable): the socket's own authentication refuses it.
+    return true;
+  }
+}
+
+/** Whether a WebSocket upgrade carries a credential its endpoint could accept: a live session, or a bearer token. */
+async function hasUpgradeCredential(c: Context<AppEnv>, kind: UpgradeCredentialKind): Promise<boolean> {
+  const isAllowedOrigin = getAllowedWebSocketOrigin(c.req.url, c.req.header('host'));
+  const credential =
+    kind === 'session'
+      ? getSessionWebSocketCredential(c.req.header('cookie'), c.req.header('origin'), isAllowedOrigin)
+      : getProgrammaticWebSocketCredential(
+          c.req.header('cookie'),
+          c.req.header('origin'),
+          c.req.header('authorization'),
+          isAllowedOrigin
+        );
+  if (!credential) return false;
+  // A bearer token is checked by the socket's own authentication, with its scopes and address limits.
+  if (credential.type !== 'session') return true;
+  const sessionId = await admitWebSocketSessionCookie(credential).catch(() => '');
+  return sessionId !== '' && (await sessionExists(sessionId));
+}
+
+/**
+ * Refuses a WebSocket upgrade without a credential with 401 as a plain HTTP response: no socket, no buffers and no
+ * frames for a client that could never authenticate. The socket still authenticates fully after the upgrade.
+ */
+export function refuseAnonymousUpgrade(kind: UpgradeCredentialKind): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    if (c.req.header('upgrade')?.toLowerCase() !== 'websocket') return next();
+    if (!(await hasUpgradeCredential(c, kind))) {
+      return c.json<ApiError>({ code: 'UNAUTHORIZED', message: 'Authentication required' }, 401);
+    }
+    await next();
+  };
+}
+
 async function isStatusHostRequest(hostHeader: string | undefined): Promise<boolean> {
   try {
     return await container.resolve(StatusPageService).isStatusHost(hostHeader);
@@ -371,6 +430,31 @@ async function getCanonicalPublicUrl(): Promise<string | null> {
   } catch {
     return getEnv().APP_URL;
   }
+}
+
+/** The pages of the standalone sign-in client. */
+const LOGIN_PAGE_PATHS = ['/login', '/reset-password', '/callback'] as const;
+/** How long the sign-in page reuses the auth methods it read (a change in the settings shows within this time). */
+export const LOGIN_PAGE_AUTH_METHODS_CACHE_MS = 5_000;
+let loginPageAuthMethodsCache: { at: number; methods: Promise<PublicAuthMethods> } | null = null;
+
+/** The auth methods the sign-in page shows, read at most once per LOGIN_PAGE_AUTH_METHODS_CACHE_MS. */
+export function loginPageAuthMethods(now = Date.now()): Promise<PublicAuthMethods> {
+  if (loginPageAuthMethodsCache && now - loginPageAuthMethodsCache.at < LOGIN_PAGE_AUTH_METHODS_CACHE_MS) {
+    return loginPageAuthMethodsCache.methods;
+  }
+  const methods = getPublicAuthMethods();
+  const entry = { at: now, methods };
+  loginPageAuthMethodsCache = entry;
+  // A failed read is not reused: the next page asks again.
+  methods.catch(() => {
+    if (loginPageAuthMethodsCache === entry) loginPageAuthMethodsCache = null;
+  });
+  return methods;
+}
+
+export function resetLoginPageAuthMethodsCacheForTests(): void {
+  loginPageAuthMethodsCache = null;
 }
 
 async function isSetupComplete(): Promise<boolean> {
@@ -501,7 +585,10 @@ export function createApp(): OpfieldAppRuntime {
 
   // WebSocket support for AI assistant
   const { injectWebSocket, upgradeWebSocket, wss } = createNodeWebSocket({ app: app as any });
-  wss.options.maxPayload = getEnvironmentSettingsSnapshot().requestLimits.inferenceWebSocketMaxPayloadBytes;
+  // Each socket takes the frame limit of its own endpoint at upgrade; anything else gets the smallest general one.
+  wss.options.maxPayload = WEBSOCKET_MAX_PAYLOAD_BYTES.other;
+  let inferenceMaxPayload = getEnvironmentSettingsSnapshot().requestLimits.inferenceWebSocketMaxPayloadBytes;
+  limitWebSocketPayloadPerPath(wss, (pathname) => websocketMaxPayloadBytes(pathname, inferenceMaxPayload));
   const inferenceSockets = new Set<typeof wss.clients extends Set<infer Socket> ? Socket : never>();
   wss.on('connection', (socket, request) => {
     const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
@@ -512,9 +599,9 @@ export function createApp(): OpfieldAppRuntime {
   if (container.isRegistered(EventBusService)) {
     container.resolve(EventBusService).subscribe('system.config.changed', (payload) => {
       if ((payload as { key?: unknown } | null)?.key !== ENVIRONMENT_SETTINGS_KEY) return;
-      const previousLimit = wss.options.maxPayload;
+      const previousLimit = inferenceMaxPayload;
       const nextLimit = getEnvironmentSettingsSnapshot().requestLimits.inferenceWebSocketMaxPayloadBytes;
-      wss.options.maxPayload = nextLimit;
+      inferenceMaxPayload = nextLimit;
       // ws snapshots maxPayload in each receiver at upgrade time. Reconnect on
       // increases too, otherwise existing chats silently keep the old ceiling.
       if (typeof previousLimit !== 'number' || nextLimit === previousLimit) return;
@@ -536,6 +623,8 @@ export function createApp(): OpfieldAppRuntime {
     if (c.res.headers.get('content-type')?.startsWith('text/event-stream'))
       c.res.headers.set('X-Accel-Buffering', 'no');
   });
+  // Too many requests from one address are refused here, before the host guard and anything after it costs a query.
+  app.use('*', createClientRequestBudget());
   app.use('*', async (c, next) => {
     const requestHost = normalizeRequestHost(c.req.header('host'));
     const publicUrl = await getCanonicalPublicUrl();
@@ -787,6 +876,8 @@ export function createApp(): OpfieldAppRuntime {
   app.use('/auth/me/mfa/*', (c, next) => (c.req.method === 'POST' ? authLoginRateLimitMiddleware(c, next) : next()));
   app.use('/auth/passkeys/*', authLoginRateLimitMiddleware);
   app.use('/auth/callback', authCallbackRateLimitMiddleware);
+  // The sign-in pages are anonymous and read the auth settings: counted per client like the auth API.
+  for (const path of LOGIN_PAGE_PATHS) app.use(path, authPageRateLimitMiddleware);
   app.use('/api/oauth/*', authRateLimitMiddleware);
   app.use('/pki/*', pkiRateLimitMiddleware);
   app.use('/api/public/status-page', publicStatusRateLimitMiddleware);
@@ -980,6 +1071,7 @@ export function createApp(): OpfieldAppRuntime {
   const wsHandlers = createWSHandlers();
   app.get(
     '/api/ai/ws',
+    refuseAnonymousUpgrade('session'),
     upgradeWebSocket((c) => {
       const sessionId = getWebSocketSessionId(
         c.req.header('cookie'),
@@ -1011,6 +1103,7 @@ export function createApp(): OpfieldAppRuntime {
   // Docker exec WebSocket endpoint
   app.get(
     '/api/docker/nodes/:nodeId/containers/:containerId/exec',
+    refuseAnonymousUpgrade('programmatic'),
     upgradeWebSocket((c) => {
       const nodeId = c.req.param('nodeId') ?? '';
       const containerId = c.req.param('containerId') ?? '';
@@ -1030,6 +1123,7 @@ export function createApp(): OpfieldAppRuntime {
   // Node-level console WebSocket endpoint
   app.get(
     '/api/nodes/:nodeId/exec',
+    refuseAnonymousUpgrade('programmatic'),
     upgradeWebSocket((c) => {
       const nodeId = c.req.param('nodeId') ?? '';
       const shell = c.req.query('shell') || 'auto';
@@ -1048,6 +1142,7 @@ export function createApp(): OpfieldAppRuntime {
   // Docker log stream WebSocket endpoint
   app.get(
     '/api/docker/nodes/:nodeId/containers/:containerId/logs/stream',
+    refuseAnonymousUpgrade('programmatic'),
     upgradeWebSocket((c) => {
       const nodeId = c.req.param('nodeId') ?? '';
       const containerId = c.req.param('containerId') ?? '';
@@ -1067,6 +1162,7 @@ export function createApp(): OpfieldAppRuntime {
 
   app.get(
     '/api/databases/:databaseId/logs/stream',
+    refuseAnonymousUpgrade('programmatic'),
     upgradeWebSocket((c) => {
       const databaseId = c.req.param('databaseId') ?? '';
       const requestedTail = Number(c.req.query('tail')) || 100;
@@ -1086,6 +1182,7 @@ export function createApp(): OpfieldAppRuntime {
   // Proxy host log stream WebSocket endpoint
   app.get(
     '/api/monitoring/logs/:hostId/ws',
+    refuseAnonymousUpgrade('programmatic'),
     upgradeWebSocket((c) => {
       const hostId = c.req.param('hostId') ?? '';
       const requestedTail = Number(c.req.query('tail')) || 100;
@@ -1105,6 +1202,7 @@ export function createApp(): OpfieldAppRuntime {
   // Node-wide nginx log stream WebSocket endpoint
   app.get(
     '/api/nodes/:nodeId/nginx-logs/ws',
+    refuseAnonymousUpgrade('programmatic'),
     upgradeWebSocket((c) => {
       const nodeId = c.req.param('nodeId') ?? '';
       const requestedTail = Number(c.req.query('tail')) || 100;
@@ -1125,6 +1223,7 @@ export function createApp(): OpfieldAppRuntime {
   const eventsHandlers = createEventsWSHandlers();
   app.get(
     '/api/events',
+    refuseAnonymousUpgrade('session'),
     upgradeWebSocket((c) => {
       const sessionId = getWebSocketSessionId(
         c.req.header('cookie'),
@@ -1155,6 +1254,7 @@ export function createApp(): OpfieldAppRuntime {
   // Docker compose logs WebSocket endpoint
   app.get(
     '/api/docker/nodes/:nodeId/compose/:project/logs/stream',
+    refuseAnonymousUpgrade('programmatic'),
     upgradeWebSocket((c) => {
       const nodeId = c.req.param('nodeId') ?? '';
       const project = decodeURIComponent(c.req.param('project') ?? '');
@@ -1278,7 +1378,7 @@ export function createApp(): OpfieldAppRuntime {
 
         let methods = null;
         try {
-          methods = await getPublicAuthMethods();
+          methods = await loginPageAuthMethods();
         } catch {
           // The standalone client retains its existing retry state when auth
           // configuration is temporarily unavailable.
@@ -1288,9 +1388,7 @@ export function createApp(): OpfieldAppRuntime {
         return c.html(injectLoginAuthMethods(loginHtmlTemplate, methods));
       };
 
-      app.get('/login', serveLoginPage);
-      app.get('/reset-password', serveLoginPage);
-      app.get('/callback', serveLoginPage);
+      for (const path of LOGIN_PAGE_PATHS) app.get(path, serveLoginPage);
     }
 
     // index.html is served from memory so its share image tags carry the absolute public URL link previews need.
