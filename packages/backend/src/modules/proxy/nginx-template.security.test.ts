@@ -46,14 +46,14 @@ function service() {
 }
 
 describe('NginxTemplateService advanced config rendering', () => {
-  it('rejects forbidden directives assembled through template variables', () => {
-    expect(() => service().renderTemplate('server { {{{advancedConfig}}} }', host)).toThrow(
+  it('rejects forbidden directives assembled through template variables', async () => {
+    await expect(service().renderTemplate('server { {{{advancedConfig}}} }', host)).rejects.toThrow(
       'Rendered advanced config is unsafe'
     );
   });
 
-  it('preserves safe advanced config interpolation', () => {
-    const rendered = service().renderTemplate('server { {{{advancedConfig}}} }', {
+  it('preserves safe advanced config interpolation', async () => {
+    const rendered = await service().renderTemplate('server { {{{advancedConfig}}} }', {
       ...host,
       advancedConfig: 'add_header X-Upstream "{{forwardHost}}";',
     });
@@ -80,15 +80,15 @@ describe('NginxTemplateService custom rewrites', () => {
     expect(rendered).toContain('rewrite ^/old-shop/(.*)$ /$1 permanent;');
   });
 
-  it('upgrades custom templates cloned before regex rewrites worked', () => {
+  it('upgrades custom templates cloned before regex rewrites worked', async () => {
     const legacy =
       '{{#each customRewrites}}rewrite {{sanitize this.source}} {{sanitize this.destination}} redirect;{{/each}}';
 
-    expect(service().renderTemplate(legacy, rewriteHost)).toBe('rewrite ^/old-shop/(.*)$ /$1 redirect;');
+    expect(await service().renderTemplate(legacy, rewriteHost)).toBe('rewrite ^/old-shop/(.*)$ /$1 redirect;');
   });
 
-  it('still removes characters that would end or break out of the directive', () => {
-    const rendered = service().renderTemplate(
+  it('still removes characters that would end or break out of the directive', async () => {
+    const rendered = await service().renderTemplate(
       '{{#each customRewrites}}rewrite {{sanitizeRewrite this.source}} {{sanitizeRewrite this.destination}};{{/each}}',
       {
         ...rewriteHost,
