@@ -372,8 +372,8 @@ export function registerVolumeRoutes(router: OpenAPIHono<AppEnv>) {
     const service = container.resolve(DockerManagementService);
     const nodeId = c.req.param('nodeId')!;
     const name = c.req.param('name')!;
-    const data = await service.exportVolume(nodeId, name);
-    return new Response(new Uint8Array(data), {
+    const archive = await service.exportVolume(nodeId, name);
+    return new Response(archive, {
       headers: {
         'Content-Type': 'application/gzip',
         'Content-Disposition': `attachment; filename="${sanitizeFilename(name)}.tar.gz"`,

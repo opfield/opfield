@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import type { DrizzleClient } from '@/db/client.js';
 import { dockerManagedVolumes } from '@/db/schema/index.js';
 import { commercialModuleUnavailable } from '@/edition/unavailable.js';
+import { migrationTransferRelay } from '@/grpc/services/migration-transfer.js';
 import { commandResultDataToBuffer } from '@/lib/command-result-data.js';
 import { isMatchingUniqueConstraintViolation } from '@/lib/resource-slugs.js';
 import { AppError } from '@/middleware/error-handler.js';
@@ -10,6 +11,8 @@ import type { AuditService } from '@/modules/audit/audit.service.js';
 import { configReferencedVolumeNames } from '@/services/docker-kept-volumes.js';
 import type { EventBusService } from '@/services/event-bus.service.js';
 import type { NodeDispatchService } from '@/services/node-dispatch.service.js';
+import { beginNodeArchiveTransfer, releaseWhenStreamEnds } from '@/services/node-long-tasks.js';
+import { acquireDockerArchiveTransferSlot } from './docker-archive-transfer-slots.js';
 import { isOpfieldInternalContainer } from './docker-internal-containers.js';
 import { isOpfieldManagedDockerNetwork, isReservedOpfieldNetworkName } from './docker-internal-networks.js';
 import { isDockerManagedVolumeLabelled } from './docker-managed-volume.constants.js';
@@ -28,6 +31,8 @@ export interface DockerVolumeNetworkOperationContext {
   auditService: AuditService;
   eventBus?: EventBusService;
   parseResult(result: DockerDispatchResult): any;
+  /** Whether the connected daemon of the node announced a capability. */
+  nodeHasCapability?(nodeId: string, capability: string): boolean;
   assertContainerMutationAllowed?(nodeId: string, containerId: string): Promise<void>;
   /** Refuses removing a network the app kill switch reconnects isolated containers to on release. */
   assertNetworkRemovable?(nodeId: string, network: { id: string; name: string }): Promise<void>;
@@ -59,8 +64,15 @@ interface DockerVolumeFileUploadSession {
 }
 
 const volumeUploadSessions = new Map<string, DockerVolumeFileUploadSession>();
-// The daemon caps a volume export archive at 512 MiB.
-const DOCKER_VOLUME_EXPORT_MAX_BYTES = 512 * 1024 * 1024;
+// A volume export archive is capped at 512 MiB, by the daemon and again here.
+export const DOCKER_VOLUME_EXPORT_MAX_BYTES = 512 * 1024 * 1024;
+/** The daemon streams a volume export over its archive stream (export-stream). */
+export const DOCKER_VOLUME_EXPORT_STREAM_CAPABILITY = 'docker_volume_export_stream_v1';
+/** The artifact name of a streamed volume export on the archive stream (the daemon's volumeExportArtifactID). */
+const DOCKER_VOLUME_EXPORT_STREAM_ARTIFACT_ID = 'volume-export';
+/** Opening a streamed export starts a helper container (and may first pull its image). */
+const DOCKER_VOLUME_EXPORT_OPEN_TIMEOUT_MS = 5 * 60 * 1000;
+const BUFFERED_EXPORT_CHUNK_BYTES = 1024 * 1024;
 const DOCKER_VOLUME_FILE_UPLOAD_SESSION_TTL_MS = 30 * 60 * 1000;
 
 /**
@@ -266,11 +278,75 @@ export async function listVolumeFiles(
   return context.parseResult(result);
 }
 
-export async function exportVolume(context: DockerVolumeNetworkOperationContext, nodeId: string, name: string) {
+/**
+ * The volume as a gzip-compressed tar archive, read as it is sent. A daemon that streams exports
+ * (DOCKER_VOLUME_EXPORT_STREAM_CAPABILITY) sends the archive over its archive stream while it compresses it, so neither
+ * side holds it in memory; an older daemon answers with the whole archive in one command result, which is taken up to
+ * DOCKER_VOLUME_EXPORT_MAX_BYTES and only one at a time. Either way the export holds a transfer slot until the archive
+ * is read to the end or the reader stops.
+ */
+export async function exportVolume(
+  context: DockerVolumeNetworkOperationContext,
+  nodeId: string,
+  name: string
+): Promise<ReadableStream<Uint8Array>> {
+  const streamed =
+    context.nodeHasCapability?.(nodeId, DOCKER_VOLUME_EXPORT_STREAM_CAPABILITY) === true &&
+    migrationTransferRelay.isConnected(nodeId);
+  const release = acquireDockerArchiveTransferSlot(nodeId, { buffered: !streamed });
+  try {
+    return streamed
+      ? await openStreamedVolumeExport(context, nodeId, name, release)
+      : await readBufferedVolumeExport(context, nodeId, name, release);
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+async function openStreamedVolumeExport(
+  context: DockerVolumeNetworkOperationContext,
+  nodeId: string,
+  name: string,
+  releaseSlot: () => void
+): Promise<ReadableStream<Uint8Array>> {
+  const streamId = randomUUID();
+  const result = await context.nodeDispatch.sendDockerVolumeCommand(
+    nodeId,
+    'export-stream',
+    { name, path: streamId, maxBytes: DOCKER_VOLUME_EXPORT_MAX_BYTES },
+    DOCKER_VOLUME_EXPORT_OPEN_TIMEOUT_MS
+  );
+  if (!result.success) return context.parseResult(result);
+  // A daemon update of the node waits for the export until its stream ends.
+  const endTransfer = beginNodeArchiveTransfer(nodeId, 'archive_export', `Export of volume ${name}`);
+  let stream: ReadableStream<Uint8Array>;
+  try {
+    stream = migrationTransferRelay.readArtifact({
+      nodeId,
+      migrationId: streamId,
+      artifactId: DOCKER_VOLUME_EXPORT_STREAM_ARTIFACT_ID,
+    });
+  } catch (error) {
+    endTransfer();
+    throw error;
+  }
+  return releaseWhenStreamEnds(limitArchiveBytes(stream, DOCKER_VOLUME_EXPORT_MAX_BYTES), () => {
+    endTransfer();
+    releaseSlot();
+  });
+}
+
+async function readBufferedVolumeExport(
+  context: DockerVolumeNetworkOperationContext,
+  nodeId: string,
+  name: string,
+  releaseSlot: () => void
+): Promise<ReadableStream<Uint8Array>> {
   const result = await context.nodeDispatch.sendDockerVolumeCommand(
     nodeId,
     'export',
-    { name },
+    { name, maxBytes: DOCKER_VOLUME_EXPORT_MAX_BYTES },
     dockerFileTransferTimeoutMs(DOCKER_VOLUME_EXPORT_MAX_BYTES)
   );
   if (!result.success) return context.parseResult(result);
@@ -282,7 +358,50 @@ export async function exportVolume(context: DockerVolumeNetworkOperationContext,
       'Docker daemon returned a legacy volume export payload. Update and restart the Docker daemon.'
     );
   }
-  return data;
+  if (data.byteLength > DOCKER_VOLUME_EXPORT_MAX_BYTES) throw volumeExportTooLarge(DOCKER_VOLUME_EXPORT_MAX_BYTES);
+  return releaseWhenStreamEnds(bufferStream(data), releaseSlot);
+}
+
+function volumeExportTooLarge(maxBytes: number): AppError {
+  return new AppError(
+    413,
+    'DOCKER_VOLUME_EXPORT_TOO_LARGE',
+    `The volume archive is larger than ${Math.floor(maxBytes / (1024 * 1024))} MiB`
+  );
+}
+
+/** Ends the stream with an error once more than `maxBytes` came through. */
+export function limitArchiveBytes(stream: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
+  let bytes = 0;
+  return stream.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        if (bytes > maxBytes) throw volumeExportTooLarge(maxBytes);
+        controller.enqueue(chunk);
+      },
+    })
+  );
+}
+
+/** A buffer read out in chunks; the buffer is let go once it has been read or the reader stopped. */
+function bufferStream(data: Buffer): ReadableStream<Uint8Array> {
+  let remaining: Buffer | null = data;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (!remaining || remaining.byteLength === 0) {
+        remaining = null;
+        controller.close();
+        return;
+      }
+      const chunk = remaining.subarray(0, BUFFERED_EXPORT_CHUNK_BYTES);
+      remaining = remaining.subarray(chunk.byteLength);
+      controller.enqueue(new Uint8Array(chunk));
+    },
+    cancel() {
+      remaining = null;
+    },
+  });
 }
 
 export async function readVolumeFile(

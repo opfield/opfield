@@ -680,6 +680,9 @@ func (p *DockerPlugin) BuildRegisterMessage(nodeID string) *pb.RegisterMessage {
 			values = append(values, externalChangesCapability)
 		}
 		values = append(values, volumeSizesCapability)
+		if p.archiveStreams != nil && migrationStreamEnabled(p.cfg.Docker.Mode) {
+			values = append(values, VolumeExportStreamCapability)
+		}
 		values = append(values, p.opfieldNamesCapabilities()...)
 		return values
 	}()

@@ -645,6 +645,7 @@ export class DockerManagementService {
       auditService: this.auditService,
       eventBus: this.eventBus,
       parseResult: (result: { success: boolean; error?: string; detail?: string }) => this.parseResult(result),
+      nodeHasCapability: (nodeId: string, capability: string) => this.nodeRegistry.hasCapability(nodeId, capability),
       assertContainerMutationAllowed: async (nodeId: string, containerId: string) => {
         await this.assertNotAppFrozen(nodeId, containerId);
         await this.assertContainerMutationAllowed(nodeId, containerId);

@@ -15,6 +15,7 @@ import type {
 import { DockerManagementService } from './docker.service.js';
 import { assertContainerNameNotReserved, hasDockerResourceScope } from './docker-access-resource.service.js';
 import { type DockerArchiveOperations, dockerArchiveCommercialRuntime } from './docker-archive-commercial-runtime.js';
+import { acquireDockerArchiveTransferSlot } from './docker-archive-transfer-slots.js';
 import { assertDockerCreationAccess } from './docker-creation-access.js';
 import { envListToMap } from './docker-env-operations.js';
 import { DockerEnvironmentService } from './docker-environment.service.js';
@@ -226,12 +227,17 @@ export async function openDockerContainerArchiveExport(args: {
     }
   }
   const dispatch = container.resolve(DockerMigrationDispatchAdapter);
+  const releaseSlot = acquireDockerArchiveTransferSlot(nodeId);
   // A daemon update of the node waits for the export until its stream ends.
-  const release = beginNodeArchiveTransfer(
+  const endTransfer = beginNodeArchiveTransfer(
     nodeId,
     'archive_export',
     `Export of container ${String(inspected?.Name ?? containerId).replace(/^\/+/, '')}`
   );
+  const release = () => {
+    endTransfer();
+    releaseSlot();
+  };
   let archive: Awaited<ReturnType<DockerArchiveOperations['openOfcaExport']>>;
   try {
     archive = await container.resolve<CommercialEditionRuntime>(TOKENS.CommercialEdition).executeDockerArchive(

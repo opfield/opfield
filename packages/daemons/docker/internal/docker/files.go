@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -70,14 +73,62 @@ func ListVolumeDir(ctx context.Context, c *Client, volumeName string, path strin
 	return parseLsOutput(string(stdout)), nil
 }
 
+// VolumeExportStreamCapability: the daemon streams a volume export over the archive stream (export-stream) instead of
+// returning the whole archive in the command result.
+const VolumeExportStreamCapability = "docker_volume_export_stream_v1"
+
+const (
+	defaultVolumeExportMaxBytes int64 = 512 * 1024 * 1024
+	// volumeExportStreamLifetime bounds how long one streamed export may take from opening to its last byte.
+	volumeExportStreamLifetime = 2 * time.Hour
+)
+
+var errVolumeExportClosed = errors.New("volume export was closed")
+
+func volumeExportLimit(maxBytes int64) int64 {
+	if maxBytes <= 0 || maxBytes > defaultVolumeExportMaxBytes {
+		return defaultVolumeExportMaxBytes
+	}
+	return maxBytes
+}
+
 // ExportVolume returns a gzip-compressed tar archive of the volume contents.
 func ExportVolume(ctx context.Context, c *Client, volumeName string, maxBytes int64) ([]byte, error) {
-	if maxBytes <= 0 {
-		maxBytes = 512 * 1024 * 1024
-	}
-	helperImage, err := ensureVolumeHelperImage(ctx, c)
+	content, cleanup, err := openVolumeTar(ctx, ctx, c, volumeName, time.Minute)
 	if err != nil {
 		return nil, err
+	}
+	defer cleanup()
+	data, err := gzipTarArchive(content, volumeExportLimit(maxBytes))
+	if err != nil {
+		return nil, fmt.Errorf("export volume: %w", err)
+	}
+	return data, nil
+}
+
+// OpenVolumeExportStream starts a gzip-compressed tar archive of the volume and returns it as a reader that compresses
+// while it is read, so the archive is never held in memory. The archive is cut with an error past maxBytes. Closing the
+// reader stops the export and removes its helper container; the export also ends after volumeExportStreamLifetime.
+func OpenVolumeExportStream(ctx context.Context, c *Client, volumeName string, maxBytes int64) (*VolumeExportStream, error) {
+	// The archive is read after the command that opened it has returned, so reading has its own deadline.
+	archiveCtx, cancel := context.WithTimeout(context.Background(), volumeExportStreamLifetime)
+	content, cleanup, err := openVolumeTar(ctx, archiveCtx, c, volumeName, volumeExportStreamLifetime)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return newVolumeExportStream(content, func() {
+		cleanup()
+		cancel()
+	}, volumeExportLimit(maxBytes)), nil
+}
+
+// openVolumeTar mounts the volume read-only into a helper container and returns the tar stream of its contents. ctx
+// covers starting the helper, archiveCtx reading the archive. cleanup closes the stream and removes the helper.
+func openVolumeTar(ctx, archiveCtx context.Context, c *Client, volumeName string, helperLifetime time.Duration) (io.ReadCloser, func(), error) {
+	helperImage, err := ensureVolumeHelperImage(ctx, c)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	createCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -85,7 +136,7 @@ func ExportVolume(ctx context.Context, c *Client, volumeName string, maxBytes in
 	created, err := c.cli.ContainerCreate(createCtx, client.ContainerCreateOptions{
 		Config: &container.Config{
 			Image:  helperImage,
-			Cmd:    []string{"sleep", "60"},
+			Cmd:    []string{"sleep", strconv.Itoa(int(helperLifetime / time.Second))},
 			Labels: helperContainerLabels(helperKindVolume, nil),
 		},
 		HostConfig: &container.HostConfig{
@@ -94,50 +145,96 @@ func ExportVolume(ctx context.Context, c *Client, volumeName string, maxBytes in
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create export helper container: %w", err)
+		return nil, nil, fmt.Errorf("create export helper container: %w", err)
 	}
 	containerID := created.ID
-	defer func() {
+	removeHelper := func() {
 		_, _ = c.cli.ContainerRemove(context.Background(), containerID, client.ContainerRemoveOptions{Force: true})
-	}()
+	}
 
 	if _, err := c.cli.ContainerStart(ctx, containerID, client.ContainerStartOptions{}); err != nil {
-		return nil, fmt.Errorf("start export helper container: %w", err)
+		removeHelper()
+		return nil, nil, fmt.Errorf("start export helper container: %w", err)
 	}
 
-	archiveResult, err := c.cli.CopyFromContainer(ctx, containerID, client.CopyFromContainerOptions{SourcePath: "/volume/."})
+	archiveResult, err := c.cli.CopyFromContainer(archiveCtx, containerID, client.CopyFromContainerOptions{SourcePath: "/volume/."})
 	if err != nil {
-		return nil, fmt.Errorf("archive volume: %w", err)
+		removeHelper()
+		return nil, nil, fmt.Errorf("archive volume: %w", err)
 	}
-	defer archiveResult.Content.Close()
-
-	data, err := gzipTarArchive(archiveResult.Content, maxBytes)
-	if err != nil {
-		return nil, fmt.Errorf("export volume: %w", err)
-	}
-	return data, nil
+	return archiveResult.Content, func() {
+		_ = archiveResult.Content.Close()
+		removeHelper()
+	}, nil
 }
 
-type limitedBuffer struct {
-	bytes.Buffer
-	limit int64
+// VolumeExportStream is a volume archive compressed as it is read.
+type VolumeExportStream struct {
+	reader    *io.PipeReader
+	started   atomic.Bool
+	closeOnce sync.Once
+	done      chan struct{}
+	cleanup   func()
 }
 
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if int64(b.Len()+len(p)) > b.limit {
-		return 0, fmt.Errorf("compressed archive exceeds maximum size of %d bytes", b.limit)
+func newVolumeExportStream(tarStream io.Reader, cleanup func(), maxBytes int64) *VolumeExportStream {
+	reader, writer := io.Pipe()
+	stream := &VolumeExportStream{reader: reader, done: make(chan struct{}), cleanup: cleanup}
+	go func() {
+		defer close(stream.done)
+		_ = writer.CloseWithError(writeGzipTar(writer, tarStream, maxBytes))
+	}()
+	return stream
+}
+
+func (s *VolumeExportStream) Read(p []byte) (int, error) {
+	s.started.Store(true)
+	return s.reader.Read(p)
+}
+
+// Started reports whether anything has read from the stream.
+func (s *VolumeExportStream) Started() bool { return s.started.Load() }
+
+// Close stops the export, removes its helper and waits for the compression to end. Calling it again does nothing.
+func (s *VolumeExportStream) Close() error {
+	s.closeOnce.Do(func() {
+		_ = s.reader.CloseWithError(errVolumeExportClosed)
+		if s.cleanup != nil {
+			s.cleanup()
+		}
+		<-s.done
+	})
+	return nil
+}
+
+// cappedWriter fails a write that would take the output past limit bytes.
+type cappedWriter struct {
+	w       io.Writer
+	written int64
+	limit   int64
+}
+
+func (c *cappedWriter) Write(p []byte) (int, error) {
+	if c.written+int64(len(p)) > c.limit {
+		return 0, fmt.Errorf("compressed archive exceeds maximum size of %d bytes", c.limit)
 	}
-	return b.Buffer.Write(p)
+	n, err := c.w.Write(p)
+	c.written += int64(n)
+	return n, err
+}
+
+func writeGzipTar(w io.Writer, reader io.Reader, maxBytes int64) error {
+	zw := gzip.NewWriter(&cappedWriter{w: w, limit: maxBytes})
+	if _, err := io.Copy(zw, reader); err != nil {
+		_ = zw.Close()
+		return err
+	}
+	return zw.Close()
 }
 
 func gzipTarArchive(reader io.Reader, maxBytes int64) ([]byte, error) {
-	out := &limitedBuffer{limit: maxBytes}
-	zw := gzip.NewWriter(out)
-	if _, err := io.Copy(zw, reader); err != nil {
-		_ = zw.Close()
-		return nil, err
-	}
-	if err := zw.Close(); err != nil {
+	var out bytes.Buffer
+	if err := writeGzipTar(&out, reader, maxBytes); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil

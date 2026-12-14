@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"time"
+
 	"github.com/moby/moby/api/types/volume"
 	pb "github.com/opfield/opfield/daemon-shared/opfieldv1"
 )
@@ -99,6 +102,19 @@ func (p *DockerPlugin) handleVolumeCommand(cmd *pb.DockerVolumeCommand, result *
 			return
 		}
 		result.Data = content
+
+	case "export-stream":
+		// The archive is read over the archive stream as artifact volumeExportArtifactID of the export id in path.
+		if cmd.Name == "" || cmd.Path == "" {
+			result.Success = false
+			result.Error = "name and path are required for a streamed volume export"
+			return
+		}
+		if err := p.openVolumeExportStream(ctx, cmd.Name, cmd.Path, cmd.MaxBytes); err != nil {
+			result.Success = false
+			result.Error = err.Error()
+			return
+		}
 
 	case "read-file":
 		if cmd.Name == "" || cmd.Path == "" {
@@ -374,3 +390,38 @@ func (p *DockerPlugin) handleVolumeCommand(cmd *pb.DockerVolumeCommand, result *
 }
 
 // handleNetworkCommand dispatches network actions.
+
+// volumeExportArtifactID names a streamed volume export on the archive stream.
+const volumeExportArtifactID = "volume-export"
+
+// volumeExportPickupTimeout is how long an opened export waits for Opfield to start reading it.
+var volumeExportPickupTimeout = 2 * time.Minute
+
+func (p *DockerPlugin) openVolumeExportStream(ctx context.Context, volumeName, exportID string, maxBytes int64) error {
+	if p.archiveStreams == nil {
+		return fmt.Errorf("streamed volume export is not available on this daemon")
+	}
+	stream, err := OpenVolumeExportStream(ctx, p.client, volumeName, maxBytes)
+	if err != nil {
+		return err
+	}
+	return p.holdVolumeExportStream(exportID, stream)
+}
+
+// holdVolumeExportStream keeps an opened export until Opfield reads it; one nobody reads is closed after
+// volumeExportPickupTimeout.
+func (p *DockerPlugin) holdVolumeExportStream(exportID string, stream *VolumeExportStream) error {
+	if err := p.archiveStreams.put(exportID, volumeExportArtifactID, &archiveLiveSession{reader: stream}); err != nil {
+		_ = stream.Close()
+		return err
+	}
+	time.AfterFunc(volumeExportPickupTimeout, func() {
+		if stream.Started() {
+			return
+		}
+		if session, ok := p.archiveStreams.get(exportID, volumeExportArtifactID); ok && session.reader == io.ReadCloser(stream) {
+			p.archiveStreams.remove(exportID, volumeExportArtifactID)
+		}
+	})
+	return nil
+}
