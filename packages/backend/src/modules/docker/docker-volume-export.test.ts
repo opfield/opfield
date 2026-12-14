@@ -35,7 +35,10 @@ async function readAll(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
 }
 
 function context(options: { streams: boolean; result?: Record<string, unknown> }) {
-  const sendDockerVolumeCommand = vi.fn(async () => options.result ?? { success: true });
+  const sendDockerVolumeCommand = vi.fn(
+    async (_nodeId: string, _action: string, _payload: Record<string, unknown>, _timeoutMs?: number) =>
+      options.result ?? { success: true }
+  );
   return {
     sendDockerVolumeCommand,
     context: {
@@ -72,7 +75,7 @@ describe('volume export from a daemon that streams', () => {
       expect.objectContaining({ name: 'data', maxBytes: DOCKER_VOLUME_EXPORT_MAX_BYTES, path: expect.any(String) }),
       expect.any(Number)
     );
-    const streamId = (sendDockerVolumeCommand.mock.calls[0] as unknown[])[2] as { path: string };
+    const streamId = sendDockerVolumeCommand.mock.calls[0]?.[2] as { path: string };
     expect(relay.readArtifact).toHaveBeenCalledWith({
       nodeId: 'node-1',
       migrationId: streamId.path,
