@@ -631,6 +631,119 @@ test('the nginx installer keeps Pages hostnames valid and restores its files whe
   }
 });
 
+// Route configs log with the format the nginx daemon defines in nginx.conf. A re-run of the installer in managed mode
+// (also with --skip-nginx, an update or a rollback) wrote nginx.conf without it: nginx -t failed on the first route
+// config and the run rolled back. The template defines the daemon's format above its includes and keeps the other
+// formats the previous nginx.conf defined (the pre-Opfield name, an operator's own).
+test('a re-run of the nginx installer keeps the log formats route configs use', async () => {
+  const source = readFileSync(path.join(scriptsDir, 'setup-node.sh'), 'utf8');
+  const template = /cat > \/etc\/nginx\/nginx\.conf << 'EOF'\n([\s\S]*?)\nEOF/.exec(source)?.[1];
+  assert.ok(template, 'the managed nginx.conf template is found');
+  const daemonFields = /logFormatFields = `([\s\S]*?)`/.exec(
+    readFileSync(path.resolve('packages/daemons/nginx/internal/nginx/log_format.go'), 'utf8')
+  )?.[1];
+  assert.ok(daemonFields, 'the daemon log format is found');
+  assert.ok(template.includes(`    log_format opfield_combined${daemonFields}\n`), 'the daemon format, as the daemon writes it');
+  assert.ok(
+    template.indexOf('log_format opfield_combined') < template.search(/^\s*include\s/m),
+    'the format comes before the includes'
+  );
+
+  const work = await mkdtemp(path.join(tmpdir(), 'opfield-nginx-log-format-'));
+  try {
+    const previous = path.join(work, 'previous.conf');
+    await writeFile(
+      previous,
+      [
+        'http {',
+        '    # Opfield daemon log format (auto-injected)',
+        `    log_format opfield_combined${daemonFields}`,
+        "    log_format earlier_combined '$remote_addr [$time_local] '",
+        "        '\"$request\" $status';",
+        "    log_format json_lines escape=json '{\"request\":\"$request; # not a comment\"}'; # the operator's",
+        '    # log_format commented_out x;',
+        '    include /etc/nginx/opfield/conf.d/*.conf;',
+        '}',
+        '',
+      ].join('\n')
+    );
+    const kept = runShell(
+      [shellFunction(source, 'nginx_kept_log_formats'), `nginx_kept_log_formats '${previous}'`].join('\n')
+    );
+    assert.equal(kept.status, 0, kept.output);
+    assert.equal(
+      kept.output,
+      [
+        "    log_format earlier_combined '$remote_addr [$time_local] '",
+        "        '\"$request\" $status';",
+        "    log_format json_lines escape=json '{\"request\":\"$request; # not a comment\"}'; # the operator's",
+        '',
+      ].join('\n')
+    );
+    const nothing = runShell(
+      [shellFunction(source, 'nginx_kept_log_formats'), `nginx_kept_log_formats '${path.join(work, 'none.conf')}'`].join('\n')
+    );
+    assert.deepEqual(nothing, { status: 0, output: '' });
+
+    // The new nginx.conf of the managed installer, with this host's paths, and a route config that logs with every
+    // format: nginx accepts it. Without the formats (the template before) it fails as on the node.
+    const keptFile = path.join(work, 'kept');
+    await writeFile(keptFile, kept.output);
+    await mkdir(path.join(work, 'sites'));
+    await mkdir(path.join(work, 'confd'));
+    await writeFile(path.join(work, 'mime.types'), 'types {\n    text/html html;\n}\n');
+    await writeFile(
+      path.join(work, 'sites', 'proxy-host-1.conf'),
+      [
+        'server {',
+        '    listen 127.0.0.1:18080;',
+        `    access_log ${work}/a.log opfield_combined;`,
+        `    access_log ${work}/b.log earlier_combined;`,
+        `    access_log ${work}/c.log json_lines;`,
+        '    return 204;',
+        '}',
+        '',
+      ].join('\n')
+    );
+    const localized = template
+      .replaceAll('__OPFIELD_SITES_DIR__', path.join(work, 'sites'))
+      .replaceAll('__NGINX_PID_FILE__', path.join(work, 'nginx.pid'))
+      .replaceAll('/etc/nginx/conf.d/', `${path.join(work, 'confd')}/`)
+      .replaceAll('/etc/nginx/mime.types', path.join(work, 'mime.types'))
+      .replaceAll('/var/log/nginx/', `${work}/`);
+    const conf = path.join(work, 'nginx.conf');
+    await writeFile(conf, `${localized}\n`);
+    const inserted = runShell(
+      [shellFunction(source, 'insert_kept_log_formats'), `insert_kept_log_formats '${conf}' '${keptFile}'`].join('\n')
+    );
+    assert.equal(inserted.status, 0, inserted.output);
+    const written = readFileSync(conf, 'utf8');
+    assert.doesNotMatch(written, /__OPFIELD_KEPT_LOG_FORMATS__/);
+    assert.equal(written.split('log_format opfield_combined').length, 2, 'the daemon format is defined once');
+    assert.ok(written.indexOf('log_format json_lines') < written.search(/^\s*include\s/m));
+
+    const nginx = spawnSync('sh', ['-c', 'command -v nginx'], { encoding: 'utf8' }).stdout.trim();
+    // nginx -t as another user than root cannot create nginx's built-in temporary directories.
+    if (!linux || !nginx || userInfo().uid !== 0) return;
+    const check = (file) =>
+      spawnSync(nginx, ['-t', '-q', '-p', `${work}/`, '-e', path.join(work, 'error.log'), '-c', file], {
+        encoding: 'utf8',
+      });
+    const accepted = check(conf);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    const before = path.join(work, 'before.conf');
+    await writeFile(
+      before,
+      localized.replace(/ {4}# Opfield daemon log format[\s\S]*?# __OPFIELD_KEPT_LOG_FORMATS__\n/, '')
+    );
+    const refused = check(before);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /unknown log format "opfield_combined"/);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
 // The lines of each top-level function, ended by its closing brace outside heredocs (a heredoc may hold an init
 // script's own functions).
 function functionBodies(source) {
