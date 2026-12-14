@@ -12,6 +12,8 @@ import { NodeListQuerySchema } from '@/modules/nodes/nodes.schemas.js';
 import { NodesService } from '@/modules/nodes/nodes.service.js';
 import { WebhookListQuerySchema } from '@/modules/notifications/notification-webhook.schemas.js';
 import { NotificationWebhookService } from '@/modules/notifications/notification-webhook.service.js';
+import { ProxyHostListQuerySchema } from '@/modules/proxy/proxy.schemas.js';
+import { ProxyService } from '@/modules/proxy/proxy.service.js';
 
 const url = process.env.OPFIELD_MIGRATION_TEST_DATABASE_URL;
 const audit = { log: async () => true } as never;
@@ -53,6 +55,18 @@ describe.skipIf(!url)('List search and filters on disposable PostgreSQL', () => 
     ids.storage = await node('store_1', 'storage');
     ids.databases = await node('legacy-db', 'databases');
     ids.docker = await node('storex1', 'docker');
+    ids.nginx = await node('edge-1', 'nginx');
+    for (const [domain, slug] of [
+      ['shop-sse.example.test', 'shop-sse-example-test'],
+      ['blog.example.test', 'blog-example-test'],
+    ]) {
+      await q(`insert into proxy_hosts (node_id, domain_names, slug, created_by_id) values ($1, $2::jsonb, $3, $4)`, [
+        ids.nginx,
+        JSON.stringify([domain]),
+        slug,
+        userId,
+      ]);
+    }
     await q(`insert into docker_registries (name, url, scope) values ('global', 'registry.example.test', 'global')`);
     await q(
       `insert into docker_registries (name, url, scope, node_id) values ('on node', 'node.example.test', 'node', $1)`,
@@ -98,5 +112,15 @@ describe.skipIf(!url)('List search and filters on disposable PostgreSQL', () => 
 
     expect(names(await registries.list(ids.docker))).toEqual(['on node']);
     expect(names(await registries.list())).toEqual(['global', 'on node']);
+  });
+
+  it('finds a route by its slug as well as by a domain name', async () => {
+    const proxy = new ProxyService(db, {} as never, audit, {} as never, {} as never, {} as never);
+    const search = async (text: string) =>
+      (await proxy.listProxyHosts(ProxyHostListQuerySchema.parse({ search: text }))).data.map((host) => host.slug);
+
+    expect(await search('shop-sse-example-test')).toEqual(['shop-sse-example-test']);
+    expect(await search('shop-sse.example')).toEqual(['shop-sse-example-test']);
+    expect(await search('example-test')).toHaveLength(2);
   });
 });
