@@ -3,6 +3,7 @@ import type { DrizzleClient } from '@/db/client.js';
 import { aiRunToolCalls, permissionGroups, sandboxJobs } from '@/db/schema/index.js';
 import { INGRESS_GROUP_SCOPE_SOURCES, withIngressGroupScopes } from './ingress-group-scope-mirror.js';
 import { logger } from './logger.js';
+import { hasScope } from './permissions.js';
 import { rewritePersistedScopesNaming } from './persisted-scopes.js';
 import {
   canonicalizeScopes,
@@ -18,6 +19,23 @@ import {
   withMigration0200Conversion,
   withRetiredScopeReplacements,
 } from './scopes.js';
+
+/**
+ * A conversion that adds a replacement only where the list does not already cover it: a name a current scope already
+ * stored in the list implies (with the same or a wider qualifier) is left out. Replacements are not judged by each
+ * other, so the conversion gives what the first upgrade gave. A release that writes an implied name back after a
+ * rollback (v2.13 adds nodes:firewall:view next to nodes:firewall:manage) then leaves no explicit duplicate
+ * (nodes:details next to nodes:manage). Nothing is removed, and a narrower grant never covers a wider one.
+ */
+export function withoutCoveredAdditions(
+  convert: (scopes: readonly string[]) => string[]
+): (scopes: readonly string[]) => string[] {
+  return (scopes) => {
+    const stored = new Set(scopes);
+    const current = canonicalizeScopes(scopes);
+    return convert(scopes).filter((scope) => stored.has(scope) || !hasScope(current, scope));
+  };
+}
 
 // Given to the built-in admin groups together with migration 0228; a release before it rewrites them without it.
 const INGRESS_GROUP_MANAGE_SCOPE = 'ingress:groups:manage';
@@ -79,8 +97,10 @@ export async function syncPermissionGroupsAtStartup(
         writtenBeforeV211
           ? [...Object.keys(RETIRED_SCOPE_REPLACEMENTS), ...Object.keys(MIGRATION_0200_KEPT_ADDITIONS)]
           : Object.keys(RETIRED_SCOPE_REPLACEMENTS),
-        writtenBeforeV211 ? withMigration0200Conversion : withRetiredScopeReplacements,
-        writtenBeforeV211 ? withDelegatedMigration0200Conversion : withDelegatedRetiredScopeReplacements
+        withoutCoveredAdditions(writtenBeforeV211 ? withMigration0200Conversion : withRetiredScopeReplacements),
+        withoutCoveredAdditions(
+          writtenBeforeV211 ? withDelegatedMigration0200Conversion : withDelegatedRetiredScopeReplacements
+        )
       );
       const work = await rewritePendingRequiredScopes(tx);
       logger.info('Converted permissions written by an older release', {
