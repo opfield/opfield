@@ -85,6 +85,8 @@ export interface DockerRegistryMaintenanceExecutor {
   listRepositories?(): Promise<string[]>;
   /** Deletes the manifests every tag of a repository names, except `keep`; returns how many. */
   deleteRepositoryTags?(repository: string, keep?: ReadonlySet<string>): Promise<number>;
+  /** What a repository's tagged images hold, from their manifests (see measureRepositoryStoredBytes). */
+  repositoryStoredBytes?(repository: string): Promise<RepositoryStoredBytes>;
   pauseAdmissions(): Promise<void>;
   drainUploads(): Promise<void>;
   deleteManifest(repository: string, digest: string): Promise<void>;
@@ -95,6 +97,81 @@ export interface DockerRegistryMaintenanceExecutor {
 }
 
 const logger = createChildLogger('DockerRegistryMaintenance');
+
+export interface RepositoryStoredBytes {
+  bytes: number;
+  /** False when not every manifest could be read (or more than the measure reads): bytes is then a lower bound. */
+  complete: boolean;
+}
+
+/** Manifests one measurement reads at most; past it the result is a lower bound. */
+export const MAX_MEASURED_MANIFESTS_PER_REPOSITORY = 2000;
+const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
+
+interface ManifestDescriptor {
+  digest?: unknown;
+  size?: unknown;
+  urls?: unknown;
+}
+
+/**
+ * The bytes a repository's tagged images hold: every manifest the tags name (and the image manifests an index names),
+ * their configs and their layers, each digest counted once however many images share it. Layers kept elsewhere
+ * (descriptors with urls) are not stored here and are not counted.
+ */
+export async function measureRepositoryStoredBytes(source: {
+  listTags(): Promise<string[]>;
+  /** The manifest a tag or digest names: its digest, its size in bytes and its JSON; null when it is gone. */
+  getManifest(reference: string): Promise<{ digest: string | null; size: number; body: unknown } | null>;
+}): Promise<RepositoryStoredBytes> {
+  const blobs = new Map<string, number>();
+  const visited = new Set<string>();
+  let complete = true;
+  let read = 0;
+  const count = (descriptor: ManifestDescriptor | undefined) => {
+    if (!descriptor || typeof descriptor.digest !== 'string' || !SHA256_DIGEST.test(descriptor.digest)) return;
+    if (Array.isArray(descriptor.urls) && descriptor.urls.length > 0) return;
+    const size = Number(descriptor.size);
+    if (Number.isSafeInteger(size) && size > 0) blobs.set(descriptor.digest, size);
+  };
+  const pending: string[] = await source.listTags();
+  while (pending.length > 0) {
+    const reference = pending.shift()!;
+    if (visited.has(reference)) continue;
+    visited.add(reference);
+    if (read >= MAX_MEASURED_MANIFESTS_PER_REPOSITORY) {
+      complete = false;
+      break;
+    }
+    read += 1;
+    const manifest = await source.getManifest(reference).catch(() => undefined);
+    if (manifest === undefined) {
+      complete = false;
+      continue;
+    }
+    if (!manifest) continue;
+    if (manifest.digest && SHA256_DIGEST.test(manifest.digest)) {
+      if (visited.has(manifest.digest) && manifest.digest !== reference) continue;
+      visited.add(manifest.digest);
+      blobs.set(manifest.digest, manifest.size);
+    }
+    const body = (manifest.body ?? {}) as {
+      config?: ManifestDescriptor;
+      layers?: ManifestDescriptor[];
+      manifests?: ManifestDescriptor[];
+    };
+    count(body.config);
+    for (const layer of Array.isArray(body.layers) ? body.layers : []) count(layer);
+    for (const child of Array.isArray(body.manifests) ? body.manifests : []) {
+      if (typeof child?.digest === 'string' && SHA256_DIGEST.test(child.digest) && !visited.has(child.digest)) {
+        pending.push(child.digest);
+      }
+    }
+  }
+  let bytes = 0;
+  for (const size of blobs.values()) bytes += size;
+  return { bytes, complete };
+}
 
 /**
  * The registry's definition in docker-compose.yml. Updates start the registry with --no-recreate, so one created by an
@@ -260,6 +337,56 @@ export function createDockerRegistryMaintenanceExecutor(
       }
       return digests.size;
     },
+    repositoryStoredBytes: (repository) =>
+      measureRepositoryStoredBytes({
+        listTags: async () => {
+          const grant = { repository, actions: ['pull'] } satisfies DockerRegistryGrant;
+          const tags: string[] = [];
+          let last = '';
+          for (let page = 0; page < 100; page += 1) {
+            const url = new URL(`/v2/${repositoryPath(repository)}/tags/list`, registryUrl);
+            url.searchParams.set('n', '1000');
+            if (last) url.searchParams.set('last', last);
+            const response = await fetch(url, {
+              headers: { authorization: authorized([grant]) },
+              signal: AbortSignal.timeout(30_000),
+            });
+            if (response.status === 404) {
+              await response.body?.cancel();
+              return tags;
+            }
+            if (!response.ok) {
+              await response.body?.cancel();
+              throw new Error(`Registry tag listing failed (${response.status})`);
+            }
+            const body = (await response.json()) as { tags?: unknown };
+            const names = Array.isArray(body.tags)
+              ? body.tags.filter((tag): tag is string => typeof tag === 'string')
+              : [];
+            tags.push(...names);
+            if (names.length < 1000) break;
+            last = names[names.length - 1]!;
+          }
+          return tags;
+        },
+        getManifest: async (reference) => {
+          const response = await request(repository, reference, 'GET', 'pull');
+          if (response.status === 404) {
+            await response.body?.cancel();
+            return null;
+          }
+          if (!response.ok) {
+            await response.body?.cancel();
+            throw new Error(`Registry manifest read failed (${response.status})`);
+          }
+          const raw = Buffer.from(await response.arrayBuffer());
+          return {
+            digest: response.headers.get('docker-content-digest'),
+            size: raw.byteLength,
+            body: JSON.parse(raw.toString('utf-8')) as unknown,
+          };
+        },
+      }),
     hasRepositories: () => docker.managedRegistryHasRepositories(),
     storageUsedBytes: () => docker.managedRegistryStorageUsedBytes(),
     storageBackend: () => docker.managedRegistryStorageBackend(),

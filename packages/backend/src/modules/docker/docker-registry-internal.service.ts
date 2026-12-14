@@ -54,6 +54,11 @@ export const DEFAULT_REGISTRY_REPOSITORY_QUOTA_BYTES = 50 * 1024 * 1024 * 1024;
 /** Default bytes the repositories of one owner (a build source, a promotion owner, a namespace) may hold together. */
 export const DEFAULT_REGISTRY_OWNER_QUOTA_BYTES = 200 * 1024 * 1024 * 1024;
 
+/** How long a measured registry catalog and repository size are reused by later write grants. */
+const REGISTRY_USAGE_MEASURE_TTL_MS = 30_000;
+/** Repositories of one owner a write grant measures at most; past it the recorded build artifacts count as well. */
+const MAX_MEASURED_REPOSITORIES_PER_OWNER = 200;
+
 export interface RegistryQuotas {
   repositoryBytes: number;
   ownerBytes: number;
@@ -110,6 +115,8 @@ export class DockerInternalRegistryService {
   /** Maintenance runs of this process in flight. */
   private maintenanceRuns = 0;
   private readonly buildRetention: DockerRegistryBuildRetention;
+  private measuredCatalog: { repositories: string[]; at: number } | null = null;
+  private readonly measuredRepositories = new Map<string, { bytes: number; complete: boolean; at: number }>();
 
   constructor(
     db: DrizzleClient,
@@ -407,10 +414,11 @@ export class DockerInternalRegistryService {
    * is where a push is admitted, so a push past the quota is refused before any byte is sent.
    */
   async assertWriteQuota(repositories: string[], quotas: RegistryQuotas = configuredRegistryQuotas()): Promise<void> {
-    if (!this.store.registryUsageBytes || (quotas.repositoryBytes <= 0 && quotas.ownerBytes <= 0)) return;
+    if (quotas.repositoryBytes <= 0 && quotas.ownerBytes <= 0) return;
     for (const repository of new Set(repositories)) {
       const owner = registryQuotaOwner(repository);
-      const usage = await this.store.registryUsageBytes(repository, owner);
+      const usage = await this.registryUsage(repository, owner);
+      if (!usage) continue;
       const scope =
         quotas.repositoryBytes > 0 && usage.repositoryBytes >= quotas.repositoryBytes
           ? { scope: 'repository', usedBytes: usage.repositoryBytes, quotaBytes: quotas.repositoryBytes }
@@ -427,6 +435,76 @@ export class DockerInternalRegistryService {
           { repository, owner, ...scope }
         );
       }
+    }
+  }
+
+  /**
+   * What a repository and its owner's repositories hold. The registry's own manifests are measured (each blob once per
+   * repository), so images pushed from outside Opfield count as well as Opfield's builds. When the registry cannot be
+   * measured fully, the larger of what it could measure and the recorded build artifacts stands.
+   */
+  private async registryUsage(
+    repository: string,
+    owner: string
+  ): Promise<{ repositoryBytes: number; ownerBytes: number } | null> {
+    const measured = await this.measuredRegistryUsage(repository, owner);
+    if (measured?.complete) return measured;
+    const recorded = (await this.store.registryUsageBytes?.(repository, owner)) ?? null;
+    if (!measured) return recorded;
+    if (!recorded) return measured;
+    return {
+      repositoryBytes: Math.max(measured.repositoryBytes, recorded.repositoryBytes),
+      ownerBytes: Math.max(measured.ownerBytes, recorded.ownerBytes),
+    };
+  }
+
+  private async measuredRegistryUsage(
+    repository: string,
+    owner: string
+  ): Promise<{ repositoryBytes: number; ownerBytes: number; complete: boolean } | null> {
+    const executor = this.executor;
+    if (!executor.listRepositories || !executor.repositoryStoredBytes) return null;
+    try {
+      const now = Date.now();
+      if (!this.measuredCatalog || now - this.measuredCatalog.at >= REGISTRY_USAGE_MEASURE_TTL_MS) {
+        this.measuredCatalog = { repositories: await executor.listRepositories(), at: now };
+      }
+      const owned = new Set(
+        this.measuredCatalog.repositories.filter((name) => name === owner || name.startsWith(`${owner}/`))
+      );
+      // The repository a push is for may be new (not in the catalog yet) or created since the catalog was read.
+      owned.add(repository);
+      let repositoryBytes = 0;
+      let ownerBytes = 0;
+      let complete = owned.size <= MAX_MEASURED_REPOSITORIES_PER_OWNER;
+      const measuring = [repository, ...[...owned].filter((name) => name !== repository)].slice(
+        0,
+        MAX_MEASURED_REPOSITORIES_PER_OWNER
+      );
+      for (const name of measuring) {
+        let usage = this.measuredRepositories.get(name);
+        if (!usage || now - usage.at >= REGISTRY_USAGE_MEASURE_TTL_MS) {
+          usage = { ...(await executor.repositoryStoredBytes(name)), at: now };
+          this.measuredRepositories.set(name, usage);
+        }
+        ownerBytes += usage.bytes;
+        if (name === repository) repositoryBytes = usage.bytes;
+        complete &&= usage.complete;
+      }
+      this.pruneMeasuredRepositories(now);
+      return { repositoryBytes, ownerBytes, complete };
+    } catch (error) {
+      logger.warn('Registry repository sizes could not be measured; recorded build artifacts are used for quotas', {
+        repository,
+        error: (error as Error).message,
+      });
+      return null;
+    }
+  }
+
+  private pruneMeasuredRepositories(now: number): void {
+    for (const [name, usage] of this.measuredRepositories) {
+      if (now - usage.at >= REGISTRY_USAGE_MEASURE_TTL_MS) this.measuredRepositories.delete(name);
     }
   }
 
