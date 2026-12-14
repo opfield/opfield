@@ -2031,6 +2031,13 @@
       "when": 1794850382000,
       "tag": "0289_user_credentials_valid_after",
       "breakpoints": true
+    },
+    {
+      "idx": 290,
+      "version": "7",
+      "when": 1794850502000,
+      "tag": "0290_registry_view_for_pulls",
+      "breakpoints": true
     }
   ]
 }
