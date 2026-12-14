@@ -142,6 +142,11 @@ const OPFIELD_UPDATE_ATTEMPT_KEY = LEGACY_UPDATE_ATTEMPT_KEY;
  * long, so the version it rolls back to still finds the record and reports it.
  */
 const OPFIELD_UPDATE_TARGET_GRACE_MS = 10 * 60_000;
+/**
+ * The sidecar logs this line once the target app's container runs. The target records its start in the database
+ * too, but a rollback restores the snapshot taken before, so the release rolled back to reads the sidecar's log.
+ */
+export const UPDATE_TARGET_STARTED_MARKER = 'opfield-update: the target app container started';
 /** Marks the container that runs an Opfield self-update, so it is removed once it has finished. */
 const UPDATE_SIDECAR_LABEL = 'net.opfield.role';
 const UPDATE_SIDECAR_ROLE = 'opfield-update-sidecar';
@@ -1060,7 +1065,7 @@ export class UpdateService {
     }
     if (!attempt.failedAt) {
       const container = attempt.sidecarId ? ` (docker logs ${attempt.sidecarId.slice(0, 12)})` : '';
-      if (attempt.targetStartedAt) {
+      if (attempt.targetStartedAt || (await this.sidecarSawTargetStart(attempt.sidecarId))) {
         if (normalizeVersionTag(runningVersion) !== normalizeVersionTag(attempt.fromVersion)) {
           // The target started and something other than the rollback replaced it since.
           await this.deleteSettings([OPFIELD_UPDATE_ATTEMPT_KEY]);
@@ -1079,6 +1084,22 @@ export class UpdateService {
       return;
     }
     this.restoreFailedOpfieldUpdateReport(attempt);
+  }
+
+  /** Whether the update sidecar logged that the target app's container ran (UPDATE_TARGET_STARTED_MARKER). */
+  private async sidecarSawTargetStart(sidecarId: string | null): Promise<boolean> {
+    if (!sidecarId) return false;
+    try {
+      const logs = await this.dockerService.getContainerLogs(sidecarId, {
+        stdout: true,
+        stderr: false,
+        tail: 5000,
+        timeoutMs: 10_000,
+      });
+      return logs.includes(UPDATE_TARGET_STARTED_MARKER);
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -1586,9 +1607,14 @@ else
   compose up -d --force-recreate app
 fi
 attempt=0
+target_started=0
 while [ "$attempt" -lt 150 ]; do
   app_id="$(compose ps -q app)"
   relay_id="$(compose ps -q relay)"
+  if [ "$target_started" -eq 0 ] && [ -n "$app_id" ] && [ "$(docker inspect --format '{{.State.Running}}' "$app_id" 2>/dev/null || true)" = true ]; then
+    target_started=1
+    echo "${UPDATE_TARGET_STARTED_MARKER}"
+  fi
   if [ -n "$app_id" ] && [ -n "$relay_id" ]; then
     app_health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$app_id")"
     relay_health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$relay_id")"

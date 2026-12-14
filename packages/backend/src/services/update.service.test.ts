@@ -31,6 +31,7 @@ import {
   relayRecreateStopTimeoutSeconds,
   selectLatestOpfieldRelease,
   selectLatestRelayRelease,
+  UPDATE_TARGET_STARTED_MARKER,
   UpdateService,
 } from './update.service.js';
 
@@ -928,6 +929,7 @@ echo "docker $*" >> "$FAKE_LOG"
 case "$*" in
   *working_dir*) echo "$FAKE_COMPOSE_DIR" ;;
   *Networks*) echo 1 ;;
+  *State.Running*) echo true ;;
   inspect*) echo healthy ;;
   port*) echo 0.0.0.0:9443 ;;
 esac
@@ -1006,6 +1008,8 @@ echo "/dev/fake 999999999 1 $FAKE_FREE_KB 1% /"
     expect(run.at('DROP DATABASE')).toBe(-1);
     expect(run.at('pg_restore --create')).toBe(-1);
     expect(existsSync(run.dump)).toBe(false);
+    // The release rolled back to tells a target that ran from one that never did by this line.
+    expect(run.stdout).toContain(UPDATE_TARGET_STARTED_MARKER);
   });
 
   it('stops the update before replacing the app when the snapshot does not fit on the disk', async () => {
@@ -1019,6 +1023,7 @@ echo "/dev/fake 999999999 1 $FAKE_FREE_KB 1% /"
     // Nothing migrated: the rollback only brings the previous app back.
     expect(run.at('DROP DATABASE')).toBe(-1);
     expect(run.calls).toContain('compose up -d --no-deps app');
+    expect(run.stdout).not.toContain(UPDATE_TARGET_STARTED_MARKER);
   });
 
   it.each(['fail', 'empty'] as const)('stops the update before replacing the app when the dump is %s', async (dump) => {
@@ -1258,10 +1263,14 @@ describe('UpdateService interrupted updates', () => {
     return { db, tx, writes };
   }
 
-  function serviceWith(db: unknown, appVersion = 'v2.4.2') {
+  function serviceWith(db: unknown, appVersion = 'v2.4.2', sidecarLogs?: string) {
+    const dockerService = makeDockerService() as ReturnType<typeof makeDockerService> & {
+      getContainerLogs?: ReturnType<typeof vi.fn>;
+    };
+    if (sidecarLogs !== undefined) dockerService.getContainerLogs = vi.fn().mockResolvedValue(sidecarLogs);
     const service = new UpdateService(
       db as never,
-      makeDockerService() as never,
+      dockerService as never,
       {
         APP_VERSION: appVersion,
         RELEASES_API_URL: `${LEGACY_THESQLABS_UPDATES_BASE_URL}/releases`,
@@ -1425,6 +1434,26 @@ describe('UpdateService interrupted updates', () => {
     ]);
     expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ action: 'system.update.failed' }));
     expect(db.delete).not.toHaveBeenCalled();
+  });
+
+  it('reports a target that started when only the sidecar log, not the restored database, records its start', async () => {
+    const { db } = scriptedDb([[{ key: LEGACY_UPDATE_ATTEMPT_KEY, value: attempt }], []]);
+    const { service } = serviceWith(db, 'v2.4.2', `pulling\n${UPDATE_TARGET_STARTED_MARKER}\nrolling back\n`);
+
+    await service.recoverInterruptedUpdates();
+
+    const operation = (service as unknown as { opfieldUpdateOperation: { error: string } }).opfieldUpdateOperation;
+    expect(operation.error).toContain('started but did not become healthy');
+  });
+
+  it('reports a target that did not start when the sidecar log has no start', async () => {
+    const { db } = scriptedDb([[{ key: LEGACY_UPDATE_ATTEMPT_KEY, value: attempt }], []]);
+    const { service } = serviceWith(db, 'v2.4.2', 'pulling\nrolling back\n');
+
+    await service.recoverInterruptedUpdates();
+
+    const operation = (service as unknown as { opfieldUpdateOperation: { error: string } }).opfieldUpdateOperation;
+    expect(operation.error).toContain('did not start');
   });
 
   it('stops reporting an old failure after a day', async () => {
