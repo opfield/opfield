@@ -61,6 +61,11 @@ export interface SessionData {
   mfaSatisfiedAt?: number;
   mfaGraceExpiresAt?: number;
   expiresAt: number;
+  /**
+   * A session copied from the key of an earlier release while an update may still roll back: that key stays for the
+   * earlier release, and this sealed reference to its cookie value lets an end of the session end the old copy too.
+   */
+  legacySessionRef?: string;
 }
 
 export interface PublicSession {

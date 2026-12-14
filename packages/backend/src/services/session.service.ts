@@ -17,6 +17,7 @@ import {
 } from './session-keys.js';
 
 const USER_SESSIONS_PREFIX = 'user_sessions:';
+const LEGACY_KEYS_CHECK_INTERVAL_MS = 60_000;
 
 /** When a session created at `createdAt` must end under the absolute lifetime setting (null: no such limit). */
 function absoluteDeadline(createdAt: number, absoluteLifetimeSeconds: number | null): number {
@@ -41,10 +42,51 @@ function withoutLegacyIdpTokens(session: SessionData): SessionData {
  * Sessions in the key-value store. Callers name a session by its cookie value; the store and the per-user sets
  * know it only by its handle (see `session-keys.ts`). A session stored by an earlier release under its cookie value
  * is moved to its handle the first time it is read, by the boot sweep, or when a per-user set that lists it is read.
+ * While an update may still roll back (keepLegacySessionKeysUntil), it is copied instead: the earlier release finds
+ * its key and set member again after a rollback, and they go once the update has settled.
  */
 @injectable()
 export class SessionService {
+  private legacyKeysKept = false;
+  private legacyKeysTimer: ReturnType<typeof setInterval> | null = null;
+
   constructor(private readonly cache: CacheService) {}
+
+  /**
+   * Keeps the keys of sessions an earlier release stored (copying them to their handles) until `settled` answers
+   * true, checked every minute; then the copies left behind are removed. An update that rolls back runs the earlier
+   * release again, which reads only those keys: its users stay signed in.
+   */
+  keepLegacySessionKeysUntil(
+    settled: () => Promise<boolean>,
+    intervalMs: number = LEGACY_KEYS_CHECK_INTERVAL_MS
+  ): void {
+    this.legacyKeysKept = true;
+    if (this.legacyKeysTimer) clearInterval(this.legacyKeysTimer);
+    let checking = false;
+    const check = async () => {
+      if (checking || !this.legacyKeysKept) return;
+      checking = true;
+      try {
+        if (!(await settled())) return;
+        this.legacyKeysKept = false;
+        if (this.legacyKeysTimer) clearInterval(this.legacyKeysTimer);
+        this.legacyKeysTimer = null;
+        await this.migrateLegacySessions();
+      } catch {
+        // Checked again at the next interval; the keys stay meanwhile.
+      } finally {
+        checking = false;
+      }
+    };
+    this.legacyKeysTimer = setInterval(() => void check(), intervalMs);
+    this.legacyKeysTimer.unref?.();
+  }
+
+  /** Whether sessions of an earlier release are copied (the update may still roll back) rather than moved. */
+  keepsLegacySessionKeys(): boolean {
+    return this.legacyKeysKept;
+  }
 
   async createSession(
     user: User,
@@ -155,8 +197,9 @@ export class SessionService {
   }
 
   /**
-   * Moves every session an earlier release stored under its cookie value to its handle. Run once at start; a
-   * session missed here (written by an older app still running during the update) moves when it is next read.
+   * Moves (or, while the update may roll back, copies) every session an earlier release stored under its cookie
+   * value to its handle. Run at start and once the update has settled; a session missed here (written by an older
+   * app still running during the update) moves when it is next read.
    */
   async migrateLegacySessions(): Promise<number> {
     const keys = await this.cache.scanKeys(`${LEGACY_SESSION_PREFIX}*`);
@@ -250,6 +293,7 @@ export class SessionService {
 
     for (const member of members) {
       if (isSessionHandle(member)) {
+        await this.deleteLegacyCopy(await this.cache.get<SessionData>(sessionKeyForHandle(member)));
         await this.cache.delete(sessionKeyForHandle(member));
       } else {
         await this.cache.delete(legacySessionKey(member));
@@ -380,18 +424,49 @@ export class SessionService {
       if (legacySessionId) await this.cache.srem(`${USER_SESSIONS_PREFIX}${session.userId}`, legacySessionId);
     }
 
+    await this.deleteLegacyCopy(session);
     await this.cache.delete(key);
     if (legacySessionId) await this.cache.delete(legacySessionKey(legacySessionId));
   }
 
+  /** Ends the record an earlier release keeps for a session copied from it, so a rollback does not bring it back. */
+  private async deleteLegacyCopy(session: SessionData | null): Promise<void> {
+    if (!session?.legacySessionRef) return;
+    const sessionId = openSessionReference(session.legacySessionRef);
+    if (!sessionId || sessionId === session.legacySessionRef) return;
+    await this.cache.delete(legacySessionKey(sessionId));
+    if (session.userId) await this.cache.srem(`${USER_SESSIONS_PREFIX}${session.userId}`, sessionId);
+  }
+
   /**
    * Moves a session stored under its cookie value to its handle (an atomic rename that keeps the expiry) and lists
-   * the handle in its user's set in place of the cookie value. False when there is no such record.
+   * the handle in its user's set in place of the cookie value. While the update may roll back, the record and the set
+   * member stay and the handle gets a copy that refers to them. A record already copied is removed in favour of its
+   * copy, which may have changed since. False when there is no such record.
    */
   private async moveLegacySession(sessionId: string): Promise<boolean> {
     const handle = sessionHandle(sessionId);
-    if (!(await this.cache.rename(legacySessionKey(sessionId), sessionKeyForHandle(handle)))) return false;
-    const session = await this.cache.get<SessionData>(sessionKeyForHandle(handle));
+    const legacyKey = legacySessionKey(sessionId);
+    const target = sessionKeyForHandle(handle);
+    const keep = this.legacyKeysKept;
+    let session: SessionData | null;
+    if (keep) {
+      const legacy = await this.cache.get<SessionData>(legacyKey);
+      if (!legacy) return false;
+      const ttl = await this.cache.ttl(legacyKey);
+      if (ttl === -2) return false;
+      session = { ...withoutLegacyIdpTokens(legacy), legacySessionRef: sealSessionReference(sessionId) };
+      const ttlSeconds = ttl > 0 ? ttl : remainingSeconds(legacy.expiresAt);
+      if (!(await this.cache.setIfAbsent(target, session, ttlSeconds))) {
+        session = await this.cache.get<SessionData>(target);
+      }
+    } else if (await this.cache.exists(target)) {
+      session = await this.cache.get<SessionData>(target);
+      await this.cache.delete(legacyKey);
+    } else {
+      if (!(await this.cache.rename(legacyKey, target))) return false;
+      session = await this.cache.get<SessionData>(target);
+    }
     if (session?.userId && session.purpose !== 'impersonation') {
       const setKey = `${USER_SESSIONS_PREFIX}${session.userId}`;
       await this.cache.sadd(setKey, handle);
@@ -400,7 +475,7 @@ export class SessionService {
         await this.cache.expire(setKey, getEnvironmentSettingsSnapshot().sessions.expirySeconds + 86400);
       }
     }
-    if (session?.userId) await this.cache.srem(`${USER_SESSIONS_PREFIX}${session.userId}`, sessionId);
+    if (session?.userId && !keep) await this.cache.srem(`${USER_SESSIONS_PREFIX}${session.userId}`, sessionId);
     return true;
   }
 
@@ -413,9 +488,10 @@ export class SessionService {
         handles.push(member);
         continue;
       }
-      await this.moveLegacySession(member);
-      // A cookie value whose record is gone (expired) is no longer listed.
-      await this.cache.srem(`${USER_SESSIONS_PREFIX}${userId}`, member);
+      const moved = await this.moveLegacySession(member);
+      // A cookie value whose record is gone (expired) is no longer listed; while the update may roll back, one with
+      // a record stays listed for the earlier release.
+      if (!moved || !this.legacyKeysKept) await this.cache.srem(`${USER_SESSIONS_PREFIX}${userId}`, member);
       handles.push(sessionHandle(member));
     }
     return [...new Set(handles)];

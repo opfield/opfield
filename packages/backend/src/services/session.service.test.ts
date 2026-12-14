@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { container } from '@/container.js';
 import {
   DEFAULT_ENVIRONMENT_SETTINGS,
@@ -32,6 +32,16 @@ class MemoryCache {
     if (ttlSeconds) this.ttls.set(key, ttlSeconds);
   }
 
+  async setIfAbsent(key: string, value: unknown, ttlSeconds: number): Promise<boolean> {
+    if (this.values.has(key)) return false;
+    await this.set(key, value, ttlSeconds);
+    return true;
+  }
+
+  async exists(key: string): Promise<boolean> {
+    return this.values.has(key);
+  }
+
   async setIfExists(key: string, value: unknown, ttlSeconds?: number): Promise<boolean> {
     if (!this.values.has(key)) return false;
     await this.set(key, value, ttlSeconds);
@@ -57,6 +67,7 @@ class MemoryCache {
   async expire(): Promise<void> {}
 
   async ttl(key: string): Promise<number> {
+    if (!this.values.has(key) && !this.sets.has(key)) return -2;
     return this.ttls.get(key) ?? -1;
   }
 
@@ -68,6 +79,7 @@ class MemoryCache {
 
   async delete(key: string): Promise<void> {
     this.values.delete(key);
+    this.ttls.delete(key);
     this.sets.delete(key);
   }
 
@@ -488,5 +500,113 @@ describe('SessionService storage keys', () => {
     });
 
     expect(original).toBeNull();
+  });
+});
+
+describe('SessionService while an update may still roll back', () => {
+  const user = { id: 'user-1' } as User;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function legacySession(overrides: Partial<SessionData> = {}): SessionData {
+    return {
+      userId: user.id,
+      user,
+      publicId: 'public-1',
+      purpose: 'user',
+      createdAt: Date.now() - 60_000,
+      expiresAt: Date.now() + 600_000,
+      ...overrides,
+    };
+  }
+
+  function seed(cache: MemoryCache, cookie: string, overrides: Partial<SessionData> = {}) {
+    cache.values.set(`session:${cookie}`, legacySession(overrides));
+    cache.ttls.set(`session:${cookie}`, 600);
+    const members = cache.sets.get('user_sessions:user-1') ?? new Set<string>();
+    members.add(cookie);
+    cache.sets.set('user_sessions:user-1', members);
+  }
+
+  it('keeps the earlier release key and set member, and removes them once the update has settled', async () => {
+    vi.useFakeTimers();
+    const cache = new MemoryCache();
+    const service = new SessionService(cache as never);
+    let settled = false;
+    service.keepLegacySessionKeysUntil(async () => settled);
+    seed(cache, 'old-cookie');
+
+    await expect(service.getSession('old-cookie')).resolves.toMatchObject({ userId: user.id });
+    await service.updateSession('old-cookie', { lastSeenAt: 42 });
+
+    // The earlier release, run again by a rollback, still finds the session where it stored it.
+    expect(cache.values.get('session:old-cookie')).toMatchObject({ userId: user.id });
+    expect(cache.sets.get('user_sessions:user-1')).toEqual(new Set(['old-cookie', sessionHandle('old-cookie')]));
+    expect(cache.values.get(key('old-cookie'))).toMatchObject({ userId: user.id, lastSeenAt: 42 });
+    expect(cache.ttls.get(key('old-cookie'))).toBe(600);
+    await expect(service.getUserSessions(user.id)).resolves.toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(service.keepsLegacySessionKeys()).toBe(true);
+    expect(cache.values.has('session:old-cookie')).toBe(true);
+
+    settled = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(service.keepsLegacySessionKeys()).toBe(false);
+    expect(cache.values.has('session:old-cookie')).toBe(false);
+    expect(cache.sets.get('user_sessions:user-1')).toEqual(new Set([sessionHandle('old-cookie')]));
+    // The copy, changed since, is the one that stays.
+    await expect(service.getSession('old-cookie')).resolves.toMatchObject({ userId: user.id, lastSeenAt: 42 });
+  });
+
+  it('copies every session of the earlier release at start without removing the originals', async () => {
+    const cache = new MemoryCache();
+    const service = new SessionService(cache as never);
+    service.keepLegacySessionKeysUntil(async () => false);
+    seed(cache, 'a');
+    seed(cache, 'b', { publicId: 'public-2' });
+
+    await expect(service.migrateLegacySessions()).resolves.toBe(2);
+
+    expect([...cache.values.keys()].sort()).toEqual(['session:a', 'session:b', key('a'), key('b')].sort());
+    await expect(service.getUserSessions(user.id)).resolves.toHaveLength(2);
+    // Read again: nothing is copied twice.
+    await expect(service.migrateLegacySessions()).resolves.toBe(2);
+    expect(cache.values.size).toBe(4);
+  });
+
+  it('ends the earlier release copy when a copied session is revoked, so neither release brings it back', async () => {
+    const cache = new MemoryCache();
+    const service = new SessionService(cache as never);
+    service.keepLegacySessionKeysUntil(async () => false);
+    seed(cache, 'current');
+    seed(cache, 'other', { publicId: 'public-2' });
+    await service.getUserSessions(user.id);
+
+    await expect(service.revokeUserSessionByPublicId(user.id, 'public-2')).resolves.toBe(true);
+
+    expect(cache.values.has('session:other')).toBe(false);
+    expect(cache.values.has(key('other'))).toBe(false);
+    expect(cache.sets.get('user_sessions:user-1')?.has('other')).toBe(false);
+    await expect(service.getSession('other')).resolves.toBeNull();
+    await expect(service.getSession('current')).resolves.toMatchObject({ userId: user.id });
+  });
+
+  it('ends the earlier release copies when every session of a user is revoked', async () => {
+    const cache = new MemoryCache();
+    const service = new SessionService(cache as never);
+    service.keepLegacySessionKeysUntil(async () => false);
+    seed(cache, 'one');
+    await service.getSession('one');
+    // A set that lists only the handle, as after an earlier listing.
+    cache.sets.set('user_sessions:user-1', new Set([sessionHandle('one')]));
+
+    await service.destroyAllUserSessions(user.id);
+
+    expect(cache.values.has('session:one')).toBe(false);
+    await expect(service.getSession('one')).resolves.toBeNull();
   });
 });

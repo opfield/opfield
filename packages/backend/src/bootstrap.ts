@@ -397,7 +397,11 @@ export async function initializeContainer(): Promise<void> {
 
   const sessionService = new SessionService(cacheService);
   container.registerInstance(SessionService, sessionService);
-  // Sessions of earlier releases move to their new keys; one not moved yet moves when it is first read.
+  // Sessions of earlier releases move to their new keys; one not moved yet moves when it is first read. Until the
+  // update has settled they are copied, so a rollback to the earlier release keeps its users signed in.
+  sessionService.keepLegacySessionKeysUntil(
+    async () => container.isRegistered(UpdateService) && !(await container.resolve(UpdateService).updateUnderWay())
+  );
   void sessionService
     .migrateLegacySessions()
     .catch((error) => logger.warn('Could not move the sessions of the previous release', { error }));
