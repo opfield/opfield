@@ -1875,7 +1875,7 @@ describe('identity-trust settings require admin:system', () => {
   it('flags a changed logging backend and allows it resubmitted unchanged', async () => {
     const withLogging = { ...current, logging: async () => currentLogging };
     for (const logging of [
-      { mode: 'external' as const, url: 'https://logs.attacker.example/' },
+      { mode: 'external' as const, url: 'https://logs.elsewhere.example/' },
       { mode: 'external' as const, password: 'secret' },
       { mode: 'disabled' as const },
       { mode: 'external' as const, requestTimeoutMs: 60_000 },
