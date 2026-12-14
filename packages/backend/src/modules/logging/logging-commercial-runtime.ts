@@ -8,6 +8,7 @@ import { LoggingRateLimitService } from './logging-rate-limit.service.js';
 import { LoggingRuntimeService } from './logging-runtime.service.js';
 import { LoggingSchemaService } from './logging-schema.service.js';
 import { LoggingSearchService } from './logging-search.service.js';
+import { loggingDestinationLookup } from './logging-settings.service.js';
 import { LoggingTokenService } from './logging-token.service.js';
 import { LoggingValidationService } from './logging-validation.service.js';
 
@@ -87,5 +88,7 @@ export const loggingCommercialRuntime = {
   loggerLocalClickHouse,
   loggerLoggingMaintenance,
   loggerLoggingRateLimit,
+  /** Socket lookup for the logging ClickHouse connections (outbound destination policy for an operator's address). */
+  loggingDestinationLookup,
   apps: appsHostRuntime,
 };

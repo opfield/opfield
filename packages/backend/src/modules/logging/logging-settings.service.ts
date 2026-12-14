@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { LookupFunction } from 'node:net';
 import { eq } from 'drizzle-orm';
 import type { DrizzleClient } from '@/db/client.js';
 import { settings } from '@/db/schema/index.js';
@@ -12,6 +13,7 @@ import {
   checkConfiguredOutboundDestination,
   checkOutboundDestinationUrl,
   type OutboundDestinationCheck,
+  outboundPolicyLookup,
 } from '@/modules/settings/outbound-destination.js';
 import type { CryptoService } from '@/services/crypto.service.js';
 import { validateClickHouseIdentifier } from './logging-query-builder.js';
@@ -281,6 +283,21 @@ function parseUrlOrNull(value: string | undefined): URL | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The socket lookup for connections to the logging ClickHouse at `url`. A ClickHouse the operator configured resolves
+ * under the outbound destination policy it was saved under, once per connection, and the connection goes only to the
+ * addresses that check allowed. Opfield's own local ClickHouse is on its own network by design and resolves as before
+ * (undefined).
+ */
+export function loggingDestinationLookup(
+  url: string,
+  check: (host: string) => Promise<OutboundDestinationCheck> = checkConfiguredOutboundDestination
+): LookupFunction | undefined {
+  const hostname = parseUrlOrNull(url)?.hostname;
+  if (hostname && isLocalClickHouseHost(hostname)) return undefined;
+  return outboundPolicyLookup(check);
 }
 
 function isLocalClickHouseHost(hostname: string): boolean {

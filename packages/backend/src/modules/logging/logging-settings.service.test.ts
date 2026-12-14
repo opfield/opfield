@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '@/config/env.js';
 import { LEGACY_INSTALL_DIR_NAME, LEGACY_LOGS_DATABASE } from '@/lib/legacy-compat.js';
-import { checkOutboundDestination, type OutboundDestinationCheck } from '@/modules/settings/outbound-destination.js';
-import { LoggingSettingsService } from './logging-settings.service.js';
+import {
+  checkOutboundDestination,
+  evaluateDestinationAddresses,
+  OUTBOUND_DESTINATION_BLOCKED_CODE,
+  type OutboundDestinationCheck,
+} from '@/modules/settings/outbound-destination.js';
+import { LoggingSettingsService, loggingDestinationLookup } from './logging-settings.service.js';
 
 const controlPlaneEnv = {
   DATABASE_URL: 'postgres://opfield:secret@postgres:5432/opfield',
@@ -135,5 +140,44 @@ describe('logging backend destination', () => {
     ).resolves.toBe(true);
     expect(check).not.toHaveBeenCalled();
     await expect(service.getRuntimeConfig()).resolves.toMatchObject({ requestTimeoutMs: 120_000 });
+  });
+});
+
+/** What a socket would get from the lookup for `host`. */
+function lookupAddress(lookup: NonNullable<ReturnType<typeof loggingDestinationLookup>>, host: string) {
+  return new Promise<{ error: NodeJS.ErrnoException | null; address: string }>((resolve) => {
+    lookup(host, {}, (error, address) => resolve({ error, address: String(address) }));
+  });
+}
+
+/** The policy decision for `host` when its name answers `address` at connection time. */
+function resolvesTo(address: string) {
+  return vi.fn(async (host: string) => evaluateDestinationAddresses(host, [address], new Set(), new Set()));
+}
+
+describe('logging backend connections', () => {
+  it('refuses to connect when the operator address resolves to a refused network at connection time', async () => {
+    const lookup = loggingDestinationLookup('https://clickhouse.example.com:8443/', resolvesTo('169.254.169.254'));
+    expect(lookup).toBeDefined();
+
+    const result = await lookupAddress(lookup!, 'clickhouse.example.com');
+
+    expect(result.error?.code).toBe(OUTBOUND_DESTINATION_BLOCKED_CODE);
+  });
+
+  it('connects an allowed operator address to the address the policy checked', async () => {
+    const lookup = loggingDestinationLookup('http://clickhouse.example.com:8123/', resolvesTo('192.0.2.20'));
+
+    const result = await lookupAddress(lookup!, 'clickhouse.example.com');
+
+    expect(result).toEqual({ error: null, address: '192.0.2.20' });
+  });
+
+  it('leaves the bundled local ClickHouse to the default resolver', () => {
+    const check = resolvesTo('169.254.169.254');
+    for (const url of ['http://opfield-clickhouse:8123/', 'http://clickhouse:8123/']) {
+      expect(loggingDestinationLookup(url, check)).toBeUndefined();
+    }
+    expect(check).not.toHaveBeenCalled();
   });
 });
