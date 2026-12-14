@@ -1616,7 +1616,9 @@ services:
     restart: unless-stopped
     labels:
       net.opfield.managed-service: redis
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+    # A memory ceiling without eviction: when it is reached Redis refuses new writes and keeps every key, so sessions,
+    # rate-limit counters and sign-in throttles are never evicted to make room. REDIS_MAXMEMORY in .env changes it.
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD} --maxmemory ${REDIS_MAXMEMORY:-1gb} --maxmemory-policy noeviction
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
     volumes:
