@@ -33,7 +33,11 @@ function relayArtifact(): TrustedRelayUpdateArtifact {
   };
 }
 
-/** A Relay Pool run on one connected remote relay whose supervisor answers its update command. */
+/**
+ * A Relay Pool run on one connected remote relay whose supervisor answers its update command. Opfield does not know the
+ * relay's release (it has not reported one yet), so the command goes out and the protected relay refuses it itself; a
+ * relay known to run a newer release gets no command at all.
+ */
 function poolWithProtectedRelay() {
   const state = { run: 'updating', terminalError: null as string | null };
   const step = { id: 'step-remote', relayInstanceId: 'remote', state: 'pending', sequence: 0, error: null as unknown };
@@ -43,7 +47,7 @@ function poolWithProtectedRelay() {
     poolId: 'system',
     nodeId: 'relay-node',
     state: 'ready',
-    buildVersion: 'v2.4.4',
+    buildVersion: null as string | null,
     manualDrainStartedAt: null,
     health: { activeTunnels: 0, admissionState: 'draining' },
   };

@@ -1879,6 +1879,20 @@ true`,
           currentStepId = null;
           continue;
         }
+        // A member already on a newer release than the target (the pool updates step by step, and a relay node may be
+        // installed with a newer release) is not moved back: it gets no command, and a later step or the update of the
+        // relays behind the pool brings the others to it.
+        if (instance.buildVersion && isNewerVersion(instance.buildVersion, normalizeVersionTag(targetVersion))) {
+          await this.updatePoolStep(
+            step.id,
+            'ready',
+            true,
+            undefined,
+            `The relay runs ${instance.buildVersion}, already newer than ${normalizeVersionTag(targetVersion)}; it keeps its release.`
+          );
+          currentStepId = null;
+          continue;
+        }
         // A member that is not connected (its host is down) does not hold the pool's update: it is skipped and
         // updated by the next run once it reconnects. Nothing of it can be drained or verified meanwhile.
         if (runtime.isRelayConnected && !runtime.isRelayConnected(instance.nodeId)) {

@@ -1673,12 +1673,13 @@ describe('UpdateService interrupted updates', () => {
     await vi.waitFor(() => expect(runtime.drainInstance).toHaveBeenCalledWith('remote-1', 'admin-1', false));
   });
 
-  function rolloutHarness(options: { manualDrainStartedAt?: Date | null } = {}) {
+  function rolloutHarness(options: { manualDrainStartedAt?: Date | null; buildVersion?: string } = {}) {
     const remote = {
       id: 'remote-1',
       kind: 'remote',
       nodeId: 'node-1',
       displayName: 'relay-1',
+      buildVersion: options.buildVersion ?? null,
       manualDrainStartedAt: options.manualDrainStartedAt ?? null,
       state: 'draining',
       health: { admissionState: 'draining' },
@@ -1964,6 +1965,44 @@ describe('UpdateService interrupted updates', () => {
     expect(runtime.dispatchWorkerUpdate).toHaveBeenCalledTimes(1);
     expect(runtime.drainInstance).toHaveBeenLastCalledWith('remote-1', 'admin-1', false);
     expect(internals.updatePoolStep).toHaveBeenCalledWith('step-remote', 'ready', true);
+  });
+
+  // The pool updates step by step (the newest patch of its line, then the next line): a relay already on a newer
+  // release than the step's target is not moved back, and the run goes on.
+  it('leaves a relay already newer than the target without a command and completes the run', async () => {
+    const { service, runtime } = rolloutHarness({ buildVersion: 'v2.4.4' });
+    const internals = service as unknown as Record<string, (...args: any[]) => any>;
+    vi.spyOn(internals, 'isRemoteRelayAt').mockResolvedValue(false);
+    vi.spyOn(internals, 'promoteRelayConnectorImages').mockResolvedValue(undefined);
+
+    await service.performRelayUpdate('v2.4.3', {} as never, 'admin-1');
+
+    expect(runtime.drainInstance).not.toHaveBeenCalled();
+    expect(runtime.prepareSupervisorUpdate).not.toHaveBeenCalled();
+    expect(runtime.dispatchSupervisorUpdate).not.toHaveBeenCalled();
+    expect(runtime.dispatchWorkerUpdate).not.toHaveBeenCalled();
+    expect(internals.updatePoolStep).toHaveBeenCalledWith(
+      'step-1',
+      'ready',
+      true,
+      undefined,
+      'The relay runs v2.4.4, already newer than v2.4.3; it keeps its release.'
+    );
+    expect(internals.promoteRelayConnectorImages).toHaveBeenCalledOnce();
+  });
+
+  it('still updates a relay on an older release than the target', async () => {
+    const { service, runtime, verify } = rolloutHarness({ buildVersion: 'v2.4.2' });
+    verify.mockResolvedValue(undefined);
+    const internals = service as unknown as Record<string, (...args: any[]) => any>;
+    vi.spyOn(internals, 'isRemoteRelayAt').mockResolvedValue(false);
+    vi.spyOn(internals, 'promoteRelayConnectorImages').mockResolvedValue(undefined);
+
+    await service.performRelayUpdate('v2.4.3', {} as never, 'admin-1');
+
+    expect(runtime.dispatchSupervisorUpdate).toHaveBeenCalledTimes(1);
+    expect(runtime.dispatchWorkerUpdate).toHaveBeenCalledTimes(1);
+    expect(runtime.drainInstance).toHaveBeenLastCalledWith('remote-1', 'admin-1', false);
   });
 
   it('still resumes the drained relay when recording the failure fails', async () => {
