@@ -54,6 +54,7 @@ import {
   resolveHostArtifactPath as resolveSafeHostArtifactPath,
 } from './artifact-path.js';
 import { readResponseBodyCapped } from './network.js';
+import { FinishedProcessOutputs, PROCESS_OUTPUT_UNAVAILABLE, readSandboxOutput } from './process-output.js';
 import {
   enforceWorkspaceQuotas,
   evaluateWorkspaceAdmission,
@@ -120,6 +121,9 @@ const WORKSPACE_HOST_ROOT =
     : path.join(os.tmpdir(), 'opfield-sandbox-workspaces'));
 
 const docker = new DockerService(DOCKER_SOCKET, '');
+const WORKSPACE_QUOTA_STOPPED_NOTE = '[sandbox] stopped: the workspace passed its size reservation or file count limit';
+/** Sandboxes the quota watch stopped, so their result can say why. */
+const workspaceQuotaStopped = new Set<string>();
 const runningTimeouts = new Map<string, NodeJS.Timeout>();
 const imageEnsurePromises = new Map<string, Promise<string>>();
 const workspaceDirs = new Map<string, string>();
@@ -369,7 +373,47 @@ async function allowSandboxFileHandleAccess(file: fs.FileHandle): Promise<void> 
   }
 }
 
+/** Outputs of removed sandboxes, until Opfield records them (see FinishedProcessOutputs). */
+const finishedOutputs = new FinishedProcessOutputs();
+
+async function containerExists(containerId: string): Promise<boolean> {
+  try {
+    await docker.inspectContainer(containerId);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && /Docker inspect failed \(404\)/.test(error.message)) return false;
+    throw error;
+  }
+}
+
+/** Keeps what a sandbox wrote before its container is removed; nothing when the container is gone already. */
+async function keepFinishedOutput(containerId: string): Promise<void> {
+  try {
+    const logs = await docker.getContainerLogs(containerId);
+    if (!(await containerExists(containerId))) return;
+    const stopped = workspaceQuotaStopped.has(containerId);
+    finishedOutputs.set(containerId, {
+      output: truncateOutput(logs + (stopped ? `\n${WORKSPACE_QUOTA_STOPPED_NOTE}\n` : '')),
+      workspaceQuotaStopped: stopped,
+    });
+  } catch (error) {
+    logger.debug('The output of a removed sandbox could not be kept', { containerId, error });
+  }
+}
+
+/** A sandbox's output (see readSandboxOutput); null when its container and the kept output are gone. */
+function sandboxOutput(containerId: string, tail?: number): Promise<string | null> {
+  return readSandboxOutput({
+    containerId,
+    tail,
+    finished: finishedOutputs,
+    logs: (id, lines) => docker.getContainerLogs(id, lines === undefined ? {} : { tail: lines }),
+    exists: containerExists,
+  });
+}
+
 async function removeContainerAndWorkspace(containerId: string): Promise<boolean> {
+  await keepFinishedOutput(containerId);
   let workspaceDir = workspaceDirs.get(containerId);
   if (!workspaceDir) {
     const inspect = (await docker.inspectContainer(containerId).catch(() => null)) as any;
@@ -588,9 +632,6 @@ async function containerConfig(
   }
 }
 
-const WORKSPACE_QUOTA_STOPPED_NOTE = '[sandbox] stopped: the workspace passed its size reservation or file count limit';
-/** Sandboxes the quota watch stopped, so their result can say why. */
-const workspaceQuotaStopped = new Set<string>();
 let workspaceQuotaSweepRunning = false;
 const workspaceMeasureSchedule = new WorkspaceMeasureSchedule();
 
@@ -712,6 +753,7 @@ async function executeScript(params: SandboxRunnerExecuteScriptParams): Promise<
       outputBytes: Buffer.byteLength(output),
       timedOut,
       workspaceUsageBytes,
+      ...(workspaceQuotaStopped.has(containerId) ? { workspaceQuotaStopped: true } : {}),
     };
   } finally {
     clearKill(containerId);
@@ -1029,7 +1071,11 @@ async function sendArtifact(params: SandboxRunnerSendArtifactParams): Promise<Sa
 }
 
 async function readProcessOutput(params: SandboxRunnerReadOutputParams): Promise<SandboxRunnerReadOutputResult> {
-  const output = truncateOutput(await docker.getContainerLogs(params.processId, { tail: params.tail ?? 200 }));
+  const read = await sandboxOutput(params.processId, params.all === true ? undefined : (params.tail ?? 200));
+  if (read === null) throw new Error(PROCESS_OUTPUT_UNAVAILABLE);
+  // A container the workspace watch stopped and that is not removed yet: its log does not say why it ended.
+  const note = workspaceQuotaStopped.has(params.processId) ? `\n${WORKSPACE_QUOTA_STOPPED_NOTE}\n` : '';
+  const output = truncateOutput(read + note);
   return {
     processId: params.processId,
     output,
@@ -1039,13 +1085,17 @@ async function readProcessOutput(params: SandboxRunnerReadOutputParams): Promise
 
 async function waitProcess(params: SandboxRunnerWaitProcessParams): Promise<SandboxRunnerWaitProcessResult> {
   const exitCode = await docker.waitContainer(params.processId, params.timeoutMs ?? 25 * 60 * 1000);
-  const output = truncateOutput(await docker.getContainerLogs(params.processId).catch(() => ''));
+  const output = truncateOutput((await sandboxOutput(params.processId).catch(() => null)) ?? '');
   const workspaceUsageBytes = await workspaceUsageForProcess(params.processId).catch(() => 0);
+  const stopped =
+    workspaceQuotaStopped.has(params.processId) ||
+    finishedOutputs.get(params.processId)?.workspaceQuotaStopped === true;
   return {
     processId: params.processId,
     exitCode,
     outputBytes: Buffer.byteLength(output),
     workspaceUsageBytes,
+    ...(stopped ? { workspaceQuotaStopped: true } : {}),
   };
 }
 

@@ -38,6 +38,7 @@ export class AISandboxJobsService {
     status: string;
     startedAt: Date | null;
     error: string | null;
+    output: string | null;
     requiredScopes: string[];
     expiresAt: Date | null;
     revocationReason: string | null;
@@ -78,6 +79,7 @@ export class AISandboxJobsService {
     stderrCursor: string | null;
     revocationReason: string | null;
     error: string | null;
+    output: string | null;
     createdAt: Date;
     startedAt: Date | null;
     finishedAt: Date | null;
@@ -107,6 +109,7 @@ export class AISandboxJobsService {
     stderrCursor: string | null;
     revocationReason: string | null;
     error: string | null;
+    output: string | null;
     createdAt: Date;
     startedAt: Date | null;
     finishedAt: Date | null;
@@ -173,6 +176,7 @@ export class AISandboxJobsService {
     stderrCursor: string | null;
     revocationReason: string | null;
     error: string | null;
+    output: string | null;
     createdAt: Date;
     startedAt: Date | null;
     finishedAt: Date | null;
@@ -189,6 +193,7 @@ export class AISandboxJobsService {
       error?: string | null;
       revocationReason?: string | null;
       outputBytes?: number;
+      output?: string;
       workspaceUsageBytes?: number;
     }
   ): Promise<{
@@ -212,6 +217,7 @@ export class AISandboxJobsService {
     stderrCursor: string | null;
     revocationReason: string | null;
     error: string | null;
+    output: string | null;
     createdAt: Date;
     startedAt: Date | null;
     finishedAt: Date | null;
@@ -228,6 +234,7 @@ export class AISandboxJobsService {
       error?: string | null;
       revocationReason?: string | null;
       outputBytes?: number;
+      output?: string;
       workspaceUsageBytes?: number;
     }
   ): Promise<{
@@ -251,6 +258,7 @@ export class AISandboxJobsService {
     stderrCursor: string | null;
     revocationReason: string | null;
     error: string | null;
+    output: string | null;
     createdAt: Date;
     startedAt: Date | null;
     finishedAt: Date | null;
@@ -283,6 +291,7 @@ export class AISandboxJobsService {
     stderrCursor: string | null;
     revocationReason: string | null;
     error: string | null;
+    output: string | null;
     createdAt: Date;
     startedAt: Date | null;
     finishedAt: Date | null;
@@ -313,6 +322,7 @@ export class AISandboxJobsService {
       stderrCursor: string | null;
       revocationReason: string | null;
       error: string | null;
+      output: string | null;
       createdAt: Date;
       startedAt: Date | null;
       finishedAt: Date | null;
@@ -347,6 +357,7 @@ export class AISandboxJobsService {
       stderrCursor: string | null;
       revocationReason: string | null;
       error: string | null;
+      output: string | null;
       createdAt: Date;
       startedAt: Date | null;
       finishedAt: Date | null;
@@ -379,6 +390,7 @@ export class AISandboxJobsService {
         stderrCursor: string | null;
         revocationReason: string | null;
         error: string | null;
+        output: string | null;
         createdAt: Date;
         startedAt: Date | null;
         finishedAt: Date | null;

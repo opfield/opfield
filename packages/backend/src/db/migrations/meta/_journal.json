@@ -2045,6 +2045,13 @@
       "when": 1794850622000,
       "tag": "0291_relay_stream_auth_trust_class",
       "breakpoints": true
+    },
+    {
+      "idx": 292,
+      "version": "7",
+      "when": 1794850682000,
+      "tag": "0292_sandbox_job_output",
+      "breakpoints": true
     }
   ]
 }
