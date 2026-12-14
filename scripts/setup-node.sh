@@ -3426,10 +3426,68 @@ verify_nginx_server_tokens() {
         die "Effective nginx server_tokens must be off"
 }
 
+# The log_format statements of an nginx.conf other than the daemon's own opfield_combined, as written (a statement may
+# span lines): the daemon's format under its pre-Opfield name, which route configs of a node not yet moved to the Opfield
+# names log with, and an operator's own. Comments and quoted semicolons do not end a statement.
+nginx_kept_log_formats() {
+    local conf="$1"
+    [[ -s "$conf" ]] || return 0
+    awk '
+        !capturing && !skipping && /^[[:space:]]*log_format[[:space:]]+[^[:space:];]+/ {
+            if ($2 == "opfield_combined") skipping = 1
+            else capturing = 1
+            quote = ""
+        }
+        capturing || skipping {
+            line = $0
+            if (capturing) print line
+            for (i = 1; i <= length(line); i++) {
+                c = substr(line, i, 1)
+                if (quote != "") {
+                    if (c == quote) quote = ""
+                } else if (c == "\047" || c == "\"") {
+                    quote = c
+                } else if (c == "#") {
+                    break
+                } else if (c == ";") {
+                    capturing = 0
+                    skipping = 0
+                    break
+                }
+            }
+        }
+    ' "$conf"
+}
+
+# Puts the kept log_format statements (a file of nginx_kept_log_formats output) in place of the marker line of the
+# managed nginx.conf, above its includes, and drops the marker.
+insert_kept_log_formats() {
+    local conf="$1" kept="$2" tmp_file
+    tmp_file=$(mktemp /tmp/nginx-conf-XXXXXX) || return 1
+    if ! awk -v kept="$kept" '
+        /^[[:space:]]*# __OPFIELD_KEPT_LOG_FORMATS__$/ {
+            while ((getline line < kept) > 0) print line
+            next
+        }
+        { print }
+    ' "$conf" > "$tmp_file"; then
+        rm -f "$tmp_file"
+        return 1
+    fi
+    cat "$tmp_file" > "$conf"
+    rm -f "$tmp_file"
+}
+
 configure_nginx_managed() {
+    local kept_log_formats
     log "Configuring nginx in managed mode..."
     # nginx.conf below includes the Opfield sites directory itself.
     remove_legacy_conf_d_sites_include
+    # Route configs log with the formats nginx.conf defines: the new one keeps them (a re-run, an update or a rollback
+    # of a node that already serves routes).
+    kept_log_formats=$(mktemp /tmp/nginx-log-formats-XXXXXX) || die "Could not create a temporary file"
+    nginx_kept_log_formats /etc/nginx/nginx.conf > "$kept_log_formats" ||
+        { rm -f "$kept_log_formats"; die "Could not read the log formats of /etc/nginx/nginx.conf"; }
     backup_nginx_config "/etc/nginx/nginx.conf"
     backup_nginx_config "/etc/nginx/conf.d/default.conf"
     backup_nginx_config "/etc/nginx/http.d/default.conf"
@@ -3445,6 +3503,12 @@ events {
 
 http {
     server_tokens off;
+    # Opfield daemon log format: route configs log with it, so it comes before the includes.
+    log_format opfield_combined '$remote_addr - $remote_user [$time_local] '
+    '"$request" $status $body_bytes_sent '
+    '"$http_referer" "$http_user_agent" '
+    '$upstream_response_time $request_time';
+    # __OPFIELD_KEPT_LOG_FORMATS__
     sendfile on;
     tcp_nopush on;
     tcp_nodelay on;
@@ -3472,6 +3536,9 @@ http {
 }
 EOF
     sed -i "s|__OPFIELD_SITES_DIR__|${NGINX_SITES_DIR}|g; s|__NGINX_PID_FILE__|$(nginx_service_pid_file)|g" /etc/nginx/nginx.conf
+    insert_kept_log_formats /etc/nginx/nginx.conf "$kept_log_formats" ||
+        { rm -f "$kept_log_formats"; die "Could not keep the log formats in /etc/nginx/nginx.conf"; }
+    rm -f "$kept_log_formats"
 
     cat > /etc/nginx/conf.d/default.conf << 'EOF'
 server {
