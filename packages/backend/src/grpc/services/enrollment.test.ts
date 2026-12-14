@@ -521,7 +521,10 @@ describe('Enroll token lookup', () => {
 
     expect(callback).toHaveBeenCalledTimes(1);
     expect(callback).toHaveBeenCalledWith({ code: 16, message: 'Invalid enrollment token' });
-    expect(deps.auditService.log).not.toHaveBeenCalled();
+    expect(deps.auditService.log).toHaveBeenCalledTimes(1);
+    expect(deps.auditService.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'node.enroll_failed', details: expect.objectContaining({ reason: 'token_consumed' }) })
+    );
   });
 
   it('rejects an expired enrollment token before issuing a certificate', async () => {
@@ -785,5 +788,61 @@ describe('Enroll requests per source address', () => {
     const limiter = new EnrollmentSourceLimiter();
     const results = Array.from({ length: 50 }, () => limiter.take('203.0.113.10', 0));
     expect(results.every(Boolean)).toBe(true);
+  });
+});
+
+describe('refused enrollments in the audit log', () => {
+  it('records an invalid token with its source and a bounded hostname, never the token', async () => {
+    const deps = makeDeps(makeEnrollDb([]));
+    const callback = vi.fn();
+    const token = 'gw_node_v2_bad_selector_secret';
+    const call = { ...makeEnrollCall(token), getPeer: () => 'ipv4:198.51.100.9:40000' } as any;
+    call.request.hostname = 'h'.repeat(10_000);
+    call.request.daemonType = 'd'.repeat(1_000);
+
+    await createEnrollmentHandlers(deps, new EnrollmentSourceLimiter()).Enroll(call, callback);
+
+    expect(callback.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ code: 16 }));
+    expect(deps.auditService.log).toHaveBeenCalledTimes(1);
+    const entry = deps.auditService.log.mock.calls[0][0];
+    expect(entry).toMatchObject({
+      userId: null,
+      action: 'node.enroll_failed',
+      resourceType: 'node',
+      details: { reason: 'invalid_token', source: '198.51.100.9' },
+    });
+    expect(entry.resourceId).toBeUndefined();
+    expect(entry.details.hostname.length).toBeLessThan(300);
+    expect(entry.details.daemonType).toHaveLength(64);
+    expect(JSON.stringify(entry)).not.toContain(token);
+  });
+
+  it('does not audit a request refused by the source limit, before its token is checked', async () => {
+    const deps = makeDeps(makeEnrollDb([]));
+    const limiter = new EnrollmentSourceLimiter(1, 0);
+    const handlers = createEnrollmentHandlers(deps, limiter);
+    const call = () => ({ ...makeEnrollCall('gw_node_v2_bad_selector_secret'), getPeer: () => '198.51.100.10:1' }) as any;
+
+    await handlers.Enroll(call(), vi.fn());
+    const refused = vi.fn();
+    await handlers.Enroll(call(), refused);
+
+    expect(refused.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ code: 8 }));
+    expect(deps.auditService.log).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers a refused enrollment even when the audit write fails', async () => {
+    const deps = makeDeps(makeEnrollDb([]));
+    deps.auditService.log = vi.fn(async () => {
+      throw new Error('audit unavailable');
+    });
+    const callback = vi.fn();
+
+    await createEnrollmentHandlers(deps, new EnrollmentSourceLimiter()).Enroll(
+      makeEnrollCall('gw_node_v2_bad_selector_secret'),
+      callback
+    );
+
+    expect(callback).toHaveBeenCalledWith({ code: 16, message: 'Invalid enrollment token' });
   });
 });

@@ -42,13 +42,63 @@ function relayHostTakenMessage(relayName: string | null): string {
   return `This host already has ${relayName ? `relay "${relayName}"` : 'a relay'} in the Relay Pool. Re-enroll that relay (Settings > Relay > Re-enroll) or remove it first.`;
 }
 
+type EnrollmentFailureReason =
+  | 'invalid_token'
+  | 'expired_token'
+  | 'token_consumed'
+  | 'daemon_type_mismatch'
+  | 'host_identity_invalid'
+  | 'host_identity_mismatch';
+
+/** The longest daemon type written to the audit log. */
+const ENROLLMENT_AUDIT_FIELD_MAX = 64;
+
+/**
+ * A refused enrollment in the audit log: the reason, the source address and what the daemon said about itself, each
+ * bounded. The token is never written. A failing audit write does not change the answer.
+ */
+async function auditEnrollmentFailure(
+  deps: GrpcServerDeps,
+  failure: { reason: EnrollmentFailureReason; source: string; request: EnrollRequest | undefined; nodeId?: string }
+): Promise<void> {
+  const daemonType = typeof failure.request?.daemonType === 'string' ? failure.request.daemonType : '';
+  try {
+    await deps.auditService.log({
+      userId: null,
+      action: 'node.enroll_failed',
+      resourceType: 'node',
+      ...(failure.nodeId ? { resourceId: failure.nodeId } : {}),
+      details: {
+        reason: failure.reason,
+        source: failure.source,
+        hostname: loggedHostname(failure.request?.hostname),
+        daemonType: daemonType.slice(0, ENROLLMENT_AUDIT_FIELD_MAX),
+      },
+    });
+  } catch (error) {
+    logger.warn('Could not audit a refused enrollment', {
+      reason: failure.reason,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export function createEnrollmentHandlers(deps: GrpcServerDeps, sourceLimiter = new EnrollmentSourceLimiter()) {
   return {
     async Enroll(call: ServerUnaryCall<EnrollRequest, EnrollResponse>, callback: sendUnaryData<EnrollResponse>) {
+      // Anonymous until the token is checked: each source gets a bounded rate before any database read.
+      const source = enrollmentSource(typeof call.getPeer === 'function' ? call.getPeer() : undefined);
+      // Audited only once the token was checked (a refusal by the source limit is not), never with the token.
+      const refuse = async (
+        error: { code: number; message: string },
+        reason: EnrollmentFailureReason,
+        nodeId?: string
+      ): Promise<void> => {
+        await auditEnrollmentFailure(deps, { reason, source, request: call.request, nodeId });
+        callback(error);
+      };
       try {
         const req = call.request;
-        // Anonymous until the token is checked: each source gets a bounded rate before any database read.
-        const source = enrollmentSource(typeof call.getPeer === 'function' ? call.getPeer() : undefined);
         if (!sourceLimiter.take(source)) {
           logger.debug('Enrollment refused: too many requests from this source', { source });
           callback({ code: 8, message: 'Too many enrollment requests from this address; try again in a minute' });
@@ -63,12 +113,12 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps, sourceLimiter = n
 
         if (matchedNode === 'expired') {
           logger.debug('Enrollment refused: expired token', { source, hostname: loggedHostname(req.hostname) });
-          callback({ code: 16, message: 'Enrollment token has expired; generate a new token for this node' });
+          await refuse({ code: 16, message: 'Enrollment token has expired; generate a new token for this node' }, 'expired_token');
           return;
         }
         if (!matchedNode) {
           logger.debug('Enrollment refused: invalid token', { source, hostname: loggedHostname(req.hostname) });
-          callback({ code: 16, message: 'Invalid enrollment token' });
+          await refuse({ code: 16, message: 'Invalid enrollment token' }, 'invalid_token');
           return;
         }
         // Logged once the token is known to be valid; the hostname is the daemon's own and bounded in the log.
@@ -77,20 +127,24 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps, sourceLimiter = n
         const nodeId = matchedNode.id;
         const profileError = validateEnrollmentDaemonProfile(matchedNode.type, req.daemonType);
         if (profileError) {
-          callback({ code: 7, message: profileError });
+          await refuse({ code: 7, message: profileError }, 'daemon_type_mismatch', nodeId);
           return;
         }
         if (matchedNode.type === 'relay' && req.daemonType !== 'relay') {
-          callback({ code: 7, message: 'Relay node enrollment requires relay supervisor identity' });
+          await refuse(
+            { code: 7, message: 'Relay node enrollment requires relay supervisor identity' },
+            'daemon_type_mismatch',
+            nodeId
+          );
           return;
         }
         const requestedHostIdentityId = req.hostIdentityId?.trim();
         if (matchedNode.type === 'relay' && (!requestedHostIdentityId || !UUID_PATTERN.test(requestedHostIdentityId))) {
-          callback({ code: 3, message: 'A valid persisted host identity is required' });
+          await refuse({ code: 3, message: 'A valid persisted host identity is required' }, 'host_identity_invalid', nodeId);
           return;
         }
         if (requestedHostIdentityId && !UUID_PATTERN.test(requestedHostIdentityId)) {
-          callback({ code: 3, message: 'Persisted host identity is invalid' });
+          await refuse({ code: 3, message: 'Persisted host identity is invalid' }, 'host_identity_invalid', nodeId);
           return;
         }
         // Released daemons predate host_identity_id. Preserve backend-first
@@ -128,7 +182,7 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps, sourceLimiter = n
                 hostname: loggedHostname(req.hostname),
                 hostIdentityId,
               });
-              callback({ code: 16, message: 'Invalid enrollment token' });
+              await refuse({ code: 16, message: 'Invalid enrollment token' }, 'host_identity_mismatch', nodeId);
               return;
             }
           }
@@ -258,7 +312,7 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps, sourceLimiter = n
           resourceType: 'node',
           resourceId: nodeId,
           details: {
-            hostname: req.hostname,
+            hostname: loggedHostname(req.hostname),
             type: matchedNode.type,
             certSerial: certResult.serial,
             ...(relayReenrollment ? { reenrollment: true } : {}),
@@ -308,7 +362,7 @@ export function createEnrollmentHandlers(deps: GrpcServerDeps, sourceLimiter = n
         }
       } catch (err) {
         if (err instanceof EnrollmentTokenConsumedError) {
-          callback({ code: 16, message: 'Invalid enrollment token' });
+          await refuse({ code: 16, message: 'Invalid enrollment token' }, 'token_consumed');
           return;
         }
         // Drizzle wraps the driver error: the constraint is on its cause. Reached when two enrollments race.

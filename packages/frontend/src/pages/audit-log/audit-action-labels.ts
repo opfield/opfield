@@ -429,6 +429,7 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   "node.create": "Created node",
   "node.disconnected": "Node disconnected",
   "node.enroll": "Enrolled node",
+  "node.enroll_failed": "Refused a node enrolment",
   "node.enrollment_token.regenerate": "Regenerated node enrolment token",
   "node.file.create": "Created node file",
   "node.file.create_directory": "Created a node folder",

@@ -102,7 +102,15 @@ describe('Enroll relay re-enrollment host binding', () => {
     expect(deps.relayPolicy.getPolicyEnrollmentTrust).not.toHaveBeenCalled();
     expect(db.update).not.toHaveBeenCalled();
     expect(db.insert).not.toHaveBeenCalled();
-    expect(deps.auditService.log).not.toHaveBeenCalled();
+    // Only the refusal is audited: no enrollment, and never the token.
+    expect(deps.auditService.log).toHaveBeenCalledTimes(1);
+    expect(deps.auditService.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'node.enroll_failed',
+        details: expect.objectContaining({ reason: 'host_identity_mismatch' }),
+      })
+    );
+    expect(JSON.stringify(vi.mocked(deps.auditService.log).mock.calls)).not.toContain(token.token);
   });
 
   it('lets the relay re-enroll from its own host', async () => {
