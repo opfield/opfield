@@ -376,14 +376,27 @@ func (r *relayTunnelRouter) serveAuthenticatedTunnel(ctx context.Context, assign
 		r.tunnelFailed(assignment, "resume", err)
 		return
 	}
+	// The backend is dialed once the source proved the key, up to
+	// AuthProofTimeout after the registration that accepted the stream: the
+	// registration may have ended by then (a re-registration, a grant
+	// update), and the session outlives it. The dial follows the session.
+	sessionCtx, endSession := context.WithCancel(context.WithoutCancel(ctx))
 	go func() {
+		select {
+		case <-session.Done():
+			endSession()
+		case <-sessionCtx.Done():
+		}
+	}()
+	go func() {
+		defer endSession()
 		if err := session.WaitAuthenticated(relayresume.AuthProofTimeout); err != nil {
 			setup()
 			session.Abort(relayresume.RstLocal, "source did not authenticate")
 			r.tunnelFailed(assignment, "authenticate", err)
 			return
 		}
-		dialed, err := r.dialEndpoint(ctx, assignment)
+		dialed, err := r.dialEndpoint(sessionCtx, assignment)
 		if err != nil {
 			setup()
 			session.Abort(relayresume.RstLocal, "Endpoint is unavailable")
