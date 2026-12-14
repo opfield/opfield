@@ -1543,8 +1543,8 @@ export function AuthProvisioningSection({
 
       <PanelShell
         hidden={section !== "all" && section !== "advanced"}
-        title="Outbound webhook policy"
-        description="Private-network delivery rules for notification webhooks"
+        title="Outbound policy"
+        description="Private-network rules for notification webhooks and data connections"
         icon={<Webhook className="h-4 w-4" />}
       >
         <div className="divide-y divide-border">
@@ -1609,6 +1609,28 @@ export function AuthProvisioningSection({
                   saveWebhookPrivateCidrs();
                 }
               }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <div>
+              <p className="text-sm font-medium">
+                <SettingsHelpTitle
+                  label="Refuse private networks for data connections"
+                  help="External databases, key-value stores, ClickHouse and storage servers (S3, FTP, SFTP) may not use private network addresses. Turn this on when every server they connect to has a public address. Localhost, link-local, metadata and Opfield's own addresses and networks are refused for them either way."
+                />
+              </p>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Off by default: databases often live on the local network. Existing connections to a
+                private address fail the next time they connect.
+              </p>
+            </div>
+            <Switch
+              checked={settings.outboundWebhookPolicy.blockPrivateDataConnections}
+              disabled={!canEdit || isSavingWebhookPolicy}
+              onChange={(blockPrivateDataConnections) =>
+                updateOutboundWebhookPolicy({ blockPrivateDataConnections })
+              }
             />
           </div>
         </div>

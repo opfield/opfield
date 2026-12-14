@@ -908,7 +908,7 @@ export function useAuthProvisioningSettings(canEdit: boolean) {
       });
       applySettings(updated);
       setWebhookPrivateCidrs(updated.outboundWebhookPolicy.allowedPrivateCidrs.join(", "));
-      toast.success("Outbound webhook policy updated");
+      toast.success("Outbound policy updated");
     } catch (err) {
       setSettings(previous);
       setWebhookPrivateCidrs(previous.outboundWebhookPolicy.allowedPrivateCidrs.join(", "));

@@ -198,6 +198,7 @@ export const PROXY_HEALTH_CHECK_POLICY: OutboundWebhookPolicy = Object.freeze({
     '198.18.0.0/15',
     'fc00::/7',
   ]) as string[],
+  blockPrivateDataConnections: false,
 });
 
 /**

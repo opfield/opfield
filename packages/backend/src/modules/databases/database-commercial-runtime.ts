@@ -12,7 +12,7 @@ import { writeWithAllocatedSlug } from '@/lib/resource-slugs.js';
 import { buildWhere } from '@/lib/utils.js';
 import { appsHostRuntime } from '@/modules/apps/apps-host-runtime.js';
 import { getEffectiveNodeServiceAddress, getEffectivePublishedNodeIP } from '@/modules/nodes/node-service-address.js';
-import { checkConfiguredOutboundDestination, outboundPolicyLookup } from '@/modules/settings/outbound-destination.js';
+import { checkDataConnectionDestination, dataConnectionPolicyLookup } from '@/modules/settings/data-connection-destination.js';
 
 const logger = createChildLogger('DatabaseConnectionService');
 
@@ -53,7 +53,7 @@ export const databaseCommercialRuntime = {
   createChildLogger,
   Pool,
   logger,
-  /** Outbound destination policy for external connections (see outbound-destination.ts). */
-  checkConfiguredOutboundDestination,
-  outboundPolicyLookup,
+  /** Outbound destination policy for external connections (see data-connection-destination.ts). */
+  checkConfiguredOutboundDestination: checkDataConnectionDestination,
+  outboundPolicyLookup: dataConnectionPolicyLookup,
 };

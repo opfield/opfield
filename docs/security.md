@@ -190,6 +190,8 @@ Network exposure is narrow:
 
 For webhook delivery, Opfield has outbound network policy controls. Loopback, link-local, multicast, reserved outbound ranges, and Opfield self addresses are always blocked. Private destinations are allowed only when private-network delivery is enabled and every resolved address matches an administrator-configured CIDR; the default allowlist is `10.0.0.0/8` and `172.16.0.0/12`. This policy is not gated by the product license tier.
 
+External databases, key-value stores, ClickHouse and storage servers (S3, FTP, SFTP) are checked against the same always-refused ranges when a connection is saved and when Opfield connects, and the connection goes to the address that was checked. The Compose services of the control plane, its database and Redis hosts, Opfield's own addresses and the networks of its own interfaces are refused as well. Private networks are allowed for them by default, because databases often live on the local network; **Refuse private networks for data connections** in the outbound policy (`outboundWebhookPolicy.blockPrivateDataConnections`) refuses them too, for example when every database Opfield connects to is reachable at a public address. An existing connection to a refused address fails the next time it connects, with `DATABASE_DESTINATION_BLOCKED` or `STORAGE_ENDPOINT_BLOCKED`.
+
 ## Auditability
 
 Opfield records administrative and automation actions in the audit log. When something goes wrong, the audit log shows who changed what.

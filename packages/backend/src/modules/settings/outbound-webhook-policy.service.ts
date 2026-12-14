@@ -9,6 +9,11 @@ import { ipInAnyCidr, isAlwaysBlockedOutboundIp, isPrivateIp, isValidCidr, norma
 export interface OutboundWebhookPolicy {
   allowPrivateNetworks: boolean;
   allowedPrivateCidrs: string[];
+  /**
+   * Refuse private network addresses for external databases, key-value stores, ClickHouse and storage servers as
+   * well (data-connection-destination.ts). Off by default: databases often live on the local network.
+   */
+  blockPrivateDataConnections: boolean;
 }
 
 export interface OutboundTargetCheckOptions {
@@ -33,6 +38,7 @@ const DEFAULT_ALLOWED_PRIVATE_CIDRS = ['10.0.0.0/8', '172.16.0.0/12'];
 export const DEFAULT_OUTBOUND_WEBHOOK_POLICY: OutboundWebhookPolicy = {
   allowPrivateNetworks: true,
   allowedPrivateCidrs: DEFAULT_ALLOWED_PRIVATE_CIDRS,
+  blockPrivateDataConnections: false,
 };
 
 export class OutboundWebhookPolicyService {
@@ -92,6 +98,10 @@ export class OutboundWebhookPolicyService {
           ? record.allowPrivateNetworks
           : DEFAULT_OUTBOUND_WEBHOOK_POLICY.allowPrivateNetworks,
       allowedPrivateCidrs,
+      blockPrivateDataConnections:
+        typeof record.blockPrivateDataConnections === 'boolean'
+          ? record.blockPrivateDataConnections
+          : DEFAULT_OUTBOUND_WEBHOOK_POLICY.blockPrivateDataConnections,
     };
   }
 }

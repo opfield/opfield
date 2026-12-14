@@ -272,7 +272,7 @@ export async function readOpfieldSettings(
       features: generalSettings.features,
     },
     networkSecurity: { clientIpSource: 'auto' as const, trustedProxyCidrs: [], trustCloudflareHeaders: false },
-    outboundWebhookPolicy: { allowPrivateNetworks: false, allowedPrivateCidrs: [] },
+    outboundWebhookPolicy: { allowPrivateNetworks: false, allowedPrivateCidrs: [], blockPrivateDataConnections: false },
     currentRequestIp: { source: 'unknown' },
     availableGroups: [],
   };

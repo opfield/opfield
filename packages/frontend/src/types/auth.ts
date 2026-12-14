@@ -207,6 +207,7 @@ export interface AuthProvisioningSettings {
   outboundWebhookPolicy: {
     allowPrivateNetworks: boolean;
     allowedPrivateCidrs: string[];
+    blockPrivateDataConnections: boolean;
   };
   currentRequestIp: {
     ipAddress?: string;

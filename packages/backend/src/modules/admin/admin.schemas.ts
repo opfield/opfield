@@ -284,6 +284,7 @@ export const UpdateAuthProvisioningSettingsSchema = z.object({
         .array(z.string().trim().min(1).max(64).refine(isValidCidr, 'Invalid CIDR range'))
         .max(64)
         .optional(),
+      blockPrivateDataConnections: z.boolean().optional(),
     })
     .optional(),
 });

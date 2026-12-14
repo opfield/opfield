@@ -31,7 +31,7 @@ Use \`get_opfield_settings\` before changing control-plane settings and \`update
 - generalSettings.relayPolicyLeaseHours (1-168, default 72) is how long a relay keeps accepting traffic under the last signed policy while Opfield is unreachable; it is set on Settings > Relay. relayGrantTtlHours (1-224, Settings > General > Access and limits) is the lifetime of newly issued relay grants.
 - generalSettings.updateChannel is \`stable\` or \`preview\`. Stable is the default and accepts production releases only. Preview also allows GitHub prereleases tagged as \`vX.Y.Z-rc.N\` for Opfield and with the required component suffix for Relay and managed node daemons, for example \`vX.Y.Z-rc.N-relay\` or \`vX.Y.Z-rc.N-docker\`. It does not change Inference Core updates.
 - networkSecurity controls trusted private destinations and outbound request restrictions.
-- outboundWebhookPolicy controls allowed webhook destinations.
+- outboundWebhookPolicy controls allowed webhook destinations. Its blockPrivateDataConnections (default false) also refuses private network addresses for external databases, key-value stores, ClickHouse and storage servers; loopback, link-local, metadata and Opfield's own addresses and networks are refused for them either way.
 
 Never weaken callback, network, or webhook restrictions without explaining the resulting external-data or SSRF exposure and receiving explicit user approval.`,
 

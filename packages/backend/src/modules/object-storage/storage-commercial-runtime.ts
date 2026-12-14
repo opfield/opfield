@@ -16,7 +16,7 @@ import { compactHealthHistory } from '@/lib/health-history.js';
 import { transactionWithScopeCleanup } from '@/lib/resource-scope-cleanup.js';
 import { writeWithAllocatedSlug } from '@/lib/resource-slugs.js';
 import { buildWhere } from '@/lib/utils.js';
-import { checkConfiguredOutboundDestination, outboundPolicyLookup } from '@/modules/settings/outbound-destination.js';
+import { checkDataConnectionDestination, dataConnectionPolicyLookup } from '@/modules/settings/data-connection-destination.js';
 import { storageWritesFrozenError } from '@/modules/storage/storage-write-freeze.js';
 import { isFileProtocolConfig, toObjectStorageConnectionView } from './object-storage-connection-view.js';
 import { isStorageWarmupError, mapObjectStorageError } from './object-storage-error-mapping.js';
@@ -60,7 +60,7 @@ export const storageCommercialRuntime = {
   forgetOrphanedBucketBackupHistory,
   forgetStorageBackupHistory,
   storageWritesFrozenError,
-  /** Outbound destination policy for user storage endpoints (see outbound-destination.ts). */
-  checkConfiguredOutboundDestination,
-  outboundPolicyLookup,
+  /** Outbound destination policy for user storage endpoints (see data-connection-destination.ts). */
+  checkConfiguredOutboundDestination: checkDataConnectionDestination,
+  outboundPolicyLookup: dataConnectionPolicyLookup,
 };
