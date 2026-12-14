@@ -24,6 +24,7 @@ import { hasScope } from '@/lib/permissions.js';
 import { TtlCache } from '@/lib/ttl-cache.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { User } from '@/types.js';
+import { fetchGitHost } from './git-host-fetch.js';
 import { assertConnectorOperationAccess } from './integration-permissions.js';
 import type { GitConnectorCreateInput, GitHubConnectorCreateInput } from './integrations.schemas.js';
 import {
@@ -664,7 +665,7 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
     init: RequestInit = {}
   ): Promise<Response> {
     try {
-      return await fetch(githubApiUrl(connector.baseUrl, path), {
+      return await fetchGitHost(githubApiUrl(connector.baseUrl, path), {
         ...init,
         headers: {
           accept: 'application/vnd.github+json',
@@ -674,7 +675,8 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
           ...init.headers,
         },
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof AppError) throw error;
       throw new AppError(502, 'GITHUB_CONNECTION_FAILED', 'GitHub could not be reached');
     }
   }
@@ -712,9 +714,15 @@ export abstract class IntegrationsGitSupportService extends IntegrationsPersiste
     const url = new URL(repositoryUrl);
     url.pathname = `${url.pathname.replace(/\/+$/, '')}/info/refs`;
     url.searchParams.set('service', 'git-upload-pack');
-    const response = await fetch(url, {
-      headers: { authorization: `Basic ${Buffer.from(`${username}:${token}`).toString('base64')}` },
-    }).catch(() => null);
+    // Only the status matters: the advertisement itself is not read.
+    const response = await fetchGitHost(
+      url,
+      { headers: { authorization: `Basic ${Buffer.from(`${username}:${token}`).toString('base64')}` } },
+      { discardBody: true }
+    ).catch((error: unknown) => {
+      if (error instanceof AppError) throw error;
+      return null;
+    });
     if (!response) throw new AppError(502, 'GIT_CONNECTION_FAILED', 'Git host could not be reached');
     if (!response.ok) throw new AppError(400, 'GIT_AUTHORIZATION_INVALID', 'Git host rejected this credential');
   }

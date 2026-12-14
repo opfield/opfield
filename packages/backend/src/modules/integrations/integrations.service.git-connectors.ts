@@ -8,6 +8,7 @@ import {
 } from '@/db/schema/index.js';
 import { transactionWithScopeCleanup } from '@/lib/resource-scope-cleanup.js';
 import { AppError } from '@/middleware/error-handler.js';
+import { fetchGitHost } from './git-host-fetch.js';
 import type {
   GitConnectorCreateInput,
   GitConnectorPreviewTestInput,
@@ -91,9 +92,11 @@ export abstract class IntegrationsGitConnectorService extends IntegrationsGitRep
 
   async updateGitConnector(provider: 'github' | 'git', id: string, input: GitConnectorUpdateInput, userId: string) {
     const existing = await this.getConnectorRow(id, provider);
+    const nextBaseUrl = input.baseUrl !== undefined ? this.normalizeBaseUrl(input.baseUrl) : existing.baseUrl;
+    const originChanged = this.assertConnectorOriginChangeHasToken(existing, nextBaseUrl, input.token);
     const updates: Partial<typeof integrationConnectors.$inferInsert> = { updatedAt: new Date() };
     if (input.name !== undefined) updates.name = input.name;
-    if (input.baseUrl !== undefined) updates.baseUrl = this.normalizeBaseUrl(input.baseUrl);
+    if (input.baseUrl !== undefined) updates.baseUrl = nextBaseUrl;
     if (input.enabled !== undefined) updates.enabled = input.enabled;
     if (input.username !== undefined) updates.username = input.username?.trim() || null;
     if (input.authMode === 'token') {
@@ -111,10 +114,7 @@ export abstract class IntegrationsGitConnectorService extends IntegrationsGitRep
     }
     if (input.token !== undefined) {
       if (provider === 'github') {
-        const identity = await this.validateGitHubToken(
-          input.baseUrl !== undefined ? this.normalizeBaseUrl(input.baseUrl) : existing.baseUrl,
-          input.token
-        );
+        const identity = await this.validateGitHubToken(nextBaseUrl, input.token);
         updates.capabilities = identity.capabilities;
         updates.username = identity.username;
       }
@@ -140,6 +140,7 @@ export abstract class IntegrationsGitConnectorService extends IntegrationsGitRep
     if (provider === 'git' && input.allowlistEntries !== undefined) {
       await this.replaceAllowlistEntries(existing.id, this.dedupeAllowlistEntries(input.allowlistEntries));
     }
+    if (originChanged) await this.gitLabUserCredentials.invalidateConnector(existing.id);
     await this.auditService.log({
       action: `integrations.${provider}.connector.update`,
       userId,
@@ -264,14 +265,15 @@ export abstract class IntegrationsGitConnectorService extends IntegrationsGitRep
   ): Promise<{ capabilities: IntegrationConnectorCapabilities; username: string; scopes: string[] }> {
     let response: Response;
     try {
-      response = await fetch(githubApiUrl(baseUrl, '/user'), {
+      response = await fetchGitHost(githubApiUrl(baseUrl, '/user'), {
         headers: {
           accept: 'application/vnd.github+json',
           authorization: `Bearer ${token}`,
           'x-github-api-version': '2022-11-28',
         },
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof AppError) throw error;
       throw new AppError(400, 'GITHUB_CONNECTION_FAILED', 'GitHub could not be reached');
     }
     if (!response.ok) {

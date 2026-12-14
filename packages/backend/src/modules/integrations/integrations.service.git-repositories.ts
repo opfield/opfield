@@ -8,6 +8,7 @@ import { gitGrantsCover, principalGitConnectorGrants, principalHasGitScopeOnConn
 import { buildWhere } from '@/lib/utils.js';
 import { AppError } from '@/middleware/error-handler.js';
 import type { User } from '@/types.js';
+import { fetchGitHost } from './git-host-fetch.js';
 import type { GitLabConnectorListQuery } from './integrations.schemas.js';
 import {
   type ConnectorRow,
@@ -552,19 +553,27 @@ export abstract class IntegrationsGitRepositoryService extends IntegrationsGitHu
     const url = new URL(repositoryUrl);
     url.pathname = `${url.pathname.replace(/\/+$/, '')}/info/refs`;
     url.searchParams.set('service', 'git-upload-pack');
-    const response = await fetch(url, {
-      headers: {
-        accept: 'application/x-git-upload-pack-advertisement',
-        authorization: `Basic ${Buffer.from(`${username}:${token}`).toString('base64')}`,
+    // The advertisement is refused past 1 MiB, before it is read in full.
+    const response = await fetchGitHost(
+      url,
+      {
+        headers: {
+          accept: 'application/x-git-upload-pack-advertisement',
+          authorization: `Basic ${Buffer.from(`${username}:${token}`).toString('base64')}`,
+        },
       },
-    }).catch(() => null);
+      {
+        maxBytes: 1_048_576,
+        tooLarge: () => new AppError(413, 'GIT_REFS_TOO_LARGE', 'Git reference advertisement exceeds 1 MiB'),
+      }
+    ).catch((error: unknown) => {
+      if (error instanceof AppError) throw error;
+      return null;
+    });
     if (!response) throw new AppError(502, 'GIT_CONNECTION_FAILED', 'Git host could not be reached');
     if (!response.ok)
       throw new AppError(400, 'GIT_AUTHORIZATION_INVALID', `Git host rejected access (${response.status})`);
     const advertised = await response.text();
-    if (advertised.length > 1_048_576) {
-      throw new AppError(413, 'GIT_REFS_TOO_LARGE', 'Git reference advertisement exceeds 1 MiB');
-    }
     const refs = [...advertised.matchAll(/([0-9a-f]{40,64})\s+(refs\/(?:heads|tags)\/[^\0\n ]+)/gi)]
       .slice(0, 500)
       .map((match) => ({ sha: match[1], ref: match[2] }));

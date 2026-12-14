@@ -218,6 +218,20 @@ export class GitLabUserCredentialsService {
     return updated.length > 0;
   }
 
+  /**
+   * Mark every user's credential for a connector invalid: the connector now points at another host, where the
+   * tokens users entered for the old one must not be sent. Each user authorizes again.
+   */
+  async invalidateConnector(connectorId: string): Promise<number> {
+    const now = new Date();
+    const updated = await this.db
+      .update(gitLabUserCredentials)
+      .set({ status: 'invalid', invalidatedAt: now, updatedAt: now })
+      .where(and(eq(gitLabUserCredentials.connectorId, connectorId), eq(gitLabUserCredentials.status, 'valid')))
+      .returning({ id: gitLabUserCredentials.id });
+    return updated.length;
+  }
+
   async disconnect(userId: string, connectorId: string): Promise<boolean> {
     const deleted = await this.db
       .delete(gitLabUserCredentials)

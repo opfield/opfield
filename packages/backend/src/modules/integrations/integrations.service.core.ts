@@ -75,6 +75,15 @@ export function isPlainRecord(value: unknown): value is Record<string, unknown> 
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** The origin a connector's credentials are sent to; the URL itself when it does not parse. */
+function connectorOrigin(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).origin;
+  } catch {
+    return baseUrl;
+  }
+}
+
 export function githubApiUrl(baseUrl: string, path: string): string {
   const url = new URL(baseUrl);
   if (url.hostname === 'github.com') return `https://api.github.com${path}`;
@@ -269,6 +278,27 @@ export class IntegrationsCoreService {
     parsed.hash = '';
     parsed.search = '';
     return parsed.toString().replace(/\/+$/, '');
+  }
+
+  /**
+   * Saved credentials go only to the host they were entered for. Moving a connector to another origin needs a new
+   * token (CREDENTIAL_REENTRY_REQUIRED, refused before any call to the new address). Returns whether the origin
+   * changes, so the caller can retire the personal credentials users entered for the old host.
+   */
+  protected assertConnectorOriginChangeHasToken(
+    existing: Pick<ConnectorRow, 'baseUrl' | 'encryptedToken'>,
+    nextBaseUrl: string,
+    replacementToken: string | null | undefined
+  ): boolean {
+    if (connectorOrigin(existing.baseUrl) === connectorOrigin(nextBaseUrl)) return false;
+    if (existing.encryptedToken && !replacementToken?.trim()) {
+      throw new AppError(
+        400,
+        'CREDENTIAL_REENTRY_REQUIRED',
+        'The connector address points at another host. Enter the access token again: the saved one is not sent to a different host.'
+      );
+    }
+    return true;
   }
 
   protected encryptToken(token: string): string {
