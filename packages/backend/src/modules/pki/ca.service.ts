@@ -403,7 +403,11 @@ export class CAService {
     this.emitCa(id, 'revoked', ca.type);
   }
 
-  async deleteCA(id: string, userId: string) {
+  /**
+   * `canView` names the CAs the caller may see: a refusal because of child CAs lists those by id and common name and
+   * only counts the others.
+   */
+  async deleteCA(id: string, userId: string, options: { canView?: (caId: string) => boolean } = {}) {
     const ca = await this.db.query.certificateAuthorities.findFirst({
       where: eq(certificateAuthorities.id, id),
     });
@@ -425,7 +429,12 @@ export class CAService {
     });
 
     if (childCAs.length > 0) {
-      throw new AppError(400, 'CA_HAS_CHILDREN', 'Cannot delete CA that has child CAs');
+      const visible = childCAs.filter((child) => options.canView?.(child.id) ?? false);
+      throw new AppError(400, 'CA_HAS_CHILDREN', 'Cannot delete CA that has child CAs', {
+        childCount: childCAs.length,
+        children: visible.map((child) => ({ id: child.id, commonName: child.commonName, type: child.type })),
+        ...(visible.length < childCAs.length ? { otherChildCount: childCAs.length - visible.length } : {}),
+      });
     }
 
     // Revoked certificates deleted before they expired stay on this CA's CRL (keptOnCrlUntil). The CRL belongs to

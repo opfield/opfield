@@ -14,7 +14,8 @@ export const PLATFORM_AI_TOOLS: AIToolDefinition[] = [
         type: {
           type: 'string',
           enum: ['nginx', 'monitoring', 'docker', 'builder', 'databases', 'storage', 'relay'],
-          description: 'Filter by node type',
+          description:
+            'Only nodes of exactly this type. Storage nodes and legacy databases nodes both take managed databases and storage: list both types to see all of them.',
         },
         status: { type: 'string', enum: ['pending', 'online', 'offline'], description: 'Filter by status' },
         page: { type: 'number', description: 'Page number (default: 1)' },

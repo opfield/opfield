@@ -229,7 +229,10 @@ export async function executeNodeTool(
       return context.nodesService.updateServiceCreationLock(a.nodeId, input, user.id);
     }
     case 'delete_node':
-      await context.nodesService.remove(a.nodeId, user.id, { cascadeOfflineProxyHosts: a.cascadeProxyHosts === true });
+      await context.nodesService.remove(a.nodeId, user.id, {
+        cascadeOfflineProxyHosts: a.cascadeProxyHosts === true,
+        canViewDatabase: (databaseId) => hasScopeForResource(user.scopes, 'databases:view', databaseId),
+      });
       return { success: true };
     case 'manage_node_config':
       return executeNodeConfigTool(context, user, a);

@@ -280,7 +280,14 @@ export const createAppAccessCodeRoute = appRoute({
   responses: okJson(UnknownDataResponseSchema),
 });
 
-export const AppOverviewQuerySchema = z.object({ range: z.enum(['1h', '24h']).default('1h') });
+export const AppOverviewQuerySchema = z.object({
+  range: z
+    .enum(['1h', '24h'])
+    .default('1h')
+    .describe(
+      'The time window of the series (24 points over the last hour or day). It filters no environments or members.'
+    ),
+});
 
 export const getAppOverviewRoute = appRoute({
   method: 'get',

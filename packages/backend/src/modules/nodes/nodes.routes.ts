@@ -690,7 +690,11 @@ nodesRoutes.openapi({ ...deleteNodeRoute, middleware: requireScopeForResource('n
   const service = container.resolve(NodesService);
   const user = c.get('user')!;
   const id = c.req.param('id')!;
-  await service.remove(id, user.id, { cascadeOfflineProxyHosts: c.req.query('cascadeProxyHosts') === 'true' });
+  const scopes = c.get('effectiveScopes') ?? [];
+  await service.remove(id, user.id, {
+    cascadeOfflineProxyHosts: c.req.query('cascadeProxyHosts') === 'true',
+    canViewDatabase: (databaseId) => hasScopeForResource(scopes, 'databases:view', databaseId),
+  });
   return c.json({ success: true });
 });
 

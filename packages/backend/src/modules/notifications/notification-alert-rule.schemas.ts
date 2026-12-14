@@ -52,7 +52,10 @@ function alertListDate(field: string) {
 export const AlertListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(50),
-  status: z.enum(['firing', 'resolved', 'all']).default('firing'),
+  status: z
+    .enum(['firing', 'resolved', 'all'])
+    .default('firing')
+    .describe('firing or resolved alerts only; all applies no status filter.'),
   ruleId: z.string().uuid().optional(),
   category: alertCategorySchema.optional(),
   severity: z.enum(['info', 'warning', 'critical']).optional(),
