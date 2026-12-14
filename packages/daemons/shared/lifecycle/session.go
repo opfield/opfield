@@ -308,6 +308,33 @@ func runSession(ctx context.Context, conn *grpc.ClientConn, d *DaemonBase) error
 	sendAsyncCommandResult := func(c *pb.OpfieldCommand, handle func(*pb.OpfieldCommand) *pb.CommandResult) {
 		dispatchAsync(genericPool, c, handle)
 	}
+	containerCommands := newContainerCommandQueue(func(c *pb.OpfieldCommand, ended bool) {
+		if ended {
+			// Opfield keeps the command pending across the reconnect: answer it on the next session.
+			sendAsyncResult(&pb.CommandResult{
+				CommandId: c.CommandId,
+				Success:   false,
+				Error:     "the control session ended before the command started; retry",
+			}, "unstarted command result")
+			return
+		}
+		// Checked again where the loop checked it before running a command: a command that waited behind a
+		// slow one to the same container may have expired meanwhile.
+		if clock.expired(c, time.Now()) {
+			d.logger.Warn("dropping expired Opfield command", "command_id", c.CommandId)
+			if c.CommandId != "" {
+				sendAsyncResult(&pb.CommandResult{
+					CommandId: c.CommandId,
+					Success:   false,
+					Error:     "command expired before the daemon started it",
+				}, "container command expiry result")
+			}
+			return
+		}
+		sendAsyncResult(d.plugin.HandleCommand(c), "container command result")
+	})
+	// Runs before the session hands its results over to the outbox and the plugin ends the session.
+	defer containerCommands.end()
 	var grantSyncs *grantSyncWorker
 	if relayPlugin, ok := d.plugin.(RelayTunnelPlugin); ok {
 		grantSyncs = newGrantSyncWorker(sessionCtx, &d.grantSyncs, relayPlugin.SyncRelayGrants, func(result *pb.CommandResult) {
@@ -440,6 +467,10 @@ func runSession(ctx context.Context, conn *grpc.ClientConn, d *DaemonBase) error
 				return handleNodeFile(sessionCtx, c, d.cfg.HostIdentityPath)
 			})
 			continue
+		case *pb.OpfieldCommand_DockerContainer:
+			// In order per container, off the receive loop (container_commands.go).
+			containerCommands.submit(cmd)
+			continue
 		case *pb.OpfieldCommand_DockerImage,
 			*pb.OpfieldCommand_DockerLogs,
 			*pb.OpfieldCommand_DockerDeployment,
@@ -567,6 +598,8 @@ func runSession(ctx context.Context, conn *grpc.ClientConn, d *DaemonBase) error
 		case *pb.OpfieldCommand_UpdateDaemon:
 			// Self-update: download new binary, replace it on disk, acknowledge the
 			// command to Opfield, then exit so systemd restarts the daemon.
+			// The container commands received before it finish first, as when the loop ran them itself.
+			containerCommands.wait()
 			updateCmd := cmd.GetUpdateDaemon()
 			result := &pb.CommandResult{CommandId: cmd.CommandId, Success: true}
 			var serviceRestart *launcherServiceRestart
