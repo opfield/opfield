@@ -6,9 +6,11 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
+	pb "github.com/opfield/opfield/daemon-shared/opfieldv1"
 	"github.com/opfield/opfield/daemon-shared/relayresume"
 	relayv1 "github.com/opfield/opfield/daemon-shared/relayv1"
 )
@@ -225,5 +227,44 @@ func TestOnlyTLSEnabledRedisAndClickHouseChooseTheirPort(t *testing.T) {
 		if managedDatabaseLinkChoosesTLSPort(record) {
 			t.Fatalf("%+v chooses its port", record)
 		}
+	}
+}
+
+func TestDatabaseLinkEgressCarriesTheServerIdentityToTheConnector(t *testing.T) {
+	assignment := func(egress *pb.SecureLinkEgress) *pb.RelayGrantAssignment {
+		return &pb.RelayGrantAssignment{
+			Role: "connect", OwnerKind: linkKindManagedDatabaseBinding, OwnerId: "11111111-1111-4111-8111-111111111111",
+			Grant: &pb.RelaySignedGrant{}, SecureLinkEgress: egress,
+		}
+	}
+	egress := func() *pb.SecureLinkEgress {
+		return &pb.SecureLinkEgress{NetworkName: "opfield-db-0123456789abcdef", Alias: "orders-db", ListenPort: 6379, RouteGeneration: 2}
+	}
+	withIdentity := egress()
+	withIdentity.TlsIdentityCaPem, withIdentity.TlsIdentity = "CA", "managed-db-1"
+	desired, err := egressFromAssignment(assignment(withIdentity))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := egressConfigFor("binding", desired, netip.MustParseAddr("10.0.0.2"), netip.MustParsePrefix("10.0.0.0/24"))
+	if config.TLSIdentityCAPEM != "CA" || config.TLSIdentity != "managed-db-1" || config.TLSCAPEM != "" || config.TLSServerName != "" {
+		t.Fatalf("connector config: %+v", config)
+	}
+	plain, err := egressFromAssignment(assignment(egress()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config := egressConfigFor("binding", plain, netip.MustParseAddr("10.0.0.2"), netip.MustParsePrefix("10.0.0.0/24")); config.TLSIdentity != "" || config.TLSIdentityCAPEM != "" {
+		t.Fatalf("a plain link got TLS: %+v", config)
+	}
+	half := egress()
+	half.TlsIdentity = "managed-db-1"
+	if _, err := egressFromAssignment(assignment(half)); err == nil {
+		t.Fatal("an identity without a CA was accepted")
+	}
+	both := egress()
+	both.TlsIdentityCaPem, both.TlsIdentity, both.TlsCaPem, both.TlsServerName = "CA", "managed-db-1", "CA", "db.example"
+	if _, err := egressFromAssignment(assignment(both)); err == nil {
+		t.Fatal("a server name with an identity was accepted")
 	}
 }

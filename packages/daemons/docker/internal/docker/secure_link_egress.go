@@ -67,7 +67,9 @@ type egressDesired struct {
 	listenPort         uint16
 	maxSessions        int
 	tlsCAPEM, tlsName  string
-	image              string
+	// tlsIdentityCAPEM, tlsIdentity: TLS to a server known by its leaf's common name (a managed database).
+	tlsIdentityCAPEM, tlsIdentity string
+	image                         string
 	// aliasDisabled: listen without the DNS alias yet; connectorAddress: the connector's address on the network.
 	aliasDisabled    bool
 	connectorAddress netip.Addr
@@ -230,6 +232,10 @@ func egressFromAssignment(assignment *pb.RelayGrantAssignment) (egressDesired, e
 		return egressDesired{}, errors.New("secure-link egress session limit is invalid")
 	case (egress.GetTlsCaPem() == "") != (egress.GetTlsServerName() == ""):
 		return egressDesired{}, errors.New("secure-link egress TLS needs both a CA and a server name")
+	case (egress.GetTlsIdentityCaPem() == "") != (egress.GetTlsIdentity() == ""):
+		return egressDesired{}, errors.New("secure-link egress TLS needs both a CA and a server identity")
+	case egress.GetTlsIdentity() != "" && egress.GetTlsCaPem() != "":
+		return egressDesired{}, errors.New("secure-link egress TLS names both a server name and a server identity")
 	case egress.GetConnectorImage() != "" && !allowedSecureLinkConnectorImage(egress.GetConnectorImage()):
 		return egressDesired{}, errors.New("secure-link egress connector image is not an allowed image")
 	case assignment.GetGrant() == nil && len(relaybridge.PoolCandidates(assignment, false)) == 0:
@@ -248,6 +254,7 @@ func egressFromAssignment(assignment *pb.RelayGrantAssignment) (egressDesired, e
 		id: assignment.GetOwnerId(), ownerKind: kind, generation: egress.GetRouteGeneration(),
 		networkName: egress.GetNetworkName(), alias: egress.GetAlias(), listenPort: uint16(egress.GetListenPort()),
 		maxSessions: int(egress.GetMaxSessions()), tlsCAPEM: egress.GetTlsCaPem(), tlsName: egress.GetTlsServerName(),
+		tlsIdentityCAPEM: egress.GetTlsIdentityCaPem(), tlsIdentity: egress.GetTlsIdentity(),
 		image: egress.GetConnectorImage(),
 	}, nil
 }

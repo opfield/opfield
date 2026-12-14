@@ -203,7 +203,7 @@ func (r *relayTunnelRouter) dialSetEndpoint(ctx context.Context, assignment *pb.
 			return dialedEndpoint{}, err
 		}
 		dialed := dialedEndpoint{conn: connection}
-		if managedDatabaseLinkNeedsPostgresTLS(record) {
+		if managedDatabaseLinkNeedsPostgresTLS(record) || managedDatabaseLinkChoosesTLSPort(record) {
 			dialed.postgres = &record
 		}
 		return dialed, nil

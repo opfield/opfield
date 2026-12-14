@@ -96,6 +96,7 @@ func egressConfigFor(id string, desired egressDesired, address netip.Addr, prefi
 		ID: id, OwnerKind: desired.ownerKind, Generation: desired.generation, ListenHost: address.String(),
 		ListenPort: desired.listenPort, AllowedPrefix: prefix.String(), MaxSessions: desired.maxSessions,
 		TLSCAPEM: desired.tlsCAPEM, TLSServerName: desired.tlsName,
+		TLSIdentityCAPEM: desired.tlsIdentityCAPEM, TLSIdentity: desired.tlsIdentity,
 	}
 }
 

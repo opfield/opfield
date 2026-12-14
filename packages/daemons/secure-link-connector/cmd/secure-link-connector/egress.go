@@ -187,7 +187,16 @@ func validateEgressConfig(config securelink.EgressConfig) (netip.Prefix, *tls.Co
 	if (config.TLSCAPEM == "") != (config.TLSServerName == "") {
 		return netip.Prefix{}, nil, errors.New("secure-link egress TLS needs both a CA and a server name")
 	}
+	if (config.TLSIdentityCAPEM == "") != (config.TLSIdentity == "") {
+		return netip.Prefix{}, nil, errors.New("secure-link egress TLS needs both a CA and a server identity")
+	}
+	if config.TLSIdentity != "" && config.TLSCAPEM != "" {
+		return netip.Prefix{}, nil, errors.New("secure-link egress TLS names both a server name and a server identity")
+	}
 	tlsConfig, err := relayTLSConfig(config.TLSCAPEM, config.TLSServerName)
+	if config.TLSIdentity != "" {
+		tlsConfig, err = identityTLSConfig(config.TLSIdentityCAPEM, config.TLSIdentity)
+	}
 	if err != nil {
 		return netip.Prefix{}, nil, err
 	}

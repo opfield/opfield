@@ -1442,6 +1442,12 @@ message SecureLinkEgress {
   // clients keep, taken over from a removed sidecar). Empty: the pool's
   // reserved address, else the address the connector already holds.
   string connector_address = 11;
+  // Database links (managed_database_link_tls_v1 on the database's nodes): the
+  // connector originates TLS and accepts the server's leaf when it chains to
+  // this CA and carries tls_identity as its common name. A connector or daemon
+  // of an earlier release ignores them and carries the stream as it is.
+  string tls_identity_ca_pem = 12;
+  string tls_identity = 13;
 }
 
 // Desired daemon-side listener for a managed-database binding. It is carried

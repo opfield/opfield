@@ -9659,6 +9659,12 @@ type SecureLinkEgress struct {
 	// clients keep, taken over from a removed sidecar). Empty: the pool's
 	// reserved address, else the address the connector already holds.
 	ConnectorAddress string `protobuf:"bytes,11,opt,name=connector_address,json=connectorAddress,proto3" json:"connector_address,omitempty"`
+	// Database links (managed_database_link_tls_v1 on the database's nodes): the
+	// connector originates TLS and accepts the server's leaf when it chains to
+	// this CA and carries tls_identity as its common name. A connector or daemon
+	// of an earlier release ignores them and carries the stream as it is.
+	TlsIdentityCaPem string `protobuf:"bytes,12,opt,name=tls_identity_ca_pem,json=tlsIdentityCaPem,proto3" json:"tls_identity_ca_pem,omitempty"`
+	TlsIdentity      string `protobuf:"bytes,13,opt,name=tls_identity,json=tlsIdentity,proto3" json:"tls_identity,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -9766,6 +9772,20 @@ func (x *SecureLinkEgress) GetAliasDisabled() bool {
 func (x *SecureLinkEgress) GetConnectorAddress() string {
 	if x != nil {
 		return x.ConnectorAddress
+	}
+	return ""
+}
+
+func (x *SecureLinkEgress) GetTlsIdentityCaPem() string {
+	if x != nil {
+		return x.TlsIdentityCaPem
+	}
+	return ""
+}
+
+func (x *SecureLinkEgress) GetTlsIdentity() string {
+	if x != nil {
+		return x.TlsIdentity
 	}
 	return ""
 }
@@ -17881,7 +17901,7 @@ const file_opfield_v1_nginx_daemon_proto_rawDesc = "" +
 	"\x03key\x18\x04 \x01(\fR\x03key\x12\x1e\n" +
 	"\vprev_key_id\x18\x05 \x01(\tR\tprevKeyId\x12\x19\n" +
 	"\bprev_key\x18\x06 \x01(\fR\aprevKey\x12!\n" +
-	"\frequire_auth\x18\a \x01(\bR\vrequireAuth\"\xad\x03\n" +
+	"\frequire_auth\x18\a \x01(\bR\vrequireAuth\"\xff\x03\n" +
 	"\x10SecureLinkEgress\x12!\n" +
 	"\fnetwork_name\x18\x01 \x01(\tR\vnetworkName\x12\x14\n" +
 	"\x05alias\x18\x02 \x01(\tR\x05alias\x12\x1f\n" +
@@ -17896,7 +17916,9 @@ const file_opfield_v1_nginx_daemon_proto_rawDesc = "" +
 	"\x13consumers_use_alias\x18\t \x01(\bR\x11consumersUseAlias\x12%\n" +
 	"\x0ealias_disabled\x18\n" +
 	" \x01(\bR\raliasDisabled\x12+\n" +
-	"\x11connector_address\x18\v \x01(\tR\x10connectorAddress\"\xd8\x01\n" +
+	"\x11connector_address\x18\v \x01(\tR\x10connectorAddress\x12-\n" +
+	"\x13tls_identity_ca_pem\x18\f \x01(\tR\x10tlsIdentityCaPem\x12!\n" +
+	"\ftls_identity\x18\r \x01(\tR\vtlsIdentity\"\xd8\x01\n" +
 	"\x17ManagedDatabaseListener\x12!\n" +
 	"\fnetwork_name\x18\x01 \x01(\tR\vnetworkName\x12%\n" +
 	"\x0elisten_address\x18\x02 \x01(\tR\rlistenAddress\x12\x1f\n" +
