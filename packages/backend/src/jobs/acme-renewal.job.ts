@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lte, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lte, or } from 'drizzle-orm';
 import type { DrizzleClient } from '@/db/client.js';
 import { sslCertificates } from '@/db/schema/index.js';
 import { createChildLogger } from '@/lib/logger.js';
@@ -10,6 +10,13 @@ import type { EventBusService } from '@/services/event-bus.service.js';
 const logger = createChildLogger('ACMERenewalJob');
 
 const RENEWAL_WINDOW_DAYS = 30;
+/**
+ * ACME orders one run places at most, the certificates expiring first; the rest wait for the next run. The CA limits
+ * new orders per account, and every certificate now renews through the one account of its directory: a run over
+ * many due certificates must not use that budget up for manual requests too. The renewal window leaves a due
+ * certificate about 30 runs.
+ */
+export const MAX_ACME_ORDERS_PER_RUN = 50;
 const SYSTEM_USER_ID = '00000000-0000-0000-0000-000000000000';
 const SKIPPED_RENEWAL_CODES: ReadonlySet<string> = new Set([
   'ACME_OPERATION_IN_PROGRESS',
@@ -47,6 +54,7 @@ export class ACMERenewalJob {
         or(isNull(sslCertificates.acmePendingOperation), eq(sslCertificates.acmePendingOperation, 'renewal')),
         lte(sslCertificates.notAfter, threshold)
       ),
+      orderBy: [asc(sslCertificates.notAfter)],
       columns: {
         privateKeyPem: false,
         encryptedDek: false,
@@ -66,11 +74,23 @@ export class ACMERenewalJob {
     let failed = 0;
     let manualRequired = 0;
     let busy = 0;
+    let orders = 0;
+    let deferred = 0;
+    /** Counts an ACME order of this run; false once the run placed its maximum. */
+    const takeOrder = () => {
+      if (orders >= MAX_ACME_ORDERS_PER_RUN) {
+        deferred++;
+        return false;
+      }
+      orders++;
+      return true;
+    };
 
     for (const cert of certsToRenew) {
       try {
         if (cert.acmePendingOperation === 'renewal') {
           if (cert.acmeChallengeType === 'dns-01' && hasCloudflareChallenges(cert.acmePendingChallenges)) {
+            if (!takeOrder()) continue;
             const result = await this.sslService.completeDNS01Verification(cert.id, SYSTEM_USER_ID, {
               cleanupCloudflare: true,
               clearPendingOnFailure: true,
@@ -96,6 +116,7 @@ export class ACMERenewalJob {
 
         if (cert.acmeChallengeType === 'http-01') {
           // Automatic renewal via HTTP-01 challenge
+          if (!takeOrder()) continue;
           const result = await this.sslService.renewCert(cert.id, SYSTEM_USER_ID);
           renewed++;
           logger.info(`Renewed certificate: ${cert.name}`, { certId: cert.id, domains: cert.domainNames });
@@ -114,6 +135,7 @@ export class ACMERenewalJob {
             });
             continue;
           }
+          if (!takeOrder()) continue;
           const result = await this.sslService.renewCert(cert.id, SYSTEM_USER_ID);
           if (result.status === 'active') {
             renewed++;
@@ -157,7 +179,20 @@ export class ACMERenewalJob {
       }
     }
 
-    logger.info('ACME renewal job completed', { renewed, failed, manualRequired, busy, total: certsToRenew.length });
+    if (deferred > 0) {
+      logger.warn('ACME renewal run reached its order limit; the remaining certificates renew in the next runs', {
+        limit: MAX_ACME_ORDERS_PER_RUN,
+        deferred,
+      });
+    }
+    logger.info('ACME renewal job completed', {
+      renewed,
+      failed,
+      manualRequired,
+      busy,
+      deferred,
+      total: certsToRenew.length,
+    });
   }
 
   /** A renewed certificate that did not reach every proxy host still expires there. */

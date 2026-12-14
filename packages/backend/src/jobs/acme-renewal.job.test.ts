@@ -1,7 +1,7 @@
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import { AppError } from '@/middleware/error-handler.js';
-import { ACMERenewalJob } from './acme-renewal.job.js';
+import { ACMERenewalJob, MAX_ACME_ORDERS_PER_RUN } from './acme-renewal.job.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const SYSTEM_USER_ID = '00000000-0000-0000-0000-000000000000';
@@ -176,5 +176,23 @@ describe('ACMERenewalJob', () => {
       expect.objectContaining({ type: 'expiry_critical', resourceId: 'cert-1' })
     );
     expect(sslService.renewCert).toHaveBeenLastCalledWith('cert-2', SYSTEM_USER_ID);
+  });
+
+  it('places at most the per-run number of orders, the certificates expiring first, and leaves the rest for the next run', async () => {
+    const due = Array.from({ length: MAX_ACME_ORDERS_PER_RUN + 7 }, (_, index) =>
+      cert({ id: `cert-${index}`, name: `c${index}.example.com` })
+    );
+    const sslService = { renewCert: vi.fn().mockResolvedValue({ status: 'active' }) };
+    const { job: renewal, db, alertService } = job(due, sslService);
+
+    await renewal.run();
+
+    expect(sslService.renewCert).toHaveBeenCalledTimes(MAX_ACME_ORDERS_PER_RUN);
+    expect(sslService.renewCert.mock.calls.map((call) => call[0])).toEqual(
+      due.slice(0, MAX_ACME_ORDERS_PER_RUN).map((row) => row.id)
+    );
+    expect(alertService.createAlert).not.toHaveBeenCalled();
+    const orderBy = db.query.sslCertificates.findMany.mock.calls[0]![0].orderBy;
+    expect(new PgDialect().sqlToQuery(orderBy[0]).sql).toContain('not_after');
   });
 });

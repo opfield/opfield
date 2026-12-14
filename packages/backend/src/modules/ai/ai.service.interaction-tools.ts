@@ -267,7 +267,7 @@ export abstract class AIServiceInteractionTools extends AIServiceExecution {
           throw new AppError(403, 'FORBIDDEN', 'Missing ssl:cert:issue permission for the selected destination');
         }
         await container.resolve(SSLCertificateFolderService).assertFolderExists(input.folderId);
-        const result = await this.sslService.requestACMECert(input, user.id, user.email);
+        const result = await this.sslService.requestACMECert(input, user.id, user.email, { scopes: user.scopes });
         await grantCreatedResourcePermissions(user.id, 'ssl:cert', result.certificate.id, {
           folderId: input.folderId ?? null,
         });
@@ -291,7 +291,10 @@ export abstract class AIServiceInteractionTools extends AIServiceExecution {
         }
         if (a.operation === 'renew') {
           this.ensureToolScopeForResource(user, 'ssl:cert:renew', String(a.sslCertificateId));
-          return this.sslService.renewCert(a.sslCertificateId, user.id, user.email, { actorScopes: user.scopes });
+          return this.sslService.renewCert(a.sslCertificateId, user.id, user.email, {
+            actorScopes: user.scopes,
+            manual: true,
+          });
         }
         if (a.operation === 'cancel_acme') {
           this.ensureToolScopeForResource(user, 'ssl:cert:renew', String(a.sslCertificateId));

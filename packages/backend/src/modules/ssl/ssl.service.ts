@@ -36,6 +36,7 @@ import {
 } from '@/services/nginx-certificate-distribution.service.js';
 import type { PaginatedResponse } from '@/types.js';
 import type { ACMEService } from './acme.service.js';
+import { assertAcmeOrderAccess } from './acme-order-access.js';
 import { rethrowCertificateInUse } from './certificate-in-use.js';
 import { canDeployInternalCertificate, INTERNAL_CERT_DEPLOY_SCOPE } from './internal-cert-deploy-access.js';
 import type {
@@ -62,6 +63,23 @@ export interface InternalCertificateRenewer {
 }
 
 const RENEWABLE_STATUSES: ReadonlySet<string> = new Set(['active', 'error', 'expired']);
+
+/**
+ * Minimum time between two manual renewals of one ACME certificate, whatever the outcome of the last attempt
+ * (automatic renewals stamp it too). Each renewal is a new order with the CA, which limits orders and failed
+ * validations per name and account.
+ */
+export const MANUAL_ACME_RENEWAL_INTERVAL_MS = 15 * 60_000;
+
+/** New certificate orders one name may get within ACME_NAME_ORDER_WINDOW_MS (renewals are not counted). */
+export const ACME_NAME_ORDER_LIMIT = 5;
+export const ACME_NAME_ORDER_WINDOW_MS = 60 * 60_000;
+
+/** Renewal options: `manual` for a renewal a user asked for (it keeps the minimum interval). */
+export interface RenewCertOptions {
+  actorScopes?: string[];
+  manual?: boolean;
+}
 
 type DNSChallenge = {
   domain: string;
@@ -177,6 +195,8 @@ export class SSLService {
   private operationLeases?: OperationLeaseStore;
   /** How often a caller that joined another process's operation looks for its outcome. */
   private acmeJoinPollMs = 500;
+  /** New orders per name in this process, when there are no operation leases (see takeNameOrderSlots). */
+  private readonly nameOrders = new Map<string, number[]>();
   setEventBus(bus: EventBusService) {
     this.eventBus = bus;
   }
@@ -495,11 +515,66 @@ export class SSLService {
   // ACME certificate request
   // ---------------------------------------------------------------------------
 
-  requestACMECert(input: RequestACMECertInput, userId: string, contactEmail?: string) {
+  /**
+   * A new certificate. `actor.scopes` must cover every name (assertAcmeOrderAccess); each name gets at most
+   * ACME_NAME_ORDER_LIMIT new orders per window.
+   */
+  async requestACMECert(
+    input: RequestACMECertInput,
+    userId: string,
+    contactEmail: string | undefined,
+    actor: { scopes: readonly string[] }
+  ) {
+    await assertAcmeOrderAccess(this.db, actor.scopes, input);
     const domainSet = [...new Set(input.domains.map((domain) => domain.trim().toLowerCase()))].sort().join(',');
     return this.runAcmeOperation(`acme-request:${domainSet}`, 'issue', `${userId}:${JSON.stringify(input)}`, () =>
       this.requestACMECertOnce(input, userId, contactEmail)
     );
+  }
+
+  /**
+   * Counts a new order for each name, or refuses when a name had ACME_NAME_ORDER_LIMIT new orders within
+   * ACME_NAME_ORDER_WINDOW_MS (the CA limits orders and failed validations per name). Kept in operation leases so
+   * every backend process counts together; without them, per process.
+   */
+  private async takeNameOrderSlots(domains: readonly string[]): Promise<void> {
+    const names = [...new Set(domains.map((domain) => domain.trim().toLowerCase()))].sort();
+    const now = Date.now();
+    const recentOf = (at: unknown) =>
+      (Array.isArray(at) ? at : []).filter(
+        (value): value is number => typeof value === 'number' && value > now - ACME_NAME_ORDER_WINDOW_MS
+      );
+    const leases = this.operationLeases;
+    const recent = new Map<string, number[]>();
+    for (const name of names) {
+      if (leases) {
+        const lease = await leases.read<{ at?: unknown }>(operationLeaseKey('acme-name-orders', name));
+        recent.set(name, lease?.live ? recentOf(lease.data?.at) : []);
+      } else {
+        recent.set(name, recentOf(this.nameOrders.get(name)));
+      }
+    }
+    const limited = names.find((name) => (recent.get(name)?.length ?? 0) >= ACME_NAME_ORDER_LIMIT);
+    if (limited) {
+      const retryAfter = new Date(Math.min(...recent.get(limited)!) + ACME_NAME_ORDER_WINDOW_MS);
+      throw new AppError(
+        429,
+        'ACME_NAME_ORDER_LIMIT',
+        `${limited} had ${ACME_NAME_ORDER_LIMIT} certificate requests within the last ${ACME_NAME_ORDER_WINDOW_MS / 60_000} minutes; try again after ${retryAfter.toISOString()}`,
+        { name: limited, retryAfter: retryAfter.toISOString() }
+      );
+    }
+    for (const name of names) {
+      const at = [...(recent.get(name) ?? []), now];
+      if (!leases) {
+        this.nameOrders.set(name, at);
+        continue;
+      }
+      const key = operationLeaseKey('acme-name-orders', name);
+      const claim = await leases.claim([key], { at }, { replaceable: () => true });
+      if (claim.acquired)
+        await leases.release([key], claim.token, { data: { at }, retainMs: ACME_NAME_ORDER_WINDOW_MS });
+    }
   }
 
   /**
@@ -524,6 +599,7 @@ export class SSLService {
   }
 
   private async requestACMECertOnce(requested: RequestACMECertInput, userId: string, contactEmail?: string) {
+    await this.takeNameOrderSlots(requested.domains);
     const input = await this.preferCloudflareDns01ForIngressGroups(requested);
     const isStaging = input.provider === 'letsencrypt-staging';
     const name = input.domains[0];
@@ -1131,18 +1207,13 @@ export class SSLService {
   // Renew certificate
   // ---------------------------------------------------------------------------
 
-  renewCert(certId: string, userId: string, requesterEmail?: string, options?: { actorScopes?: string[] }) {
+  renewCert(certId: string, userId: string, requesterEmail?: string, options?: RenewCertOptions) {
     return this.runAcmeOperation(`cert:${certId}`, 'renew', userId, () =>
       this.renewCertOnce(certId, userId, requesterEmail, options)
     );
   }
 
-  private async renewCertOnce(
-    certId: string,
-    userId: string,
-    requesterEmail?: string,
-    options?: { actorScopes?: string[] }
-  ) {
+  private async renewCertOnce(certId: string, userId: string, requesterEmail?: string, options?: RenewCertOptions) {
     const cert = await this.db.query.sslCertificates.findFirst({
       where: eq(sslCertificates.id, certId),
     });
@@ -1159,6 +1230,7 @@ export class SSLService {
     if (!RENEWABLE_STATUSES.has(cert.status)) {
       throw new AppError(400, 'CERT_NOT_RENEWABLE', 'Certificate is not in a renewable state');
     }
+    if (options?.manual) await this.claimManualRenewal(cert);
 
     let result: {
       certificatePem: string;
@@ -1280,6 +1352,42 @@ export class SSLService {
     });
 
     return this.sanitizeCert(updated!);
+  }
+
+  /**
+   * Takes the manual renewal slot of a certificate: refused while its last renewal attempt (manual or automatic,
+   * successful or failed) is younger than MANUAL_ACME_RENEWAL_INTERVAL_MS. The stamp is set in the same statement,
+   * so two processes cannot both pass.
+   */
+  private async claimManualRenewal(
+    cert: Pick<typeof sslCertificates.$inferSelect, 'id' | 'lastRenewalAttemptAt'>
+  ): Promise<void> {
+    const now = new Date();
+    const earliest = new Date(now.getTime() - MANUAL_ACME_RENEWAL_INTERVAL_MS);
+    const claimed = await this.db
+      .update(sslCertificates)
+      .set({ lastRenewalAttemptAt: now })
+      .where(
+        and(
+          eq(sslCertificates.id, cert.id),
+          or(isNull(sslCertificates.lastRenewalAttemptAt), lte(sslCertificates.lastRenewalAttemptAt, earliest))
+        )
+      )
+      .returning({ id: sslCertificates.id });
+    if (claimed.length > 0) return;
+    const [current] = await this.db
+      .select({ lastRenewalAttemptAt: sslCertificates.lastRenewalAttemptAt })
+      .from(sslCertificates)
+      .where(eq(sslCertificates.id, cert.id))
+      .limit(1);
+    const last = current?.lastRenewalAttemptAt ?? cert.lastRenewalAttemptAt ?? now;
+    const retryAfter = new Date(last.getTime() + MANUAL_ACME_RENEWAL_INTERVAL_MS);
+    throw new AppError(
+      429,
+      'SSL_RENEWAL_TOO_SOON',
+      `This certificate was renewed or a renewal was tried less than ${MANUAL_ACME_RENEWAL_INTERVAL_MS / 60_000} minutes ago; try again after ${retryAfter.toISOString()}`,
+      { retryAfter: retryAfter.toISOString() }
+    );
   }
 
   /**

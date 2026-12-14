@@ -246,7 +246,9 @@ sslRoutes.openapi(requestAcmeCertificateRoute, async (c) => {
     throw new AppError(403, 'FORBIDDEN', 'Missing ssl:cert:issue permission for the selected destination');
   }
   await container.resolve(SSLCertificateFolderService).assertFolderExists(input.folderId);
-  const result = await sslService.requestACMECert(input, user.id, user.email);
+  const result = await sslService.requestACMECert(input, user.id, user.email, {
+    scopes: c.get('effectiveScopes') ?? [],
+  });
   await grantCreatedResourcePermissions(user.id, 'ssl:cert', result.certificate.id, { folderId: input.folderId });
   return c.json({ data: result }, 201);
 });
@@ -291,6 +293,7 @@ sslRoutes.openapi(
     const id = c.req.param('id')!;
     const cert = await sslService.renewCert(id, user.id, user.email, {
       actorScopes: c.get('effectiveScopes') ?? [],
+      manual: true,
     });
     return c.json({ data: cert });
   }
