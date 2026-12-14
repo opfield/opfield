@@ -5,6 +5,12 @@ import "time"
 // Capability is advertised by daemons whose streams can be resumable.
 const Capability = "relay_stream_resume_v1"
 
+// AuthCapability is advertised by daemons that authenticate resumable
+// streams end to end (DataAuthentication): Opfield then marks the routes
+// between two such ends authenticated, and their targets refuse every tunnel
+// that does not open with a verified HELLO.
+const AuthCapability = "relay_stream_auth_v1"
+
 // Protocol constants (frozen for version 1).
 const (
 	Version      = 1
@@ -33,6 +39,9 @@ const (
 	TypeFin        byte = 0x03
 	TypeRst        byte = 0x04
 	TypeClose      byte = 0x05
+	TypeAuthData   byte = 0x06 // DATA of an authenticated session (DataAuthentication)
+	TypeAuthFin    byte = 0x07 // FIN of an authenticated session
+	TypeAuthAck    byte = 0x08 // ACK of an authenticated session
 	TypeHello      byte = 0x10
 	TypeHelloAck   byte = 0x11
 	TypeResume     byte = 0x12
@@ -109,6 +118,15 @@ const (
 	// to say it takes MIGRATE_REQ MigrateLane (a new path on the same relay).
 	// Sessions before it announce windows without it.
 	LaneMigration = 2
+	// DataAuthentication is the bit a session sets in its HELLO (source) or
+	// HELLO_ACK (target) to authenticate the stream end to end: when both
+	// set it, every DATA, FIN and ACK record of the stream is sent as
+	// AUTH_DATA, AUTH_FIN and AUTH_ACK with a MAC under a key of the path
+	// (DataKey), and a plain one ends the stream. Sessions before it never
+	// set it and ignore it.
+	DataAuthentication = 4
+	// windowFlags are the bits of an announced window that are not window.
+	windowFlags = WindowExtension | LaneMigration | DataAuthentication
 	// DefaultProcessBudget bounds the unacked bytes all sessions of a process
 	// may hold beyond their floor windows.
 	DefaultProcessBudget = 256 * 1024 * 1024
@@ -134,3 +152,8 @@ const (
 	MaxMigrationsInFlight  = 32
 	DefaultDrainSpreadTime = 60 * time.Second // drain moves spread over at most this
 )
+
+// AuthProofTimeout: a target of an authenticated stream dials its backend
+// only once the source proved it holds the stream's key with a record under
+// the target's fresh nonce (a replayed HELLO cannot).
+const AuthProofTimeout = 10 * time.Second

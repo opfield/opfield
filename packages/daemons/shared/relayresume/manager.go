@@ -57,6 +57,10 @@ type SourceConfig struct {
 	Wake func() <-chan struct{}
 	// Tag is the caller's (owner kind and id, for logs).
 	Tag any
+	// Authenticate: Opfield marked the route authenticated (its target
+	// advertises AuthCapability). The stream offers DataAuthentication, and
+	// it never falls back to a raw tunnel (see NoteRouteAuthenticated).
+	Authenticate bool
 }
 
 // Trigger names why a stream migrated.
@@ -106,6 +110,9 @@ type Manager struct {
 	legacyBy map[string]int    // live legacy streams per relay
 	stalls   []time.Duration
 	stallPos int
+	// authenticated: routes Opfield marked authenticated in the last applied
+	// bundle; they are never latched to raw streams.
+	authenticated map[string]bool
 
 	// OnMigration observes migrations (optional; called without locks held).
 	OnMigration func(MigrationEvent)
@@ -132,7 +139,7 @@ func NewManager(budget *WindowBudget) *Manager {
 		budget = NewWindowBudget(0)
 	}
 	return &Manager{budget: budget, slots: make(chan struct{}, MaxMigrationsInFlight), sessions: map[*Session]struct{}{},
-		legacy: map[string]legacyLatch{}, legacyBy: map[string]int{}, routeKey: map[string]string{}}
+		legacy: map[string]legacyLatch{}, legacyBy: map[string]int{}, routeKey: map[string]string{}, authenticated: map[string]bool{}}
 }
 
 // Budget is the process window budget (shared with the target table).
@@ -207,7 +214,8 @@ func (m *Manager) NewSource(cfg SourceConfig, first OpenedPath) (*Session, error
 		return nil, err
 	}
 	path := NewPath(nil, first.RelayID, first.MaxFrame)
-	core := NewSource(Config{RouteID: cfg.RouteID, KeyID: keyID, Key: key, SessionID: sid, HalfCloseTimeout: cfg.HalfCloseTimeout, Budget: m.budget}, path, time.Now())
+	core := NewSource(Config{RouteID: cfg.RouteID, KeyID: keyID, Key: key, SessionID: sid, HalfCloseTimeout: cfg.HalfCloseTimeout,
+		Authenticate: cfg.Authenticate, Budget: m.budget}, path, time.Now())
 	s := newSession(core, cfg.RouteID, first.MaxFrame)
 	s.source = &sourceState{mgr: m, cfg: cfg}
 	m.mu.Lock()
@@ -358,7 +366,7 @@ func (m *Manager) ended(s *Session, err error, retransmitted uint64) {
 	if err != nil && (isCut(err) || (m.exiting.Load() && endedByThisSide(err))) {
 		m.cut.Add(1)
 	}
-	if errors.Is(err, ErrLegacyPeer) {
+	if errors.Is(err, ErrLegacyPeer) && !s.source.cfg.Authenticate {
 		s.mu.Lock()
 		keyID := s.core.keyID
 		s.mu.Unlock()
@@ -709,6 +717,12 @@ func (m *Manager) Sessions() []*Session {
 func (m *Manager) Legacy(routeID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.authenticated[routeID] {
+		// Its target refuses raw tunnels, and an answer that is not
+		// HELLO_ACK did not come from it.
+		delete(m.legacy, routeID)
+		return false
+	}
 	latch, ok := m.legacy[routeID]
 	if ok && time.Now().After(latch.until) {
 		delete(m.legacy, routeID)
@@ -752,6 +766,19 @@ func (m *Manager) NoteRouteKey(routeID, keyID string) {
 	}
 }
 
+// NoteRouteAuthenticated records whether the applied bundle marks routeID
+// authenticated: such a route never falls back to raw streams (Legacy).
+func (m *Manager) NoteRouteAuthenticated(routeID string, authenticated bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if authenticated {
+		m.authenticated[routeID] = true
+		delete(m.legacy, routeID)
+	} else {
+		delete(m.authenticated, routeID)
+	}
+}
+
 // ForgetRoutes drops the recorded keys of routes keep refuses (gone from
 // the bundle).
 func (m *Manager) ForgetRoutes(keep func(routeID string) bool) {
@@ -760,6 +787,11 @@ func (m *Manager) ForgetRoutes(keep func(routeID string) bool) {
 	for routeID := range m.routeKey {
 		if !keep(routeID) {
 			delete(m.routeKey, routeID)
+		}
+	}
+	for routeID := range m.authenticated {
+		if !keep(routeID) {
+			delete(m.authenticated, routeID)
 		}
 	}
 }

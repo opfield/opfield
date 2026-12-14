@@ -110,6 +110,10 @@ type Session struct {
 
 	done     chan struct{}
 	doneOnce sync.Once
+	// proved closes once the source of an authenticated target stream proved
+	// itself (Core.AuthProved).
+	proved     chan struct{}
+	provedOnce sync.Once
 
 	// Source side.
 	source   *sourceState
@@ -149,7 +153,7 @@ func newSession(core *Core, routeID string, recvMax int) *Session {
 	}
 	// The bridges read and receive at most MaxFrame bytes: one read is one
 	// DATA frame on a path with the first path's frame size.
-	s := &Session{core: core, paths: map[*Path]*pathRun{}, done: make(chan struct{}), routeID: routeID, recvMax: ReadChunk(recvMax), frameSize: recvMax}
+	s := &Session{core: core, paths: map[*Path]*pathRun{}, done: make(chan struct{}), proved: make(chan struct{}), routeID: routeID, recvMax: ReadChunk(recvMax), frameSize: recvMax}
 	s.readCond, s.writeCond, s.stateCond, s.bgCond = sync.NewCond(&s.mu), sync.NewCond(&s.mu), sync.NewCond(&s.mu), sync.NewCond(&s.mu)
 	// Until a bridge calls Recv the background reader reads (the handshake
 	// answer must be read even if nobody receives yet).
@@ -366,6 +370,9 @@ func (s *Session) afterLocked(async bool) {
 	}
 	s.armLocked()
 	s.wakeLocked()
+	if s.core.AuthProved() {
+		s.provedOnce.Do(func() { close(s.proved) })
+	}
 	if s.core.State().Terminal() {
 		s.doneOnce.Do(func() { close(s.done) })
 	}
@@ -740,6 +747,39 @@ func (s *Session) abortWith(code byte, reason string, cause error) {
 // Cancel is the cancel func the bridges call when they end: a no-op for a
 // finished stream, a reset otherwise.
 func (s *Session) Cancel() { s.Abort(RstAborted, "local side ended the stream") }
+
+// Authenticated reports a stream both ends authenticate (DataAuthentication).
+func (s *Session) Authenticated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.core.Authenticated()
+}
+
+// WaitAuthenticated waits until the source of an authenticated target stream
+// sent a record that verified under the stream's data key: only then is the
+// stream known to come from a source that holds the route key now, and not
+// from a HELLO replayed by a relay. It returns at once for a stream that is
+// not authenticated, and ErrAuthentication when the stream ended first or
+// timeout passed.
+func (s *Session) WaitAuthenticated(timeout time.Duration) error {
+	if !s.Authenticated() {
+		return nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-s.proved:
+		return nil
+	case <-s.done:
+	case <-timer.C:
+	}
+	select {
+	case <-s.proved:
+		return nil
+	default:
+		return ErrAuthentication
+	}
+}
 
 // Done closes when the stream finished or was reset.
 func (s *Session) Done() <-chan struct{} { return s.done }

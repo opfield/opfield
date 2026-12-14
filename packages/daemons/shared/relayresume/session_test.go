@@ -145,6 +145,10 @@ type harness struct {
 	wg         sync.WaitGroup
 	// wake is the sources' SourceConfig.Wake (nil: none).
 	wake func() <-chan struct{}
+	// authenticate: sources offer DataAuthentication; requireAuth: the target
+	// requires it (AcceptRequest.RequireAuth). dials counts backend dials.
+	authenticate, requireAuth atomic.Bool
+	dials                     atomic.Int64
 }
 
 func newHarness(t *testing.T, relays ...string) *harness {
@@ -233,6 +237,7 @@ func (h *harness) dial(_ context.Context, avoid string) (OpenedPath, error) {
 func (h *harness) serveTarget(op OpenedPath) {
 	defer op.Cancel()
 	bridge := func(stream relaybridge.FrameStream, maxFrame int, cancel func()) {
+		h.dials.Add(1)
 		conn, err := net.Dial("tcp", h.backend.Addr().String())
 		if err != nil {
 			return
@@ -247,7 +252,7 @@ func (h *harness) serveTarget(op OpenedPath) {
 	}
 	time.Sleep(time.Duration(h.helloDelay.Swap(0)))
 	accepted := h.table.Accept(op, AcceptRequest{RouteID: "route-1", SourceKind: "daemon", SourceID: "node-1", RelayID: op.RelayID,
-		Keys: h.keys, Authorize: func() error {
+		Keys: h.keys, RequireAuth: h.requireAuth.Load(), Authorize: func() error {
 			if h.revoked.Load() {
 				return errors.New("revoked")
 			}
@@ -264,6 +269,11 @@ func (h *harness) serveTarget(op OpenedPath) {
 		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
+			// The backend is dialed once the source proved itself.
+			if session.WaitAuthenticated(AuthProofTimeout) != nil {
+				session.Abort(RstLocal, "source did not authenticate")
+				return
+			}
 			bridge(session, session.MaxFrame(), session.Cancel)
 		}()
 		<-accepted.PathDone
@@ -278,7 +288,7 @@ func (h *harness) stream() (net.Conn, *Session) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	session, err := h.mgr.NewSource(SourceConfig{RouteID: "route-1", Dial: h.dialer, Wake: h.wake,
+	session, err := h.mgr.NewSource(SourceConfig{RouteID: "route-1", Dial: h.dialer, Wake: h.wake, Authenticate: h.authenticate.Load(),
 		Key: func() (string, []byte, bool) { return "v1", h.key, true }}, first)
 	if err != nil {
 		h.t.Fatal(err)

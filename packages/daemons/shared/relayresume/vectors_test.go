@@ -2,6 +2,8 @@ package relayresume
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -29,6 +31,31 @@ type vectorFile struct {
 	Frames    []frameVector     `json:"frames"`
 	Invalid   []invalidVector   `json:"invalid"`
 	Notes     map[string]string `json:"notes"`
+	// Auth: authenticated streams (DataAuthentication): a path's data key
+	// and the MACs of its AUTH_ records.
+	Auth []authVector `json:"auth,omitempty"`
+}
+
+type authVector struct {
+	Name                 string             `json:"name"`
+	KeyHex               string             `json:"key_hex"`
+	RouteID              string             `json:"route_id"`
+	RelayID              string             `json:"relay_id"`
+	KeyID                string             `json:"key_id"`
+	SessionIDHex         string             `json:"session_id_hex"`
+	TargetNonceHex       string             `json:"target_nonce_hex"`
+	Epoch                string             `json:"epoch"`
+	DataKeyTranscriptHex string             `json:"data_key_transcript_hex"`
+	DataKeyHex           string             `json:"data_key_hex"`
+	Records              []authRecordVector `json:"records"`
+}
+
+type authRecordVector struct {
+	Name   string     `json:"name"`
+	Dir    int        `json:"dir"`
+	Offset string     `json:"offset,omitempty"`
+	Hex    string     `json:"hex"`
+	Record recordJSON `json:"record"`
 }
 
 type kdfVector struct {
@@ -97,7 +124,7 @@ type invalidVector struct {
 var typeNames = map[byte]string{
 	TypeData: "data", TypeAck: "ack", TypeFin: "fin", TypeRst: "rst", TypeClose: "close", TypeHello: "hello",
 	TypeHelloAck: "hello_ack", TypeResume: "resume", TypeResumeAck: "resume_ack", TypeResumeRej: "resume_rej",
-	TypeMigrateReq: "migrate_req",
+	TypeMigrateReq: "migrate_req", TypeAuthData: "auth_data", TypeAuthFin: "auth_fin", TypeAuthAck: "auth_ack",
 }
 
 func u64s(value uint64) string { return strconv.FormatUint(value, 10) }
@@ -126,6 +153,12 @@ func toJSON(record *Record) recordJSON {
 		out.SessionIDHex, out.Code = hex.EncodeToString(record.SessionID[:]), &code
 	case TypeMigrateReq:
 		out.Code = &code
+	case TypeAuthData:
+		out.Ack, out.PayloadHex, out.MACHex = u64s(record.Ack), hex.EncodeToString(record.Payload), hex.EncodeToString(record.MAC[:])
+	case TypeAuthFin:
+		out.Ack, out.MACHex = u64s(record.Ack), hex.EncodeToString(record.MAC[:])
+	case TypeAuthAck:
+		out.Ack, out.Wnd, out.MACHex = u64s(record.Ack), u64s(record.Wnd), hex.EncodeToString(record.MAC[:])
 	}
 	return out
 }
@@ -158,7 +191,8 @@ func buildVectors(t *testing.T) vectorFile {
 			"proxy_half_close_timeout_ms": ProxyHalfCloseTimeout.Milliseconds(), "close_linger_timeout_ms": CloseLingerTimeout.Milliseconds(),
 			"drain_deadline_margin_ms": DrainDeadlineMargin.Milliseconds(), "max_migrations_in_flight": MaxMigrationsInFlight,
 			"record_types": map[string]int{"data": 1, "ack": 2, "fin": 3, "rst": 4, "close": 5, "hello": 16, "hello_ack": 17,
-				"resume": 18, "resume_ack": 19, "resume_rej": 20, "migrate_req": 21},
+				"resume": 18, "resume_ack": 19, "resume_rej": 20, "migrate_req": 21, "auth_data": 6, "auth_fin": 7, "auth_ack": 8},
+			"auth_capability": AuthCapability, "data_authentication": DataAuthentication, "auth_proof_timeout_ms": AuthProofTimeout.Milliseconds(),
 			"reject_codes": map[string]int{"unknown": 1, "finished": 2, "reset": 3, "unauthorized": 4, "stale_epoch": 5},
 			"rst_codes": map[string]int{"protocol": 1, "local": 2, "suspend_timeout": 3, "idle": 4, "half_close_idle": 5,
 				"revoked": 6, "aborted": 7, "resume_rejected": 8, "legacy_peer": 9, "window_violation": 10},
@@ -283,7 +317,7 @@ func buildVectors(t *testing.T) vectorFile {
 	helloHex, _ := AppendRecord(nil, &hello)
 	invalid := []struct{ name, hexValue, reason string }{
 		{"empty", "", "empty frame"},
-		{"unknown_type", "06", "unknown record type"},
+		{"unknown_type", "09", "unknown record type"},
 		{"unknown_type_high", "ff00", "unknown record type"},
 		{"data_empty_payload", "0100", "empty DATA payload"},
 		{"data_no_ack", "01", "truncated uvarint"},
@@ -291,7 +325,10 @@ func buildVectors(t *testing.T) vectorFile {
 		{"uvarint_overlong", "02800000", "non-minimal uvarint"},
 		{"uvarint_overflow", "03ffffffffffffffffff02", "uvarint over 64 bits"},
 		{"uvarint_11_bytes", "03ffffffffffffffffff8001", "uvarint over 10 bytes"},
-		{"fin_trailing_garbage", "030506", "unknown record type after FIN"},
+		{"fin_trailing_garbage", "030509", "unknown record type after FIN"},
+		{"auth_data_empty_payload", "0600" + hex.EncodeToString(make([]byte, MACLen)), "empty AUTH_DATA payload"},
+		{"auth_fin_truncated_mac", "0700" + hex.EncodeToString(make([]byte, MACLen-1)), "truncated MAC"},
+		{"auth_ack_missing_mac", "08000100", "missing MAC"},
 		{"rst_short_reason", "040205616263", "reason shorter than its length"},
 		{"rst_truncated", "04", "truncated RST"},
 		{"hello_bad_magic", "10" + hex.EncodeToString([]byte("GWRX")) + hex.EncodeToString(helloHex[5:]), "bad magic"},
@@ -304,6 +341,46 @@ func buildVectors(t *testing.T) vectorFile {
 	for _, item := range invalid {
 		file.Invalid = append(file.Invalid, invalidVector{Name: item.name, Hex: item.hexValue, Reason: item.reason})
 	}
+
+	authCtx := ctx
+	authCtx.TargetNonce = nonce
+	dataKey := authCtx.DataKey(0)
+	transcript := appendStr(nil, transcriptDomain)
+	transcript = appendStr(transcript, "data_key")
+	transcript = appendStr(transcript, authCtx.RouteID)
+	transcript = appendStr(transcript, authCtx.RelayID)
+	transcript = appendStr(transcript, authCtx.KeyID)
+	transcript = append(transcript, authCtx.SessionID[:]...)
+	transcript = append(transcript, nonce[:]...)
+	transcript = append(transcript, 0, 0, 0, 0, 0, 0, 0, 0)
+	auth := NewRecordAuth(dataKey)
+	request := []byte("GET / HTTP/1.1\r\n")
+	authRecords := []struct {
+		name   string
+		dir    byte
+		offset uint64
+		record Record
+	}{
+		{"auth_data_source", dirSourceToTarget, 0, Record{Type: TypeAuthData, Ack: 0, Payload: request, MAC: auth.Data(dirSourceToTarget, 0, 0, request)}},
+		{"auth_ack_target", dirTargetToSource, 0, Record{Type: TypeAuthAck, Ack: 16, Wnd: vectorWindow | WindowExtension | LaneMigration,
+			MAC: auth.Ack(dirTargetToSource, 16, vectorWindow|WindowExtension|LaneMigration)}},
+		{"auth_fin_source", dirSourceToTarget, 16, Record{Type: TypeAuthFin, Ack: 300, MAC: auth.Fin(dirSourceToTarget, 16, 300)}},
+	}
+	vector := authVector{Name: "hello_path", KeyHex: hex.EncodeToString(key), RouteID: authCtx.RouteID, RelayID: authCtx.RelayID, KeyID: authCtx.KeyID,
+		SessionIDHex: hex.EncodeToString(authCtx.SessionID[:]), TargetNonceHex: hex.EncodeToString(nonce[:]), Epoch: "0",
+		DataKeyTranscriptHex: hex.EncodeToString(transcript), DataKeyHex: hex.EncodeToString(dataKey)}
+	for _, item := range authRecords {
+		encoded, err := AppendRecord(nil, &item.record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := authRecordVector{Name: item.name, Dir: int(item.dir), Hex: hex.EncodeToString(encoded), Record: toJSON(&item.record)}
+		if item.record.Type != TypeAuthAck {
+			entry.Offset = u64s(item.offset)
+		}
+		vector.Records = append(vector.Records, entry)
+	}
+	file.Auth = append(file.Auth, vector)
 	return file
 }
 
@@ -387,6 +464,39 @@ func TestVectorsDecode(t *testing.T) {
 		raw, _ := hex.DecodeString(vector.Hex)
 		if _, err := ParseFrame(raw); err == nil {
 			t.Fatalf("invalid vector %s parsed", vector.Name)
+		}
+	}
+	for _, vector := range file.Auth {
+		key, _ := hex.DecodeString(vector.KeyHex)
+		transcript, _ := hex.DecodeString(vector.DataKeyTranscriptHex)
+		dataKey := hmac.New(sha256.New, key)
+		dataKey.Write(transcript)
+		if hex.EncodeToString(dataKey.Sum(nil)) != vector.DataKeyHex {
+			t.Fatalf("auth %s: data key", vector.Name)
+		}
+		raw, _ := hex.DecodeString(vector.DataKeyHex)
+		auth := NewRecordAuth(raw)
+		for _, entry := range vector.Records {
+			encoded, _ := hex.DecodeString(entry.Hex)
+			record, rest, err := ParseRecord(encoded)
+			if err != nil || len(rest) != 0 {
+				t.Fatalf("auth record %s: %v", entry.Name, err)
+			}
+			offset, _ := strconv.ParseUint(entry.Offset, 10, 64)
+			var want [MACLen]byte
+			switch record.Type {
+			case TypeAuthData:
+				want = auth.Data(byte(entry.Dir), offset, record.Ack, record.Payload)
+			case TypeAuthFin:
+				want = auth.Fin(byte(entry.Dir), offset, record.Ack)
+			case TypeAuthAck:
+				want = auth.Ack(byte(entry.Dir), record.Ack, record.Wnd)
+			default:
+				t.Fatalf("auth record %s has type %d", entry.Name, record.Type)
+			}
+			if want != record.MAC || hex.EncodeToString(want[:]) != entry.Record.MACHex {
+				t.Fatalf("auth record %s: MAC", entry.Name)
+			}
 		}
 	}
 }
