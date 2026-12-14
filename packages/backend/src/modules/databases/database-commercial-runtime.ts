@@ -12,7 +12,10 @@ import { writeWithAllocatedSlug } from '@/lib/resource-slugs.js';
 import { buildWhere } from '@/lib/utils.js';
 import { appsHostRuntime } from '@/modules/apps/apps-host-runtime.js';
 import { getEffectiveNodeServiceAddress, getEffectivePublishedNodeIP } from '@/modules/nodes/node-service-address.js';
-import { checkDataConnectionDestination, dataConnectionPolicyLookup } from '@/modules/settings/data-connection-destination.js';
+import {
+  checkDataConnectionDestination,
+  dataConnectionPolicyLookup,
+} from '@/modules/settings/data-connection-destination.js';
 
 const logger = createChildLogger('DatabaseConnectionService');
 

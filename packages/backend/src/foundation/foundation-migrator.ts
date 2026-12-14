@@ -19,11 +19,11 @@ import { FOUNDATION_MIGRATION_BACKUP, pruneBackupDirectories, REGISTRY_STORAGE_B
 import {
   appUsesRelayNetwork,
   assertRedisPasswordDefined,
-  redisPasswordToKeep,
   ensureTopLevelRelayNetwork,
   patchManagedServiceLabels,
   patchRedisPassword,
   REDIS_PASSWORD_KEY,
+  redisPasswordToKeep,
   registryServiceNetworks,
   relayServiceNetworks,
   upsertAppRelayNetwork,
@@ -237,7 +237,8 @@ export async function runFoundationMigrations(options: FoundationMigrationOption
     OPFIELD_REGISTRY_IMAGE_REF: envValue(renamedEnvContent, 'OPFIELD_REGISTRY_IMAGE_REF') ?? DEFAULT_REGISTRY_IMAGE_REF,
     OPFIELD_REGISTRY_HTTP_SECRET:
       envValue(renamedEnvContent, 'OPFIELD_REGISTRY_HTTP_SECRET') ?? randomBytes(32).toString('hex'),
-    [REDIS_PASSWORD_KEY]: redisPasswordToKeep(envValue(renamedEnvContent, REDIS_PASSWORD_KEY), composeContent) ??
+    [REDIS_PASSWORD_KEY]:
+      redisPasswordToKeep(envValue(renamedEnvContent, REDIS_PASSWORD_KEY), composeContent) ??
       randomBytes(32).toString('hex'),
   });
 

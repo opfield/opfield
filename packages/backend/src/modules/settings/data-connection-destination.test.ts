@@ -36,7 +36,11 @@ describe('checkDataConnectionDestination', () => {
   });
 
   it('refuses a name with any private address among public ones', async () => {
-    const result = await checkDataConnectionDestination('db.example.com', resolvingTo('203.0.113.10', '10.0.0.5'), strict);
+    const result = await checkDataConnectionDestination(
+      'db.example.com',
+      resolvingTo('203.0.113.10', '10.0.0.5'),
+      strict
+    );
 
     expect(result.allowed).toBe(false);
     expect(result.resolvedAddresses).toEqual(['203.0.113.10', '10.0.0.5']);
@@ -64,7 +68,9 @@ describe('checkDataConnectionDestination', () => {
   });
 
   it('gives sockets only the addresses the data-connection policy allowed', async () => {
-    const lookup = dataConnectionPolicyLookup((host) => checkDataConnectionDestination(host, resolvingTo('10.0.0.5'), strict));
+    const lookup = dataConnectionPolicyLookup((host) =>
+      checkDataConnectionDestination(host, resolvingTo('10.0.0.5'), strict)
+    );
 
     const error = await new Promise<NodeJS.ErrnoException | null>((resolve) =>
       lookup('db.lan', {}, (lookupError) => resolve(lookupError))
@@ -77,7 +83,9 @@ describe('checkDataConnectionDestination', () => {
 describe('the outbound policy setting for data connections', () => {
   function serviceWith(stored: unknown) {
     const db = {
-      select: () => ({ from: () => ({ where: () => ({ limit: async () => (stored === undefined ? [] : [{ value: stored }]) }) }) }),
+      select: () => ({
+        from: () => ({ where: () => ({ limit: async () => (stored === undefined ? [] : [{ value: stored }]) }) }),
+      }),
     } as unknown as DrizzleClient;
     return new OutboundWebhookPolicyService(db);
   }
@@ -85,12 +93,15 @@ describe('the outbound policy setting for data connections', () => {
   it('is off on an installation that never set it, so private networks stay reachable', async () => {
     expect((await serviceWith(undefined).getConfig()).blockPrivateDataConnections).toBe(false);
     expect(
-      (await serviceWith({ allowPrivateNetworks: false, allowedPrivateCidrs: [] }).getConfig()).blockPrivateDataConnections
+      (await serviceWith({ allowPrivateNetworks: false, allowedPrivateCidrs: [] }).getConfig())
+        .blockPrivateDataConnections
     ).toBe(false);
   });
 
   it('reads the stored choice', async () => {
-    expect((await serviceWith({ blockPrivateDataConnections: true }).getConfig()).blockPrivateDataConnections).toBe(true);
+    expect((await serviceWith({ blockPrivateDataConnections: true }).getConfig()).blockPrivateDataConnections).toBe(
+      true
+    );
   });
 });
 

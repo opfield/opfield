@@ -3,7 +3,12 @@ import { applyHostingImagePolicy, hostingImageRoles } from './hosting-image-poli
 import type { HostingCatalogOption } from './hosting-provider.types.js';
 
 function image(distribution: 'ubuntu' | 'debian' | 'fedora', version: string): HostingCatalogOption {
-  return { id: `${distribution}-${version}-x64`, name: `${distribution} ${version}`, architecture: 'x64', operatingSystem: { distribution, version } };
+  return {
+    id: `${distribution}-${version}-x64`,
+    name: `${distribution} ${version}`,
+    architecture: 'x64',
+    operatingSystem: { distribution, version },
+  };
 }
 
 describe('the hosting image policy', () => {

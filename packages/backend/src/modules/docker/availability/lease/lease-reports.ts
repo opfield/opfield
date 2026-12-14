@@ -36,9 +36,9 @@ import {
 import {
   LatestReportQueue,
   LeaseVoterSightings,
+  leaseObservationInBounds,
   leaseReportOversized,
   loadLeasePolicyVoting,
-  leaseObservationInBounds,
   trustedLeaseCandidates,
 } from './lease-report-trust.js';
 import { pendingLeaseTakeover, persistPendingLeaseTakeover } from './lease-takeover-audit.js';
@@ -401,9 +401,10 @@ export class AvailabilityLeaseReports {
       const support = (holderId: string) =>
         this.voterSightings.corroborated(keyOf(policyId, slot), holderId, state.quorumSets ?? [], input.now.getTime());
       // A ballot stored before reports were bounded, far from what the voters report now, does not hold them back.
-      const current = leaseObservationInBounds(stored ?? null, [
-        ...new Set(input.candidates.map((candidate) => candidate.holderId)),
-      ].map(support));
+      const current = leaseObservationInBounds(
+        stored ?? null,
+        [...new Set(input.candidates.map((candidate) => candidate.holderId))].map(support)
+      );
       const candidates = trustedLeaseCandidates(input.candidates, current, support);
       if (!stored && candidates.length === 0) return null;
       const previous: LeaseObservationState | null = current

@@ -202,7 +202,8 @@ export class ControlPlaneServicesLauncher {
   /** Runs the pinned Compose CLI on the installation's project, as the registry recreate does. */
   private async compose(composeProject: string, composeDir: string, args: string[]): Promise<string> {
     const { docker } = this.deps;
-    if (!(await docker.imageExists(DOCKER_COMPOSE_CLI_IMAGE_REF))) await docker.pullImageRef(DOCKER_COMPOSE_CLI_IMAGE_REF);
+    if (!(await docker.imageExists(DOCKER_COMPOSE_CLI_IMAGE_REF)))
+      await docker.pullImageRef(DOCKER_COMPOSE_CLI_IMAGE_REF);
     const result = await docker.runOneShot(
       {
         Image: DOCKER_COMPOSE_CLI_IMAGE_REF,

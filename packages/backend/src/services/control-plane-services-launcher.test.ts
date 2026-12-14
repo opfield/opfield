@@ -145,7 +145,8 @@ describe('control-plane services launcher, Redis recreate', () => {
       runOneShot: async (config: { Cmd: string[] }) => {
         const args = config.Cmd.slice(config.Cmd.lastIndexOf('-f') + 2);
         composeRuns.push(args);
-        if (args[0] === 'config' && args[1] === '--hash') return { exitCode: 0, output: `redis ${options.definitionHash}\n` };
+        if (args[0] === 'config' && args[1] === '--hash')
+          return { exitCode: 0, output: `redis ${options.definitionHash}\n` };
         if (args[0] === 'up') {
           redis = {
             Id: 'redis-new',

@@ -301,7 +301,7 @@ describe.skipIf(!url)('availability set leases on disposable PostgreSQL', () => 
     expect(await service.observeSet(setId)).toMatchObject({ holderMemberId: memberIds[0], holderNodeId: nodeIds[0] });
   });
 
-  it('takes the voters\' ballot over a stored one far above it, keeping the holder and telling no one of a change', async () => {
+  it("takes the voters' ballot over a stored one far above it, keeping the holder and telling no one of a change", async () => {
     controller.holderChanged.mockClear();
     const top = { round: '18446744073709551615', incarnation: '1', proposerId: nodeIds[0]! };
     // As a record stored before reports were bounded may be.

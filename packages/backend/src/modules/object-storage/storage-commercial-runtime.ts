@@ -16,7 +16,10 @@ import { compactHealthHistory } from '@/lib/health-history.js';
 import { transactionWithScopeCleanup } from '@/lib/resource-scope-cleanup.js';
 import { writeWithAllocatedSlug } from '@/lib/resource-slugs.js';
 import { buildWhere } from '@/lib/utils.js';
-import { checkDataConnectionDestination, dataConnectionPolicyLookup } from '@/modules/settings/data-connection-destination.js';
+import {
+  checkDataConnectionDestination,
+  dataConnectionPolicyLookup,
+} from '@/modules/settings/data-connection-destination.js';
 import { storageWritesFrozenError } from '@/modules/storage/storage-write-freeze.js';
 import { isFileProtocolConfig, toObjectStorageConnectionView } from './object-storage-connection-view.js';
 import { isStorageWarmupError, mapObjectStorageError } from './object-storage-error-mapping.js';

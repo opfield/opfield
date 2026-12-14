@@ -143,7 +143,10 @@ describe('stored lease observations from before reports were bounded', () => {
   const stored = (round: string, holderId = 'node-1') => ({ holderId, ballot: ballot(round, holderId) });
 
   it('reads a stored ballot far above what the voters report now as none', () => {
-    expect(leaseObservationInBounds(stored(TOP), [ballot('12', 'node-1')])).toEqual({ holderId: 'node-1', ballot: null });
+    expect(leaseObservationInBounds(stored(TOP), [ballot('12', 'node-1')])).toEqual({
+      holderId: 'node-1',
+      ballot: null,
+    });
     expect(leaseObservationInBounds(stored('4294967309'), [null, ballot('12', 'node-2')])).toEqual({
       holderId: 'node-1',
       ballot: null,
@@ -154,7 +157,10 @@ describe('stored lease observations from before reports were bounded', () => {
     expect(leaseObservationInBounds(stored('012'), [])).toEqual({ holderId: 'node-1', ballot: null });
     expect(leaseObservationInBounds(stored('18446744073709551616'), [])).toEqual({ holderId: 'node-1', ballot: null });
     expect(
-      leaseObservationInBounds({ holderId: 'node-1', ballot: { round: '5', incarnation: '1', proposerId: 'x'.repeat(129) } }, [])
+      leaseObservationInBounds(
+        { holderId: 'node-1', ballot: { round: '5', incarnation: '1', proposerId: 'x'.repeat(129) } },
+        []
+      )
     ).toMatchObject({ ballot: null });
   });
 
@@ -174,7 +180,7 @@ describe('stored lease observations from before reports were bounded', () => {
     });
   });
 
-  it('lets the voters\' reports apply again once a far stored ballot is read as none', () => {
+  it("lets the voters' reports apply again once a far stored ballot is read as none", () => {
     const current = leaseObservationInBounds(stored(TOP), [ballot('12', 'node-1')]);
     const candidates = [{ source: 'daemon', holderId: 'node-1', ballot: ballot('13', 'node-1') }];
     expect(trustedLeaseCandidates(candidates, current, () => null)).toEqual(candidates);

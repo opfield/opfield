@@ -54,7 +54,9 @@ export function withAccessBasicRateLimit(
     return rendered;
   }
   const limit =
-    options.clientAddressResolved || setsRealIpHeader(directives) ? ACCESS_BASIC_LIMIT : ACCESS_BASIC_SHARED_ADDRESS_LIMIT;
+    options.clientAddressResolved || setsRealIpHeader(directives)
+      ? ACCESS_BASIC_LIMIT
+      : ACCESS_BASIC_SHARED_ADDRESS_LIMIT;
   const zone = accessBasicZone(hostId);
   const limitLine = `limit_req zone=${zone} burst=${limit.burst} nodelay;`;
   const ownLimits = (children: NginxConfigDirective[]) =>
