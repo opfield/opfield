@@ -5,6 +5,7 @@ import { getEnv } from '@/config/env.js';
 import { TOKENS } from '@/container.js';
 import type { DrizzleClient } from '@/db/client.js';
 import { oauthAuthorizationCodes, oauthClients } from '@/db/schema/index.js';
+import { expandFolderScopes, isFolderScopedScope } from '@/lib/folder-scopes.js';
 import { boundScopes, hasScope, isScopeSubset, withDelegableCleanupAdditions } from '@/lib/permissions.js';
 import {
   canonicalizeInboundScopes,
@@ -334,8 +335,18 @@ export class OAuthService {
         ? canonicalizeScopes(withoutManualApprovalScopes(pending.grantableScopes))
         : canonicalizeInboundScopes(selectedScopes);
     assertGrantableScopes(scopes);
-    if (!isScopeSubset(scopes, pending.grantableScopes)) {
-      throw new AppError(403, 'SCOPE_NOT_ALLOWED', 'Selected scopes exceed the current user permissions');
+    // The selection may narrow the request (a resource, a folder, a subfolder of a requested folder), never widen
+    // it: every selected scope must lie within what the request asked for and the account holds. A requested
+    // folder grant covers its subfolders and their resources, so it is resolved the way the account's own is.
+    const grantable = pending.grantableScopes.some(isFolderScopedScope)
+      ? await expandFolderScopes(this.db, pending.grantableScopes)
+      : pending.grantableScopes;
+    if (!isScopeSubset(scopes, grantable)) {
+      throw new AppError(
+        403,
+        'SCOPE_NOT_ALLOWED',
+        'Selected scopes exceed what the application requested or your account can grant'
+      );
     }
     if (scopes.length === 0) {
       throw new AppError(403, 'SCOPE_NOT_ALLOWED', 'At least one scope must be selected');
