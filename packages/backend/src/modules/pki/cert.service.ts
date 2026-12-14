@@ -176,7 +176,7 @@ export class CertService {
             .export({ type: 'spki', format: 'pem' })
             .toString(),
         }
-      : this.cryptoService.generateKeyPair(input.keyAlgorithm);
+      : await this.cryptoService.generateKeyPair(input.keyAlgorithm);
 
     const caAlgorithm = this.caService.getAlgorithm(ca.keyAlgorithm);
     const leafAlgorithm = this.caService.getAlgorithm(input.keyAlgorithm);

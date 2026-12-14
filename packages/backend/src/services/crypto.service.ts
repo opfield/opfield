@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import { createChildLogger } from '@/lib/logger.js';
 
 const _logger = createChildLogger('CryptoService');
@@ -6,6 +7,7 @@ const _logger = createChildLogger('CryptoService');
 const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 12;
 const AUTH_TAG_LENGTH = 16;
+const generateKeyPairAsync = promisify(crypto.generateKeyPair);
 
 export class CryptoService {
   private readonly masterKey: Buffer;
@@ -58,10 +60,11 @@ export class CryptoService {
   }
 
   /**
-   * Generate an RSA key pair.
+   * Generate an RSA key pair. Runs on the libuv thread pool so a 4096-bit
+   * prime search does not hold the event loop.
    */
-  generateRSAKeyPair(bits: 2048 | 4096): { publicKeyPem: string; privateKeyPem: string } {
-    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+  async generateRSAKeyPair(bits: 2048 | 4096): Promise<{ publicKeyPem: string; privateKeyPem: string }> {
+    const { publicKey, privateKey } = await generateKeyPairAsync('rsa', {
       modulusLength: bits,
       publicKeyEncoding: { type: 'spki', format: 'pem' },
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -72,9 +75,9 @@ export class CryptoService {
   /**
    * Generate an ECDSA key pair.
    */
-  generateECDSAKeyPair(curve: 'P-256' | 'P-384'): { publicKeyPem: string; privateKeyPem: string } {
+  async generateECDSAKeyPair(curve: 'P-256' | 'P-384'): Promise<{ publicKeyPem: string; privateKeyPem: string }> {
     const namedCurve = curve === 'P-256' ? 'prime256v1' : 'secp384r1';
-    const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', {
+    const { publicKey, privateKey } = await generateKeyPairAsync('ec', {
       namedCurve,
       publicKeyEncoding: { type: 'spki', format: 'pem' },
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -85,7 +88,7 @@ export class CryptoService {
   /**
    * Generate a key pair based on algorithm string.
    */
-  generateKeyPair(algorithm: string): { publicKeyPem: string; privateKeyPem: string } {
+  async generateKeyPair(algorithm: string): Promise<{ publicKeyPem: string; privateKeyPem: string }> {
     switch (algorithm) {
       case 'rsa-2048':
         return this.generateRSAKeyPair(2048);
