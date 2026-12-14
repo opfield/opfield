@@ -54,6 +54,35 @@ func managedDatabaseLinkNeedsPostgresTLS(record managedDatabaseRecord) bool {
 	return record.Type == "postgres" && record.TLSEnabled
 }
 
+// managedDatabaseLinkTLSCapability: relay clients of a TLS-enabled Redis or
+// ClickHouse may open TLS through the tunnel; the endpoint daemon serves such
+// a stream from the engine's TLS port (managedDatabaseLinkChoosesTLSPort).
+const managedDatabaseLinkTLSCapability = "managed_database_link_tls_v1"
+
+// tlsRecordHandshake is the first byte of a TLS ClientHello record; neither
+// RESP nor HTTP starts a request with it.
+const tlsRecordHandshake = 0x16
+
+// managedDatabaseLinkChoosesTLSPort: a TLS-enabled Redis or ClickHouse
+// listens with TLS (6380, 8443) next to its plain port (6379, 8123). A relay
+// client that opens with a TLS ClientHello keeps its TLS session end to end
+// with the engine; any other client reaches the plain port, as before.
+func managedDatabaseLinkChoosesTLSPort(record managedDatabaseRecord) bool {
+	return record.TLSEnabled && (record.Type == "redis" || record.Type == "clickhouse")
+}
+
+// managedDatabaseEngineTLSPort is the TLS port of a TLS-enabled engine.
+func managedDatabaseEngineTLSPort(engine string) (string, error) {
+	switch engine {
+	case "redis":
+		return "6380", nil
+	case "clickhouse":
+		return "8443", nil
+	default:
+		return "", errors.New("managed database engine has no TLS port")
+	}
+}
+
 func (m *managedDatabaseManager) dial(ctx context.Context, managedDatabaseID string) (net.Conn, error) {
 	connection, _, err := m.dialRecord(ctx, managedDatabaseID)
 	return connection, err
@@ -65,6 +94,9 @@ func (m *managedDatabaseManager) dial(ctx context.Context, managedDatabaseID str
 // other engine is used as dialed. stream is the raw tunnel or, for a
 // resumable stream, its session.
 func (m *managedDatabaseManager) prepareLinkConnection(ctx context.Context, connection net.Conn, record managedDatabaseRecord, stream relayFrameStream, cancel context.CancelFunc) (net.Conn, error) {
+	if managedDatabaseLinkChoosesTLSPort(record) {
+		return m.chooseLinkEnginePort(ctx, connection, record, stream)
+	}
 	if !managedDatabaseLinkNeedsPostgresTLS(record) {
 		return connection, nil
 	}
@@ -94,7 +126,55 @@ func (m *managedDatabaseManager) prepareLinkConnection(ctx context.Context, conn
 	return linked, nil
 }
 
+// chooseLinkEnginePort serves a relay client of a TLS-enabled Redis or
+// ClickHouse (chooseManagedDatabaseLinkPort). On error connection is closed.
+func (m *managedDatabaseManager) chooseLinkEnginePort(ctx context.Context, connection net.Conn, record managedDatabaseRecord, stream relayFrameStream) (net.Conn, error) {
+	return chooseManagedDatabaseLinkPort(ctx, connection, stream, func(ctx context.Context) (net.Conn, error) {
+		secured, _, err := m.dialRecordPort(ctx, record.ID, true)
+		return secured, err
+	})
+}
+
+// chooseManagedDatabaseLinkPort waits for the relay client's first bytes
+// (Redis and ClickHouse clients speak first, so nothing waits on the engine)
+// and forwards them to connection, the engine's plain port, or, for a TLS
+// ClientHello, to a connection dialTLS opens to the engine's TLS port; the
+// client's TLS session then ends at the engine. On error connection is
+// closed.
+func chooseManagedDatabaseLinkPort(ctx context.Context, connection net.Conn, stream relayFrameStream, dialTLS func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	reader := &relayStreamReader{stream: stream}
+	first, err := reader.readFull(1)
+	if err != nil {
+		_ = connection.Close()
+		return nil, err
+	}
+	opening := append(first, reader.pending...)
+	target := connection
+	if first[0] == tlsRecordHandshake {
+		_ = connection.Close()
+		dialCtx, stop := context.WithTimeout(ctx, managedPostgresLinkServerTimeout)
+		secured, err := dialTLS(dialCtx)
+		stop()
+		if err != nil {
+			return nil, fmt.Errorf("managed database TLS port: %w", err)
+		}
+		target = secured
+	}
+	_ = target.SetDeadline(time.Now().Add(managedPostgresLinkServerTimeout))
+	if err := writeDatabaseTunnelBytes(target, opening); err != nil {
+		_ = target.Close()
+		return nil, fmt.Errorf("forward managed database client bytes: %w", err)
+	}
+	_ = target.SetDeadline(time.Time{})
+	return target, nil
+}
+
 func (m *managedDatabaseManager) dialRecord(ctx context.Context, managedDatabaseID string) (net.Conn, managedDatabaseRecord, error) {
+	return m.dialRecordPort(ctx, managedDatabaseID, false)
+}
+
+// dialRecordPort dials the engine's plain port or, with tlsPort, its TLS port.
+func (m *managedDatabaseManager) dialRecordPort(ctx context.Context, managedDatabaseID string, tlsPort bool) (net.Conn, managedDatabaseRecord, error) {
 	if !managedDatabaseIDPattern.MatchString(managedDatabaseID) {
 		return nil, managedDatabaseRecord{}, errors.New("invalid managed database id")
 	}
@@ -132,6 +212,9 @@ func (m *managedDatabaseManager) dialRecord(ctx context.Context, managedDatabase
 		return nil, managedDatabaseRecord{}, err
 	}
 	port, err := managedDatabaseEnginePort(record.Type)
+	if tlsPort {
+		port, err = managedDatabaseEngineTLSPort(record.Type)
+	}
 	if err != nil {
 		return nil, managedDatabaseRecord{}, err
 	}

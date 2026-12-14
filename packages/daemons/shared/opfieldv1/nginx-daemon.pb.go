@@ -9072,6 +9072,10 @@ type RelayGrantAssignment struct {
 	// Endpoint assignments only: the routes to this endpoint whose streams may
 	// be resumable, with their current and previous resume keys.
 	ResumeRoutes []*RelayRouteResume `protobuf:"bytes,13,rep,name=resume_routes,json=resumeRoutes,proto3" json:"resume_routes,omitempty"`
+	// Endpoint assignments only: refuse a tunnel unless its route is listed in
+	// resume_routes with require_auth (capability relay_stream_auth_v1). Absent:
+	// unlisted routes keep raw tunnels, as before.
+	SourceAuthRequired bool `protobuf:"varint,14,opt,name=source_auth_required,json=sourceAuthRequired,proto3" json:"source_auth_required,omitempty"`
 	// Database and storage availability sets (fields 213-219). Endpoint
 	// assignments: the member and port the endpoint serves. Peer route
 	// assignments: the member the route reaches.
@@ -9206,6 +9210,13 @@ func (x *RelayGrantAssignment) GetResumeRoutes() []*RelayRouteResume {
 		return x.ResumeRoutes
 	}
 	return nil
+}
+
+func (x *RelayGrantAssignment) GetSourceAuthRequired() bool {
+	if x != nil {
+		return x.SourceAuthRequired
+	}
+	return false
 }
 
 func (x *RelayGrantAssignment) GetLeaseTarget() *RelayLeaseTarget {
@@ -9455,8 +9466,11 @@ type RelayStreamResume struct {
 	// Proxy routes: a stream whose target -> source direction finished is reset
 	// after this long without traffic (the relay's half-close reaping). 0: none.
 	HalfCloseTimeoutMs uint32 `protobuf:"varint,4,opt,name=half_close_timeout_ms,json=halfCloseTimeoutMs,proto3" json:"half_close_timeout_ms,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Capability relay_stream_auth_v1: the source offers authenticated records
+	// and never falls back to a raw stream on this route.
+	Authenticate  bool `protobuf:"varint,5,opt,name=authenticate,proto3" json:"authenticate,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RelayStreamResume) Reset() {
@@ -9517,16 +9531,26 @@ func (x *RelayStreamResume) GetHalfCloseTimeoutMs() uint32 {
 	return 0
 }
 
+func (x *RelayStreamResume) GetAuthenticate() bool {
+	if x != nil {
+		return x.Authenticate
+	}
+	return false
+}
+
 // The target side of one resumable route (RSv1). The previous key stays valid
 // while a rotation reaches the sources.
 type RelayRouteResume struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RouteId       string                 `protobuf:"bytes,1,opt,name=route_id,json=routeId,proto3" json:"route_id,omitempty"`
-	Version       uint32                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"` // 1
-	KeyId         string                 `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
-	Key           []byte                 `protobuf:"bytes,4,opt,name=key,proto3" json:"key,omitempty"`
-	PrevKeyId     string                 `protobuf:"bytes,5,opt,name=prev_key_id,json=prevKeyId,proto3" json:"prev_key_id,omitempty"`
-	PrevKey       []byte                 `protobuf:"bytes,6,opt,name=prev_key,json=prevKey,proto3" json:"prev_key,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RouteId   string                 `protobuf:"bytes,1,opt,name=route_id,json=routeId,proto3" json:"route_id,omitempty"`
+	Version   uint32                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"` // 1
+	KeyId     string                 `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	Key       []byte                 `protobuf:"bytes,4,opt,name=key,proto3" json:"key,omitempty"`
+	PrevKeyId string                 `protobuf:"bytes,5,opt,name=prev_key_id,json=prevKeyId,proto3" json:"prev_key_id,omitempty"`
+	PrevKey   []byte                 `protobuf:"bytes,6,opt,name=prev_key,json=prevKey,proto3" json:"prev_key,omitempty"`
+	// Capability relay_stream_auth_v1: refuse a tunnel of this route unless its
+	// source proves the route key and authenticates its records.
+	RequireAuth   bool `protobuf:"varint,7,opt,name=require_auth,json=requireAuth,proto3" json:"require_auth,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -9601,6 +9625,13 @@ func (x *RelayRouteResume) GetPrevKey() []byte {
 		return x.PrevKey
 	}
 	return nil
+}
+
+func (x *RelayRouteResume) GetRequireAuth() bool {
+	if x != nil {
+		return x.RequireAuth
+	}
+	return false
 }
 
 // Desired connector egress listener for a consumer-side link. Carried with the
@@ -17789,7 +17820,7 @@ const file_opfield_v1_nginx_daemon_proto_rawDesc = "" +
 	"\x06routes\x18\x03 \x03(\v2\x1d.opfield.v1.RelayRevokedRouteR\x06routes\"]\n" +
 	"\x11RelayRevokedRoute\x12\x19\n" +
 	"\broute_id\x18\x01 \x01(\tR\arouteId\x12-\n" +
-	"\x12allowed_generation\x18\x02 \x01(\x04R\x11allowedGeneration\"\xa3\x06\n" +
+	"\x12allowed_generation\x18\x02 \x01(\x04R\x11allowedGeneration\"\xd5\x06\n" +
 	"\x14RelayGrantAssignment\x12\x12\n" +
 	"\x04role\x18\x01 \x01(\tR\x04role\x12\x1d\n" +
 	"\n" +
@@ -17808,7 +17839,8 @@ const file_opfield_v1_nginx_daemon_proto_rawDesc = "" +
 	" \x01(\v2#.opfield.v1.ManagedDatabaseListenerR\x17managedDatabaseListener\x12J\n" +
 	"\x12secure_link_egress\x18\v \x01(\v2\x1c.opfield.v1.SecureLinkEgressR\x10secureLinkEgress\x12B\n" +
 	"\rstream_resume\x18\f \x01(\v2\x1d.opfield.v1.RelayStreamResumeR\fstreamResume\x12A\n" +
-	"\rresume_routes\x18\r \x03(\v2\x1c.opfield.v1.RelayRouteResumeR\fresumeRoutes\x12@\n" +
+	"\rresume_routes\x18\r \x03(\v2\x1c.opfield.v1.RelayRouteResumeR\fresumeRoutes\x120\n" +
+	"\x14source_auth_required\x18\x0e \x01(\bR\x12sourceAuthRequired\x12@\n" +
 	"\flease_target\x18\xd5\x01 \x01(\v2\x1c.opfield.v1.RelayLeaseTargetR\vleaseTarget\x12B\n" +
 	"\vlease_group\x18\xd6\x01 \x03(\v2 .opfield.v1.RelayLeaseGroupRouteR\n" +
 	"leaseGroup\"\xbe\x02\n" +
@@ -17835,19 +17867,21 @@ const file_opfield_v1_nginx_daemon_proto_rawDesc = "" +
 	"candidates\x12B\n" +
 	"\rstream_resume\x18\x05 \x01(\v2\x1d.opfield.v1.RelayStreamResumeR\fstreamResume\x124\n" +
 	"\x06target\x18\x06 \x01(\v2\x1c.opfield.v1.RelayLeaseTargetR\x06target\x12%\n" +
-	"\x0eschema_version\x18\a \x01(\rR\rschemaVersion\"\x89\x01\n" +
+	"\x0eschema_version\x18\a \x01(\rR\rschemaVersion\"\xad\x01\n" +
 	"\x11RelayStreamResume\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x10\n" +
 	"\x03key\x18\x03 \x01(\fR\x03key\x121\n" +
-	"\x15half_close_timeout_ms\x18\x04 \x01(\rR\x12halfCloseTimeoutMs\"\xab\x01\n" +
+	"\x15half_close_timeout_ms\x18\x04 \x01(\rR\x12halfCloseTimeoutMs\x12\"\n" +
+	"\fauthenticate\x18\x05 \x01(\bR\fauthenticate\"\xce\x01\n" +
 	"\x10RelayRouteResume\x12\x19\n" +
 	"\broute_id\x18\x01 \x01(\tR\arouteId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\rR\aversion\x12\x15\n" +
 	"\x06key_id\x18\x03 \x01(\tR\x05keyId\x12\x10\n" +
 	"\x03key\x18\x04 \x01(\fR\x03key\x12\x1e\n" +
 	"\vprev_key_id\x18\x05 \x01(\tR\tprevKeyId\x12\x19\n" +
-	"\bprev_key\x18\x06 \x01(\fR\aprevKey\"\xad\x03\n" +
+	"\bprev_key\x18\x06 \x01(\fR\aprevKey\x12!\n" +
+	"\frequire_auth\x18\a \x01(\bR\vrequireAuth\"\xad\x03\n" +
 	"\x10SecureLinkEgress\x12!\n" +
 	"\fnetwork_name\x18\x01 \x01(\tR\vnetworkName\x12\x14\n" +
 	"\x05alias\x18\x02 \x01(\tR\x05alias\x12\x1f\n" +

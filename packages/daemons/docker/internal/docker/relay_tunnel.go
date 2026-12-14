@@ -556,6 +556,16 @@ func (r *relayTunnelRouter) acceptIncoming(ctx context.Context, assignment *pb.R
 	tunnelCtx, cancel := lane.tunnelContext(ctx)
 	defer cancel()
 	// Refused tunnels are never accepted: the relay times the opener out.
+	if assignment.GetSourceAuthRequired() {
+		// Every tunnel of this endpoint has to prove its route key: one of
+		// a route Opfield does not list for it is never accepted.
+		if _, listed := r.plugin.targetResumeRequest(assignment, incoming, r.targetID); !listed {
+			r.plugin.relayStreams().targets.RefuseUnauthenticated(relayresume.OpenedPath{})
+			r.plugin.logger.Debug("relay endpoint tunnel refused: its route is not authenticated", "owner_kind", assignment.OwnerKind,
+				"owner_id", assignment.OwnerId, "relay_instance_id", r.targetID)
+			return
+		}
+	}
 	release, refusal := r.admitIncoming(assignment, incoming, cancel)
 	if refusal != "" {
 		return
@@ -607,7 +617,9 @@ func (r *relayTunnelRouter) acceptIncoming(ctx context.Context, assignment *pb.R
 	dialed, err := r.dialEndpoint(ctx, assignment)
 	if err == nil && dialed.postgres != nil {
 		// Links and Opfield's database tools: TLS-enabled PostgreSQL gets
-		// TLS from this daemon unless the client negotiates it itself.
+		// TLS from this daemon unless the client negotiates it itself; a
+		// TLS-enabled Redis or ClickHouse client that opens TLS reaches the
+		// engine's TLS port.
 		dialed.conn, err = r.plugin.databaseManager.prepareLinkConnection(ctx, dialed.conn, *dialed.postgres, tunnel, cancel)
 	}
 	if err != nil {
@@ -666,8 +678,10 @@ var errEndpointNotServed = errors.New("endpoint kind is not served here")
 // dialedEndpoint is a backend connection for an incoming tunnel.
 type dialedEndpoint struct {
 	conn net.Conn
-	// postgres: a managed PostgreSQL link whose opening the daemon still
-	// negotiates over the tunnel (prepareLinkConnection).
+	// postgres: a managed database link whose opening the daemon still
+	// negotiates over the tunnel (prepareLinkConnection): a TLS-enabled
+	// PostgreSQL, or a TLS-enabled Redis or ClickHouse whose client may open
+	// TLS itself.
 	postgres *managedDatabaseRecord
 	// ingress: a connector ingress binding (proxy secure link, container link).
 	ingress bool
@@ -693,7 +707,7 @@ func (r *relayTunnelRouter) dialEndpoint(ctx context.Context, assignment *pb.Rel
 			return dialedEndpoint{}, err
 		}
 		dialed := dialedEndpoint{conn: connection}
-		if managedDatabaseLinkNeedsPostgresTLS(record) {
+		if managedDatabaseLinkNeedsPostgresTLS(record) || managedDatabaseLinkChoosesTLSPort(record) {
 			dialed.postgres = &record
 		}
 		return dialed, nil
