@@ -273,6 +273,7 @@ import { SetupAccessService } from '@/modules/setup/setup-access.service.js';
 import { SetupTokenPolicyService } from '@/modules/setup/setup-token-policy.js';
 import { SetupWizardService } from '@/modules/setup/setup-wizard.service.js';
 import { ACMEService } from '@/modules/ssl/acme.service.js';
+import { DatabaseAcmeAccountStore } from '@/modules/ssl/acme-account-store.js';
 import { resolveHttp01Ingress } from '@/modules/ssl/http01-ingress.js';
 import { InternalCertificateRenewalService } from '@/modules/ssl/internal-cert-renewal.service.js';
 import { SSLService } from '@/modules/ssl/ssl.service.js';
@@ -1834,6 +1835,8 @@ export async function initializeContainer(): Promise<void> {
   });
 
   const acmeService = new ACMEService();
+  // Every order uses one stored ACME account per directory instead of registering an account per order.
+  acmeService.accountStore = new DatabaseAcmeAccountStore(db, cryptoService);
   const http01ChallengeNodes = new Map<string, string[]>();
   acmeService.onHttp01Preflight = async (domains: string[]) => {
     await Promise.all(

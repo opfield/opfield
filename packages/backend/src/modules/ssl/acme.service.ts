@@ -26,8 +26,31 @@ export interface ACMEServiceOptions {
   directoryUrl?: string;
 }
 
+/** The ACME account of one directory: its key and, once registered, its URL. */
+export interface AcmeAccountRecord {
+  accountKeyPem: string;
+  accountUrl?: string;
+  contactEmail?: string;
+}
+
+/** Where the one ACME account per directory is kept (encrypted, see DatabaseAcmeAccountStore). */
+export interface AcmeAccountStore {
+  get(directoryUrl: string): Promise<AcmeAccountRecord | null>;
+  /** Stores the account unless the directory has one already, and returns the stored one (the first writer wins). */
+  create(directoryUrl: string, account: AcmeAccountRecord): Promise<AcmeAccountRecord>;
+  setAccountUrl(directoryUrl: string, accountUrl: string): Promise<void>;
+}
+
 export class ACMEService {
   constructor(private readonly options: ACMEServiceOptions = {}) {}
+
+  /**
+   * Set by bootstrap: every order without a key of its own uses the stored account of its directory, registered once,
+   * instead of registering a new account per order (the CA limits new registrations per address).
+   */
+  accountStore?: AcmeAccountStore;
+  /** Account setup per directory runs one at a time, so concurrent first orders register one account. */
+  private readonly accountSetups = new Map<string, Promise<unknown>>();
 
   /** Set by bootstrap to resolve and deploy HTTP-01 challenges through Domain ingress affinity. */
   onHttp01Preflight?: (domains: string[]) => Promise<void>;
@@ -44,6 +67,73 @@ export class ACMEService {
       );
     }
     return email;
+  }
+
+  /**
+   * A client on the stored account of the directory. Without a stored account one is created, registered and
+   * stored first; with no store configured every call registers a new account, as before.
+   */
+  private async directoryAccountClient(
+    staging: boolean | undefined,
+    contactEmail?: string
+  ): Promise<{ client: acme.Client; accountKey: Buffer }> {
+    const directoryUrl = this.getDirectoryUrl(staging);
+    const store = this.accountStore;
+    if (!store) {
+      const accountKey = await acme.crypto.createPrivateKey();
+      const client = new acme.Client({ directoryUrl, accountKey });
+      await this.createAccount(client, contactEmail);
+      return { client, accountKey };
+    }
+    const account = await this.oneSetupPerDirectory(directoryUrl, async () => {
+      const stored = await store.get(directoryUrl);
+      if (stored?.accountUrl) return stored;
+      const email = this.getAcmeEmail(contactEmail);
+      const created =
+        stored ??
+        (await store.create(directoryUrl, {
+          accountKeyPem: (await acme.crypto.createPrivateKey()).toString(),
+          contactEmail: email,
+        }));
+      if (created.accountUrl) return created;
+      const client = new acme.Client({ directoryUrl, accountKey: Buffer.from(created.accountKeyPem) });
+      // A key the CA knows already (another process registered it meanwhile) returns that account.
+      await this.createAccount(client, email);
+      const accountUrl = client.getAccountUrl();
+      await store.setAccountUrl(directoryUrl, accountUrl);
+      logger.info('ACME account registered for the directory', { directoryUrl });
+      return { ...created, accountUrl };
+    });
+    const accountKey = Buffer.from(account.accountKeyPem);
+    return { client: new acme.Client({ directoryUrl, accountKey, accountUrl: account.accountUrl }), accountKey };
+  }
+
+  private oneSetupPerDirectory<T>(directoryUrl: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.accountSetups.get(directoryUrl) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(task);
+    const settled = run.catch(() => undefined);
+    this.accountSetups.set(directoryUrl, settled);
+    void settled.then(() => {
+      if (this.accountSetups.get(directoryUrl) === settled) this.accountSetups.delete(directoryUrl);
+    });
+    return run;
+  }
+
+  /** A client on the account whose key an order was started with (the stored account skips registration). */
+  private async accountClientForKey(
+    accountKeyPem: string,
+    staging: boolean | undefined,
+    contactEmail?: string
+  ): Promise<{ client: acme.Client; accountKey: Buffer }> {
+    const directoryUrl = this.getDirectoryUrl(staging);
+    const accountKey = Buffer.from(accountKeyPem);
+    const stored = await this.accountStore?.get(directoryUrl);
+    if (stored?.accountUrl && stored.accountKeyPem.trim() === accountKeyPem.trim()) {
+      return { client: new acme.Client({ directoryUrl, accountKey, accountUrl: stored.accountUrl }), accountKey };
+    }
+    const client = new acme.Client({ directoryUrl, accountKey });
+    await this.createAccount(client, contactEmail);
+    return { client, accountKey };
   }
 
   private async createAccount(client: acme.Client, contactEmail?: string): Promise<void> {
@@ -103,16 +193,10 @@ export class ACMEService {
 
     await this.onHttp01Preflight?.(domains);
 
-    // 1. Create account key
-    const accountKey = accountKeyPem ? Buffer.from(accountKeyPem) : await acme.crypto.createPrivateKey();
-
-    // 2. Create ACME client
-    const client = new acme.Client({
-      directoryUrl: this.getDirectoryUrl(staging),
-      accountKey,
-    });
-
-    await this.createAccount(client, contactEmail);
+    // 1-2. The account: the caller's own key, or the stored account of the directory.
+    const { client, accountKey } = accountKeyPem
+      ? await this.accountClientForKey(accountKeyPem, staging, contactEmail)
+      : await this.directoryAccountClient(staging, contactEmail);
 
     // 3. Create order
     const order = await client.createOrder({
@@ -210,16 +294,8 @@ export class ACMEService {
   }> {
     logger.info('Starting ACME DNS-01 challenge', { domains });
 
-    // 1. Create account key
-    const accountKey = await acme.crypto.createPrivateKey();
-
-    // 2. Create ACME client
-    const client = new acme.Client({
-      directoryUrl: this.getDirectoryUrl(staging),
-      accountKey,
-    });
-
-    await this.createAccount(client, contactEmail);
+    // 1-2. The stored account of the directory (the order is completed later with the same key).
+    const { client, accountKey } = await this.directoryAccountClient(staging, contactEmail);
 
     // 3. Create order
     const order = await client.createOrder({
@@ -273,14 +349,8 @@ export class ACMEService {
   }> {
     logger.info('Completing ACME DNS-01 verification', { domains });
 
-    // 1. Recreate ACME client with saved account key
-    const accountKey = Buffer.from(accountKeyPem);
-    const client = new acme.Client({
-      directoryUrl: this.getDirectoryUrl(staging),
-      accountKey,
-    });
-
-    await this.createAccount(client, contactEmail);
+    // 1. The account the order was started with
+    const { client, accountKey } = await this.accountClientForKey(accountKeyPem, staging, contactEmail);
 
     // 2. Get existing order
     const order = await client.getOrder({ url: orderUrl } as any);
