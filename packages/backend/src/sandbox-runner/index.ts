@@ -55,9 +55,11 @@ import {
 } from './artifact-path.js';
 import { readResponseBodyCapped } from './network.js';
 import {
+  enforceWorkspaceQuotas,
   evaluateWorkspaceAdmission,
   measureWorkspaceUsageBytes,
   remainingWorkspaceReservationBytes,
+  sandboxUlimits,
 } from './workspace-policy.js';
 
 const logger = createChildLogger('SandboxRunner');
@@ -108,6 +110,8 @@ const LEGACY_WORKSPACE_RESERVATION_BYTES: Record<string, number> = {
   high: 5 * 1024 * 1024 * 1024,
 };
 const RECONCILE_INTERVAL_MS = 30_000;
+/** How often running sandboxes' workspaces are checked against their reservation. */
+const WORKSPACE_QUOTA_INTERVAL_MS = 5_000;
 const ARTIFACT_ROOT = '/workspace';
 const WORKSPACE_HOST_ROOT =
   process.env.SANDBOX_RUNNER_WORKSPACE_DIR ||
@@ -376,6 +380,7 @@ async function removeContainerAndWorkspace(containerId: string): Promise<boolean
   await docker.removeContainer(containerId).catch(() => {});
   workspaceDirs.delete(containerId);
   workspaceReservations.delete(containerId);
+  workspaceQuotaStopped.delete(containerId);
   return true;
 }
 
@@ -559,6 +564,7 @@ async function containerConfig(
           CpuQuota: policy.cpuQuota,
           CpuShares: SANDBOX_CPU_SHARES,
           BlkioWeight: SANDBOX_BLKIO_WEIGHT,
+          Ulimits: sandboxUlimits(policy.workspaceBytes),
           LogConfig: {
             Type: 'json-file',
             Config: {
@@ -572,6 +578,38 @@ async function containerConfig(
   } catch (error) {
     await cleanupWorkspaceDir(workspaceDir);
     throw error;
+  }
+}
+
+const WORKSPACE_QUOTA_STOPPED_NOTE = '[sandbox] stopped: the workspace passed its size reservation or file count limit';
+/** Sandboxes the quota watch stopped, so their result can say why. */
+const workspaceQuotaStopped = new Set<string>();
+let workspaceQuotaSweepRunning = false;
+
+/**
+ * Stops a running sandbox within seconds of its workspace passing the reservation (bytes or file count). The
+ * workspace shares the host's disk, so admission alone does not bound what a running job writes.
+ */
+async function enforceRunningWorkspaceQuotas(): Promise<void> {
+  if (workspaceQuotaSweepRunning) return;
+  workspaceQuotaSweepRunning = true;
+  try {
+    const workspaces = [...workspaceDirs.entries()]
+      .filter(([containerId]) => runningTimeouts.has(containerId) && !workspaceQuotaStopped.has(containerId))
+      .map(([containerId, workspaceDir]) => ({
+        containerId,
+        workspaceDir,
+        reservationBytes: workspaceReservations.get(containerId) ?? 0,
+      }));
+    await enforceWorkspaceQuotas(workspaces, async (containerId) => {
+      workspaceQuotaStopped.add(containerId);
+      logger.warn('Stopping a sandbox whose workspace passed its reservation', { containerId });
+      await killContainerIfRunning(containerId).catch((error) => {
+        logger.warn('Failed to stop a sandbox over its workspace reservation', { containerId, error });
+      });
+    });
+  } finally {
+    workspaceQuotaSweepRunning = false;
   }
 }
 
@@ -637,7 +675,10 @@ async function executeScript(params: SandboxRunnerExecuteScriptParams): Promise<
         await killContainerIfRunning(containerId).catch(() => {});
         throw error;
       });
-    const output = truncateOutput(await docker.getContainerLogs(containerId));
+    const output = truncateOutput(
+      (await docker.getContainerLogs(containerId)) +
+        (workspaceQuotaStopped.has(containerId) ? `\n${WORKSPACE_QUOTA_STOPPED_NOTE}\n` : '')
+    );
     const workspaceUsageBytes = await workspaceUsageForProcess(containerId);
     return {
       jobId: params.policy.jobId,
@@ -1189,10 +1230,17 @@ async function main(): Promise<void> {
     });
   }, RECONCILE_INTERVAL_MS);
   reconcileTimer.unref();
+  const workspaceQuotaTimer = setInterval(() => {
+    enforceRunningWorkspaceQuotas().catch((error) => {
+      logger.warn('Sandbox workspace quota check failed', { error });
+    });
+  }, WORKSPACE_QUOTA_INTERVAL_MS);
+  workspaceQuotaTimer.unref();
 
   const shutdown = () => {
     logger.info('Sandbox runner shutting down');
     clearInterval(reconcileTimer);
+    clearInterval(workspaceQuotaTimer);
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 5_000).unref();
   };

@@ -221,7 +221,7 @@ AI Workspace settings control the provider, request limits, tool exposure, web s
 
 ## Sandbox Runner
 - sandboxEnabled: expose sandbox execution and artifact tools to the assistant.
-- sandboxDefaultTier: default resource tier. The agent may request a tier only if the user has the required scope. Tier workspace sizes are soft quotas; the runner refuses new reservations at 80% host-disk use and removes workspaces at terminal cleanup.
+- sandboxDefaultTier: default resource tier. The agent may request a tier only if the user has the required scope. Tier workspace sizes are enforced by the runner: it refuses new reservations at 80% host-disk use, stops a running job within seconds once its workspace passes its size or 200,000 files, limits every file a job writes to the workspace size, and removes workspaces at terminal cleanup.
 - Sandbox tools are intentionally excluded from MCP exposure and are available only to the assistant when enabled and permitted.`,
 
   gitlab: `# GitLab Integrations

@@ -1416,6 +1416,7 @@ export interface DockerCreateContainerConfig {
     CpuQuota?: number;
     CpuShares?: number;
     BlkioWeight?: number;
+    Ulimits?: Array<{ Name: string; Soft: number; Hard: number }>;
     Tmpfs?: Record<string, string>;
     LogConfig?: {
       Type: string;
