@@ -12,6 +12,8 @@ import {
 import { commercialModuleUnavailable } from '@/edition/unavailable.js';
 import { grantCreatedResourcePermissions } from '@/lib/created-resource-permissions.js';
 import { AppError } from '@/middleware/error-handler.js';
+import { receivedLayerSecrets } from '@/modules/apps/app-container-layer.js';
+import { layerOwnerKey } from '@/modules/apps/app-env-layer.js';
 import type { AuditService } from '@/modules/audit/audit.service.js';
 import type { LicensePolicyService } from '@/modules/license/license-policy.service.js';
 import type { NotificationEvaluatorService } from '@/modules/notifications/notification-evaluator.service.js';
@@ -1857,11 +1859,15 @@ export class DockerManagementService {
         this.secretService ? dockerSecretEnvMatcher(this.secretService, dockerSecretEnvOwners(nodeId, inspect)) : null,
       storedValues: async () => {
         if (!containerName) return { environment: [], secrets: [] };
-        const [env, secrets] = await Promise.all([
+        const [env, secrets, layer] = await Promise.all([
           this.environmentService?.getDecryptedMap(nodeId, containerName),
           this.secretService?.getDecryptedMap(nodeId, containerName),
+          receivedLayerSecrets([{ kind: 'container', ownerKey: layerOwnerKey('container', containerName, nodeId) }]),
         ]);
-        return { environment: Object.values(env ?? {}), secrets: Object.values(secrets ?? {}) };
+        return {
+          environment: Object.values(env ?? {}),
+          secrets: [...Object.values(secrets ?? {}), ...layer.values],
+        };
       },
       inspect: async (timeoutMs) =>
         parseBounded(await this.nodeDispatch.sendDockerContainerCommand(nodeId, 'inspect', { containerId }, timeoutMs)),

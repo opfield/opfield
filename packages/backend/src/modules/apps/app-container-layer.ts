@@ -7,6 +7,7 @@ import {
   type EnvironmentLayer,
   emptyLayer,
   type LayerAppliedState,
+  type LayerOwnerKind,
   layerOwnerKey,
 } from './app-env-layer.js';
 
@@ -114,6 +115,47 @@ export async function copyContainerLayer(nodeId: string, fromName: string, toNam
     keys: previous.appliedKeys,
     digest: previous.appliedDigest,
   });
+}
+
+/** A workload that may have received an environment layer: `ownerKey` as layerOwnerKey builds it. */
+export interface LayerSecretOwner {
+  kind: LayerOwnerKind;
+  ownerKey: string;
+}
+
+/**
+ * The environment secrets the given workloads received with their last create, recreate, deploy or apply: the keys
+ * they arrived under (a key the layer no longer holds as a variable counts, the runtime may still carry its value)
+ * and their current values. Environment secrets are write-only, so wherever a workload's own secrets are masked these
+ * are masked too. Empty when apps are not wired.
+ */
+export async function receivedLayerSecrets(
+  owners: ReadonlyArray<LayerSecretOwner>
+): Promise<{ keys: Set<string>; values: Set<string> }> {
+  const keys = new Set<string>();
+  const values = new Set<string>();
+  const service = layerService();
+  if (!service) return { keys, values };
+  const layers = new Map<string, Promise<EnvironmentLayer>>();
+  for (const owner of owners) {
+    const state = await service.appliedState(owner.kind, owner.ownerKey);
+    if (!state) continue;
+    let layer = emptyLayer();
+    if (state.environmentId) {
+      let resolved = layers.get(state.environmentId);
+      if (!resolved) {
+        resolved = service.resolveLayer(state.environmentId);
+        layers.set(state.environmentId, resolved);
+      }
+      layer = await resolved;
+    }
+    for (const [key, value] of Object.entries(layer.secrets)) {
+      keys.add(key);
+      if (value) values.add(value);
+    }
+    for (const key of state.appliedKeys) if (!Object.hasOwn(layer.vars, key)) keys.add(key);
+  }
+  return { keys, values };
 }
 
 /** What the environment view shows as inherited: variables with values, secret keys only. */

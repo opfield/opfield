@@ -23,11 +23,10 @@ export async function getContainerEnv(context: DockerEnvOperationContext, nodeId
   const name = (inspect?.Name ?? '').replace(/^\//, '');
 
   // Secrets have their own endpoint: the env leaves out every entry that carries one, a deployment slot's link
-  // credentials and a Compose service's interpolated secrets included.
+  // credentials, a Compose service's interpolated secrets and the app environment's secrets included.
+  const owners = dockerSecretEnvOwners(nodeId, inspect);
   const carriesSecret =
-    context.secretService && name
-      ? await dockerSecretEnvMatcher(context.secretService, dockerSecretEnvOwners(nodeId, inspect))
-      : null;
+    context.secretService && name ? await dockerSecretEnvMatcher(context.secretService, owners) : null;
   const secretFiltered = carriesSecret ? allEnv.filter((entry) => !carriesSecret(entry)) : allEnv;
   // Keys from the app environment layer are the environment's, not the container's own env.
   const layerKeys =
@@ -41,7 +40,12 @@ export async function getContainerEnv(context: DockerEnvOperationContext, nodeId
     const storedEnv = await context.environmentService.getDecryptedMap(nodeId, name);
     if (Object.keys(storedEnv).length > 0) {
       const storedList = envMapToList(storedEnv);
-      return carriesSecret ? storedList.filter((entry) => !carriesSecret(entry)) : storedList;
+      // The stored env is the container's own: a key it shares with an environment secret is its own override, shown
+      // unless it holds that secret's value.
+      const storedSecret = context.secretService
+        ? await dockerSecretEnvMatcher(context.secretService, owners, { appLayer: 'copies' })
+        : null;
+      return storedSecret ? storedList.filter((entry) => !storedSecret(entry)) : storedList;
     }
 
     await context.environmentService.seedFromRuntimeIfMissing(nodeId, name, envListToMap(visibleEnv));
