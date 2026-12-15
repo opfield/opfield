@@ -271,3 +271,30 @@ describe('DockerManagementService.killContainer', () => {
     expect(service.getContainerTransition('node-1', 'api')).toBeUndefined();
   });
 });
+
+describe('DockerManagementService.startContainer', () => {
+  it('answers a start Docker still holds after the command wait as still running, not as a lost node', async () => {
+    const { service, dispatch } = createService('created');
+    dispatch.sendDockerContainerCommand.mockImplementation(async (_node: string, action: string) => {
+      if (action === 'inspect') return inspectResult('created');
+      if (action === 'start') throw new Error('Command 0f1e2d3c timed out after 30000ms');
+      return { success: true };
+    });
+
+    const start = service.startContainer('node-1', 'container-1', 'user-1');
+
+    await expect(start).rejects.toMatchObject({ statusCode: 504, code: 'CONTAINER_OPERATION_TIMEOUT' });
+    await expect(start).rejects.toThrow(/node is online.*has not finished starting the container/);
+  });
+
+  it('leaves a start lost with the node stream as a node loss', async () => {
+    const { service, dispatch } = createService('created');
+    dispatch.sendDockerContainerCommand.mockImplementation(async (_node: string, action: string) => {
+      if (action === 'inspect') return inspectResult('created');
+      if (action === 'start') throw new Error('Node disconnected');
+      return { success: true };
+    });
+
+    await expect(service.startContainer('node-1', 'container-1', 'user-1')).rejects.toThrow(/^Node disconnected$/);
+  });
+});
