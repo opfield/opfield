@@ -137,22 +137,19 @@ adminRoutes.openapi({ ...listDeletedAdminUsersRoute, middleware: requireScope('a
   return c.json(await listDeletedAdminUsers(adminUserActor(c)));
 });
 
-adminRoutes.openapi(
-  { ...listAdminUserFoldersRoute, middleware: requireAnyAdminScope('admin:users') },
-  async (c) => {
-    const service = container.resolve(AdminUserFolderService);
-    const scopes = c.get('effectiveScopes') || [];
-    const data = await service.getFolderTree(
-      hasScope(scopes, 'admin:users') || hasScope(scopes, 'admin:users')
-        ? { includeAllFolders: true }
-        : {
-            allowedResourceIds: getResourceScopedIds(scopes, 'admin:users'),
-            allowedFolderIds: getFolderScopedIds(scopes, ['admin:users']),
-          }
-    );
-    return c.json({ data });
-  }
-);
+adminRoutes.openapi({ ...listAdminUserFoldersRoute, middleware: requireAnyAdminScope('admin:users') }, async (c) => {
+  const service = container.resolve(AdminUserFolderService);
+  const scopes = c.get('effectiveScopes') || [];
+  const data = await service.getFolderTree(
+    hasScope(scopes, 'admin:users') || hasScope(scopes, 'admin:users')
+      ? { includeAllFolders: true }
+      : {
+          allowedResourceIds: getResourceScopedIds(scopes, 'admin:users'),
+          allowedFolderIds: getFolderScopedIds(scopes, ['admin:users']),
+        }
+  );
+  return c.json({ data });
+});
 
 adminRoutes.openapi({ ...createAdminUserFolderRoute, middleware: requireScopeBase('admin:users') }, async (c) => {
   const service = container.resolve(AdminUserFolderService);
