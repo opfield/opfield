@@ -1026,6 +1026,8 @@ func (p *NginxPlugin) SyncProxySecureLinks(command *pb.SyncProxySecureLinksComma
 		// binding at this point; open ones whose candidate already holds the
 		// lease without waiting for the next periodic sweep (D8, A8).
 		p.availabilityLease.reconcileSockets()
+		// A relay that refused this node's gate watch is asked again at once when members arrived.
+		p.availabilityLease.noteSecureLinksSynced()
 	}
 	detail, err := json.Marshal(map[string]any{"bindings": statuses})
 	return string(detail), err
