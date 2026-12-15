@@ -157,15 +157,16 @@ export class HostingConnectorsService {
 
   safe(row: HostingConnectorRow) {
     const settings = this.settings(row);
-    // Internal automation authority and trust material stay server-side. CA/pin are exposed only in configuration().
+    // Internal automation authority and the CA stay server-side; the CA is exposed only in configuration(). The pin
+    // is public: it stays in settings too, so the settings read here can be written back unchanged.
     const {
       ownerId: _owner,
       authority: _authority,
       proxmoxAllocationAuthority: _allocation,
       caCertificate,
-      certificateFingerprint,
       ...publicSettings
     } = settings;
+    const certificateFingerprint = settings.certificateFingerprint;
     return {
       id: row.id,
       provider: row.provider,
