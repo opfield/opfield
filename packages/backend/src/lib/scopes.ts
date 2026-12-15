@@ -85,6 +85,7 @@ export const MANUAL_APPROVAL_SCOPES = [
   'admin:audit',
   'audit:siem:manage',
   'admin:details:certificates',
+  'diagnostics:logs',
   'admin:update',
   'admin:system',
   'admin:users',
