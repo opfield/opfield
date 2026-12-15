@@ -38,10 +38,10 @@ const availabilityLeaseAdoptionGrace = 10 * time.Second
 const availabilityLeaseReconnectDelay = time.Second
 
 // A relay refuses the gate watch of a node it does not know as a lease observer: a node with no lease-gated Secure
-// Link member on it. Such a node asks again rarely, and at once when a member is added to it; a node whose members
-// are refused backs off up to availabilityLeaseDeniedMaxDelay and warns once per availabilityLeaseDeniedWarnEvery.
+// Link member on it. Such a node asks again after availabilityLeaseNoMemberDelay, and at once when a member is added
+// to it; a node whose members are refused asks again every availabilityLeaseReconnectDelay and warns once per
+// availabilityLeaseDeniedWarnEvery.
 const (
-	availabilityLeaseDeniedMaxDelay  = 15 * time.Second
 	availabilityLeaseNoMemberDelay   = 5 * time.Minute
 	availabilityLeaseDeniedWarnEvery = 10 * time.Minute
 )

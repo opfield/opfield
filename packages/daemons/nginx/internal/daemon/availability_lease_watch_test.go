@@ -22,14 +22,20 @@ type gateWatchRelay struct {
 	mu      sync.Mutex
 	allowed bool
 	calls   []time.Time
+	// onRefusal runs inside a refused call, before the refusal reaches the daemon.
+	onRefusal func()
 }
 
 func (r *gateWatchRelay) WatchLeaseGates(_ *relayv1.LeaseGateWatchRequest, stream grpc.ServerStreamingServer[relayv1.LeaseGateSnapshot]) error {
 	r.mu.Lock()
 	r.calls = append(r.calls, time.Now())
-	allowed := r.allowed
+	allowed, onRefusal := r.allowed, r.onRefusal
+	r.onRefusal = nil
 	r.mu.Unlock()
 	if !allowed {
+		if onRefusal != nil {
+			onRefusal()
+		}
 		return status.Error(codes.PermissionDenied, "client is not an availability lease member or observer")
 	}
 	snapshot := &relayv1.LeaseGateSnapshot{RelayMemberId: "relay-1", Gates: []*relayv1.LeaseGateView{{PolicyId: "policy-watched"}}}
@@ -160,20 +166,15 @@ func TestLeaseMemberAddedLaterStartsTheGateWatchAtOnce(t *testing.T) {
 	})
 }
 
-func TestRefusedGateWatchWithLeaseMembersBacksOffAndWarnsOnce(t *testing.T) {
+func TestRefusedGateWatchWithLeaseMembersRetriesEverySecondAndWarnsOnce(t *testing.T) {
 	coordinator, sockets, warns := leaseWatchCoordinator(t)
 	addLeaseMember(sockets)
 	refused := status.Error(codes.PermissionDenied, "client is not an availability lease member or observer")
 	var denial leaseWatchDenial
 	start := time.Now()
-	var delays []time.Duration
 	for i := 0; i < 6; i++ {
-		delays = append(delays, coordinator.noteWatchDenied(&denial, "relay-1", refused, start.Add(time.Duration(i)*time.Second)))
-	}
-	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, availabilityLeaseDeniedMaxDelay, availabilityLeaseDeniedMaxDelay}
-	for i := range want {
-		if delays[i] != want[i] {
-			t.Fatalf("delays %v, want %v", delays, want)
+		if delay := coordinator.noteWatchDenied(&denial, "relay-1", refused, start.Add(time.Duration(i)*time.Second)); delay != availabilityLeaseReconnectDelay {
+			t.Fatalf("refusal %d: retry in %s, want %s as for any other failure", i+1, delay, availabilityLeaseReconnectDelay)
 		}
 	}
 	if count := warns.count(); count != 1 {
@@ -182,5 +183,61 @@ func TestRefusedGateWatchWithLeaseMembersBacksOffAndWarnsOnce(t *testing.T) {
 	coordinator.noteWatchDenied(&denial, "relay-1", refused, start.Add(availabilityLeaseDeniedWarnEvery+time.Second))
 	if count := warns.count(); count != 2 {
 		t.Fatalf("a refusal that lasts was not warned about again (%d warnings)", count)
+	}
+}
+
+func TestLeaseMembersGetTheGateViewWithinASecondOfTheRelayAdmittingThem(t *testing.T) {
+	relay := &gateWatchRelay{}
+	conn := dialGateWatchRelay(t, relay)
+	coordinator, sockets, _ := leaseWatchCoordinator(t)
+	addLeaseMember(sockets)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go coordinator.runForTarget(ctx, conn, "relay-1")
+
+	// The relay refuses a few times (a relay that does not know the node as an observer yet), then admits it.
+	time.Sleep(3500 * time.Millisecond)
+	if calls := relay.callCount(); calls < 3 {
+		t.Fatalf("a node with lease members asked the refusing relay %d times in 3.5s", calls)
+	}
+	relay.allow()
+	admitted := time.Now()
+	eventually(t, 1500*time.Millisecond, "the gate view did not arrive within ~1s of the relay admitting the node", func() bool {
+		return coordinator.gates.Reported("policy-watched", time.Now())
+	})
+	t.Logf("gate view %s after the relay admitted the node", time.Since(admitted).Round(time.Millisecond))
+}
+
+func TestMembersAddedDuringARefusedWatchWakeTheRetry(t *testing.T) {
+	relay := &gateWatchRelay{}
+	conn := dialGateWatchRelay(t, relay)
+	coordinator, sockets, _ := leaseWatchCoordinator(t)
+	// The sync lands while the refused call is still on its way back, before the refusal is judged.
+	relay.onRefusal = func() {
+		addLeaseMember(sockets)
+		coordinator.noteSecureLinksSynced()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go coordinator.runForTarget(ctx, conn, "relay-1")
+	eventually(t, 3*time.Second, "the watch was not asked for again", func() bool { return relay.callCount() >= 2 })
+	relay.mu.Lock()
+	gap := relay.calls[1].Sub(relay.calls[0])
+	relay.mu.Unlock()
+	if gap > 500*time.Millisecond {
+		t.Fatalf("the members added during the refused call did not wake the retry: asked again after %s", gap)
+	}
+}
+
+func TestWatchRetryTakesTheMembersSignalBeforeItJudgesARefusal(t *testing.T) {
+	coordinator, sockets, _ := leaseWatchCoordinator(t)
+	signal := coordinator.membersAddedSignal()
+	// A sync between the refusal and the wait.
+	addLeaseMember(sockets)
+	coordinator.noteSecureLinksSynced()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if woken, ok := coordinator.waitWatchRetry(ctx, availabilityLeaseNoMemberDelay, signal); !woken || !ok {
+		t.Fatalf("the wait missed a sync that came before it (woken=%v ok=%v)", woken, ok)
 	}
 }

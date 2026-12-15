@@ -1,15 +1,16 @@
 package lifecycle
 
 import (
+	"encoding/json"
 	"sync"
 	"time"
 
 	pb "github.com/opfield/opfield/daemon-shared/opfieldv1"
 )
 
-// containerCommandSettleLimit bounds how long a session end or a daemon update waits for the container commands
-// received before it. A command dockerd holds longer keeps running and delivers its result through the outbox; the
-// commands queued behind it are answered as not started.
+// containerCommandSettleLimit bounds how long a session waits, in all, for the container commands it received
+// (before a daemon update, and when it ends). A command dockerd holds longer keeps running and delivers its result
+// through the outbox; the commands queued behind it are answered as not started.
 var containerCommandSettleLimit = 2 * time.Minute
 
 // containerCommandQueue runs Docker container commands off the command receive loop. The commands to one
@@ -35,6 +36,8 @@ type containerCommandQueue struct {
 	// pending holds the commands not started yet, per container. A key is present while a worker drains it.
 	pending map[string][]*pb.OpfieldCommand
 	ended   bool
+	// waited is how long settle waited so far in this session, against containerCommandSettleLimit.
+	waited time.Duration
 	// workers counts the draining workers; idle closes when the last one exits.
 	workers int
 	idle    chan struct{}
@@ -104,8 +107,9 @@ func (q *containerCommandQueue) drain(key string) {
 	}
 }
 
-// settle waits until every command submitted so far finished, at most limit. The commands still queued then are
-// taken off their queues and answered as not started; the running ones finish on their own.
+// settle waits until every command submitted so far finished, at most what is left of limit in this session.
+// The commands still queued then are taken off their queues and answered as not started; the running ones finish
+// on their own.
 func (q *containerCommandQueue) settle(limit time.Duration) {
 	q.mu.Lock()
 	if q.workers == 0 {
@@ -113,19 +117,25 @@ func (q *containerCommandQueue) settle(limit time.Duration) {
 		return
 	}
 	idle := q.idle
+	left := max(limit-q.waited, 0)
 	q.mu.Unlock()
-	timer := time.NewTimer(limit)
+	started := time.Now()
+	timer := time.NewTimer(left)
 	defer timer.Stop()
+	timedOut := false
 	select {
 	case <-idle:
-		return
 	case <-timer.C:
+		timedOut = true
 	}
 	var abandoned []*pb.OpfieldCommand
 	q.mu.Lock()
-	for key, queued := range q.pending {
-		abandoned = append(abandoned, queued...)
-		q.pending[key] = nil
+	q.waited += time.Since(started)
+	if timedOut {
+		for key, queued := range q.pending {
+			abandoned = append(abandoned, queued...)
+			q.pending[key] = nil
+		}
 	}
 	q.mu.Unlock()
 	for _, cmd := range abandoned {
@@ -133,11 +143,47 @@ func (q *containerCommandQueue) settle(limit time.Duration) {
 	}
 }
 
+// cancelQueued takes the commands not started yet off the queues of keys and returns them, oldest first per key.
+func (q *containerCommandQueue) cancelQueued(keys ...string) []*pb.OpfieldCommand {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var cancelled []*pb.OpfieldCommand
+	seen := map[string]bool{}
+	for _, key := range keys {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if queued, draining := q.pending[key]; draining && len(queued) > 0 {
+			cancelled = append(cancelled, queued...)
+			q.pending[key] = nil
+		}
+	}
+	return cancelled
+}
+
 // end answers the commands not started yet as unstarted and waits for the running ones, as the receive loop
-// waited for the command it ran when the session ended, at most containerCommandSettleLimit.
+// waited for the command it ran when the session ended, for what is left of containerCommandSettleLimit.
 func (q *containerCommandQueue) end() {
 	q.mu.Lock()
 	q.ended = true
 	q.mu.Unlock()
 	q.settle(containerCommandSettleLimit)
+}
+
+// killQueueKeys names the queues an emergency kill clears: its container_id, and the container name it targets
+// instead when it names one (the docker plugin's kill reads containerName from config_json). The shared queue of
+// the commands without a container (list, create) is never one of them.
+func killQueueKeys(cmd *pb.DockerContainerCommand) []string {
+	var keys []string
+	if cmd.GetContainerId() != "" {
+		keys = append(keys, cmd.GetContainerId())
+	}
+	var params struct {
+		ContainerName string `json:"containerName"`
+	}
+	if cmd.GetConfigJson() != "" && json.Unmarshal([]byte(cmd.GetConfigJson()), &params) == nil && params.ContainerName != "" {
+		keys = append(keys, params.ContainerName)
+	}
+	return keys
 }

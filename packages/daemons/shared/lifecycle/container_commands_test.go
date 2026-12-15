@@ -540,3 +540,80 @@ func eventually(t *testing.T, within time.Duration, what string, done func() boo
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestKillCancelsTheCommandsQueuedForItsContainer(t *testing.T) {
+	session := startContainerSession(t)
+	session.plugin.hold("start-a")
+	session.send(containerCommand("start-a", "start", "container-a"))
+	session.waitEntered("start-a")
+	session.send(containerCommand("restart-a", "restart", "container-a"))
+	session.plugin.hold("start-web")
+	session.send(containerCommand("start-web", "start", "web"))
+	session.waitEntered("start-web")
+	session.send(containerCommand("update-web", "update", "web"))
+	session.plugin.hold("create")
+	session.send(containerCommand("create", "create", ""))
+	session.waitEntered("create")
+	session.send(containerCommand("list", "list", ""))
+
+	kill := containerCommand("kill-a", "kill", "container-a")
+	kill.GetDockerContainer().ConfigJson = `{"containerName":"web"}`
+	session.send(kill)
+	results := map[string]*pb.CommandResult{}
+	for len(results) < 3 {
+		result := session.nextResult()
+		results[result.CommandId] = result
+	}
+	for _, cancelled := range []string{"restart-a", "update-web"} {
+		if result := results[cancelled]; result == nil || result.Success || result.Error != "cancelled by an emergency kill of the container" {
+			t.Fatalf("%s was not cancelled by the kill: %v", cancelled, results)
+		}
+	}
+	if result := results["kill-a"]; result == nil || !result.Success {
+		t.Fatalf("the kill did not run while the start is held: %v", results)
+	}
+
+	session.plugin.release("start-a")
+	session.plugin.release("start-web")
+	session.plugin.release("create")
+	got := map[string]bool{}
+	for len(got) < 4 {
+		got[session.nextResult().CommandId] = true
+	}
+	if !got["start-a"] || !got["start-web"] || !got["create"] || !got["list"] {
+		t.Fatalf("expected the held commands and the list of the shared queue to finish, got %v", got)
+	}
+	ran := map[string]bool{}
+	for _, id := range session.plugin.ranCommands() {
+		ran[id] = true
+	}
+	if ran["restart-a"] || ran["update-web"] {
+		t.Fatalf("a command cancelled by the kill ran: %v", session.plugin.ranCommands())
+	}
+}
+
+func TestSessionEndAfterADaemonUpdateDoesNotWaitAgain(t *testing.T) {
+	previous := containerCommandSettleLimit
+	containerCommandSettleLimit = time.Second
+	t.Cleanup(func() { containerCommandSettleLimit = previous })
+	session := startContainerSession(t)
+	session.plugin.hold("start-a")
+	defer session.plugin.release("start-a")
+	session.send(containerCommand("start-a", "start", "container-a"))
+	session.waitEntered("start-a")
+	session.send(&pb.OpfieldCommand{CommandId: "update", Payload: &pb.OpfieldCommand_UpdateDaemon{UpdateDaemon: &pb.UpdateDaemonCommand{TargetVersion: "v9.9.9"}}})
+	if result := session.nextResult(); result.CommandId != "update" {
+		t.Fatalf("expected the update result, got %v", result)
+	}
+
+	stopping := time.Now()
+	session.cancel()
+	select {
+	case <-session.ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the session did not end")
+	}
+	if waited := time.Since(stopping); waited > 400*time.Millisecond {
+		t.Fatalf("the session end waited %s more for a command the update already waited the whole limit for", waited)
+	}
+}

@@ -25,6 +25,9 @@ func (c *availabilityLeaseCoordinator) runForTarget(ctx context.Context, conn *g
 	client := relayv1.NewTunnelBrokerClient(conn)
 	var denial leaseWatchDenial
 	for ctx.Err() == nil {
+		// Taken before the attempt: a sync that adds members while it runs, or right after its refusal was judged,
+		// still wakes the wait below.
+		membersAdded := c.membersAddedSignal()
 		var failure error
 		stream, err := client.WatchLeaseGates(ctx, &relayv1.LeaseGateWatchRequest{})
 		if err != nil {
@@ -50,7 +53,7 @@ func (c *availabilityLeaseCoordinator) runForTarget(ctx context.Context, conn *g
 		} else {
 			c.logf("availability lease gate watch to relay %s failed: %v", relayID, failure)
 		}
-		woken, ok := c.waitWatchRetry(ctx, delay)
+		woken, ok := c.waitWatchRetry(ctx, delay, membersAdded)
 		if !ok {
 			return
 		}
@@ -71,10 +74,11 @@ type leaseWatchDenial struct {
 // a node is one when a lease-gated Secure Link member is on it. Without one the
 // refusal is expected: logged at Debug, asked again rarely. A refusal while
 // members are on this node keeps every one of them closed until the relay
-// allows the watch (B1): warned about, but once per
-// availabilityLeaseDeniedWarnEvery rather than at every retry, and retried
-// with a backoff. Lease-bound bindings stay closed throughout:
-// reconcileSockets never opens one without a fresh, admitting view.
+// allows the watch (B1): retried every availabilityLeaseReconnectDelay, so the
+// members open as soon as the relay admits the node, and warned about once per
+// availabilityLeaseDeniedWarnEvery rather than at every retry. Lease-bound
+// bindings stay closed throughout: reconcileSockets never opens one without a
+// fresh, admitting view.
 func (c *availabilityLeaseCoordinator) noteWatchDenied(denial *leaseWatchDenial, relayID string, err error, now time.Time) time.Duration {
 	denial.count++
 	if !c.hasLeaseMembers() {
@@ -88,11 +92,7 @@ func (c *availabilityLeaseCoordinator) noteWatchDenied(denial *leaseWatchDenial,
 	} else {
 		c.logf("availability lease gate watch to relay %s refused again (%d in a row): %v", relayID, denial.count, err)
 	}
-	delay := availabilityLeaseReconnectDelay
-	for i := 1; i < denial.count && delay < availabilityLeaseDeniedMaxDelay; i++ {
-		delay *= 2
-	}
-	return min(delay, availabilityLeaseDeniedMaxDelay)
+	return availabilityLeaseReconnectDelay
 }
 
 func (c *availabilityLeaseCoordinator) hasLeaseMembers() bool {
@@ -114,12 +114,17 @@ func (c *availabilityLeaseCoordinator) noteSecureLinksSynced() {
 	c.membersAdded = make(chan struct{})
 }
 
-// waitWatchRetry waits delay, or less when members were added meanwhile
-// (woken). ok is false once ctx ended.
-func (c *availabilityLeaseCoordinator) waitWatchRetry(ctx context.Context, delay time.Duration) (woken, ok bool) {
+// membersAddedSignal returns the channel the next sync that leaves lease
+// members on this node closes.
+func (c *availabilityLeaseCoordinator) membersAddedSignal() <-chan struct{} {
 	c.mu.Lock()
-	membersAdded := c.membersAdded
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	return c.membersAdded
+}
+
+// waitWatchRetry waits delay, or less when membersAdded closes meanwhile
+// (woken). ok is false once ctx ended.
+func (c *availabilityLeaseCoordinator) waitWatchRetry(ctx context.Context, delay time.Duration, membersAdded <-chan struct{}) (woken, ok bool) {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {

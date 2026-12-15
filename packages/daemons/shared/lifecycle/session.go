@@ -479,7 +479,15 @@ func runSession(ctx context.Context, conn *grpc.ClientConn, d *DaemonBase) error
 			continue
 		case *pb.OpfieldCommand_DockerContainer:
 			if cmd.GetDockerContainer().GetAction() == "kill" {
-				// An emergency stop: it must not wait behind the command it may be meant to end.
+				// An emergency stop: it must not wait behind the command it may be meant to end, and the commands
+				// to the container still queued before it do not run after it (they could start it again).
+				for _, cancelled := range containerCommands.cancelQueued(killQueueKeys(cmd.GetDockerContainer())...) {
+					sendAsyncResult(&pb.CommandResult{
+						CommandId: cancelled.CommandId,
+						Success:   false,
+						Error:     "cancelled by an emergency kill of the container",
+					}, "container command cancelled by kill")
+				}
 				dispatchAsync(nil, cmd, d.plugin.HandleCommand)
 				continue
 			}
