@@ -308,6 +308,19 @@ func runSession(ctx context.Context, conn *grpc.ClientConn, d *DaemonBase) error
 	sendAsyncCommandResult := func(c *pb.OpfieldCommand, handle func(*pb.OpfieldCommand) *pb.CommandResult) {
 		dispatchAsync(genericPool, c, handle)
 	}
+	// dropExpiredContainerCommand answers a container command that expired while it waited behind a slow one to
+	// its container, as the loop answered a command that expired while it waited in the stream.
+	dropExpiredContainerCommand := func(c *pb.OpfieldCommand) {
+		d.logger.Warn("dropping expired Opfield command", "command_id", c.CommandId)
+		if c.CommandId != "" {
+			sendAsyncResult(&pb.CommandResult{
+				CommandId: c.CommandId,
+				Success:   false,
+				Error:     "command expired before the daemon started it",
+			}, "container command expiry result")
+		}
+	}
+	containerCommandExpired := func(c *pb.OpfieldCommand) bool { return clock.expired(c, time.Now()) }
 	containerCommands := newContainerCommandQueue(func(c *pb.OpfieldCommand, ended bool) {
 		if ended {
 			// Opfield keeps the command pending across the reconnect: answer it on the next session.
@@ -318,27 +331,33 @@ func runSession(ctx context.Context, conn *grpc.ClientConn, d *DaemonBase) error
 			}, "unstarted command result")
 			return
 		}
-		// Checked again where the loop checked it before running a command: a command that waited behind a
-		// slow one to the same container may have expired meanwhile.
-		if clock.expired(c, time.Now()) {
-			d.logger.Warn("dropping expired Opfield command", "command_id", c.CommandId)
-			if c.CommandId != "" {
-				sendAsyncResult(&pb.CommandResult{
-					CommandId: c.CommandId,
-					Success:   false,
-					Error:     "command expired before the daemon started it",
-				}, "container command expiry result")
-			}
+		// Checked again where the loop checked it before running a command.
+		if containerCommandExpired(c) {
+			dropExpiredContainerCommand(c)
 			return
 		}
 		sendAsyncResult(d.plugin.HandleCommand(c), "container command result")
-	})
+	}, containerCommandExpired, dropExpiredContainerCommand)
 	// Runs before the session hands its results over to the outbox and the plugin ends the session.
 	defer containerCommands.end()
 	var grantSyncs *grantSyncWorker
 	if relayPlugin, ok := d.plugin.(RelayTunnelPlugin); ok {
 		grantSyncs = newGrantSyncWorker(sessionCtx, &d.grantSyncs, relayPlugin.SyncRelayGrants, func(result *pb.CommandResult) {
 			sendAsyncResult(result, "relay grant sync result")
+		})
+	}
+	// dropExpired answers a command that arrived after Opfield stopped waiting for it, without running it.
+	dropExpired := func(c *pb.OpfieldCommand) error {
+		d.logger.Warn("dropping expired Opfield command", "command_id", c.CommandId)
+		if c.CommandId == "" {
+			return nil
+		}
+		return writer.Send(&pb.DaemonMessage{
+			Payload: &pb.DaemonMessage_CommandResult{CommandResult: &pb.CommandResult{
+				CommandId: c.CommandId,
+				Success:   false,
+				Error:     "command expired before the daemon received it",
+			}},
 		})
 	}
 	controlReady := false
@@ -394,17 +413,8 @@ func runSession(ctx context.Context, conn *grpc.ClientConn, d *DaemonBase) error
 
 		// A command Opfield already stopped waiting for must not run.
 		if clock.expired(cmd, receivedAt) {
-			d.logger.Warn("dropping expired Opfield command", "command_id", cmd.CommandId)
-			if cmd.CommandId != "" {
-				if err := writer.Send(&pb.DaemonMessage{
-					Payload: &pb.DaemonMessage_CommandResult{CommandResult: &pb.CommandResult{
-						CommandId: cmd.CommandId,
-						Success:   false,
-						Error:     "command expired before the daemon received it",
-					}},
-				}); err != nil {
-					return err
-				}
+			if err := dropExpired(cmd); err != nil {
+				return err
 			}
 			continue
 		}
@@ -468,6 +478,11 @@ func runSession(ctx context.Context, conn *grpc.ClientConn, d *DaemonBase) error
 			})
 			continue
 		case *pb.OpfieldCommand_DockerContainer:
+			if cmd.GetDockerContainer().GetAction() == "kill" {
+				// An emergency stop: it must not wait behind the command it may be meant to end.
+				dispatchAsync(nil, cmd, d.plugin.HandleCommand)
+				continue
+			}
 			// In order per container, off the receive loop (container_commands.go).
 			containerCommands.submit(cmd)
 			continue
@@ -598,8 +613,15 @@ func runSession(ctx context.Context, conn *grpc.ClientConn, d *DaemonBase) error
 		case *pb.OpfieldCommand_UpdateDaemon:
 			// Self-update: download new binary, replace it on disk, acknowledge the
 			// command to Opfield, then exit so systemd restarts the daemon.
-			// The container commands received before it finish first, as when the loop ran them itself.
-			containerCommands.wait()
+			// The container commands received before it finish first, as when the loop ran them itself, and the
+			// update is dropped when it expired meanwhile, as the loop dropped one that waited in the stream.
+			containerCommands.settle(containerCommandSettleLimit)
+			if clock.expired(cmd, time.Now()) {
+				if err := dropExpired(cmd); err != nil {
+					return err
+				}
+				continue
+			}
 			updateCmd := cmd.GetUpdateDaemon()
 			result := &pb.CommandResult{CommandId: cmd.CommandId, Success: true}
 			var serviceRestart *launcherServiceRestart

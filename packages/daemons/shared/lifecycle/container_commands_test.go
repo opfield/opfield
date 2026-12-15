@@ -400,3 +400,143 @@ func TestDaemonUpdateWaitsForTheContainerCommandsBeforeIt(t *testing.T) {
 		}
 	}
 }
+
+func shortSettleLimit(t *testing.T) {
+	t.Helper()
+	previous := containerCommandSettleLimit
+	containerCommandSettleLimit = 300 * time.Millisecond
+	t.Cleanup(func() { containerCommandSettleLimit = previous })
+}
+
+func keptResults(d *DaemonBase) map[string]string {
+	kept := map[string]string{}
+	d.results.mu.Lock()
+	defer d.results.mu.Unlock()
+	for _, entry := range d.results.kept {
+		kept[entry.result.CommandId] = entry.result.Error
+	}
+	return kept
+}
+
+func TestSessionEndStopsWaitingForAContainerCommandDockerdHolds(t *testing.T) {
+	shortSettleLimit(t)
+	session := startContainerSession(t)
+	session.plugin.hold("start-a")
+	session.send(containerCommand("start-a", "start", "container-a"))
+	session.waitEntered("start-a")
+	session.send(containerCommand("stop-a", "stop", "container-a"))
+	session.assertNotEntered(100 * time.Millisecond)
+
+	session.cancel()
+	select {
+	case <-session.ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the session waited for a held container command past the limit")
+	}
+	if kept := keptResults(session.daemon); !strings.Contains(kept["stop-a"], "ended before the command started") {
+		t.Fatalf("the queued command was not answered as unstarted: %v", kept)
+	}
+
+	// The held command still delivers its result, through the outbox.
+	session.plugin.release("start-a")
+	eventually(t, 3*time.Second, "the held command's result was not kept", func() bool {
+		_, ok := keptResults(session.daemon)["start-a"]
+		return ok
+	})
+	if got := strings.Join(session.plugin.ranCommands(), ","); got != "start-a" {
+		t.Fatalf("a queued command ran after the session ended: %s", got)
+	}
+}
+
+func TestDaemonUpdateStopsWaitingForAContainerCommandDockerdHolds(t *testing.T) {
+	shortSettleLimit(t)
+	session := startContainerSession(t)
+	session.plugin.hold("start-a")
+	defer session.plugin.release("start-a")
+	session.send(containerCommand("start-a", "start", "container-a"))
+	session.waitEntered("start-a")
+	session.send(containerCommand("stop-a", "stop", "container-a"))
+	session.send(&pb.OpfieldCommand{CommandId: "update", Payload: &pb.OpfieldCommand_UpdateDaemon{UpdateDaemon: &pb.UpdateDaemonCommand{TargetVersion: "v9.9.9"}}})
+
+	result := session.nextResult()
+	if result.CommandId != "stop-a" || !strings.Contains(result.Error, "before the command started") {
+		t.Fatalf("expected the queued command answered as unstarted first, got %v", result)
+	}
+	if result := session.nextResult(); result.CommandId != "update" {
+		t.Fatalf("expected the update to go on past the limit, got %v", result)
+	}
+}
+
+func TestKillDoesNotWaitBehindTheContainersOtherCommands(t *testing.T) {
+	session := startContainerSession(t)
+	session.plugin.hold("start-a")
+	session.send(containerCommand("start-a", "start", "container-a"))
+	session.waitEntered("start-a")
+	session.send(containerCommand("kill-a", "kill", "container-a"))
+	if result := session.nextResult(); result.CommandId != "kill-a" || !result.Success {
+		t.Fatalf("expected the kill to run while the start is held, got %v", result)
+	}
+	session.plugin.release("start-a")
+	if result := session.nextResult(); result.CommandId != "start-a" {
+		t.Fatalf("expected the start result, got %v", result)
+	}
+}
+
+func TestDaemonUpdateThatExpiredWhileContainerCommandsRanIsDropped(t *testing.T) {
+	session := startContainerSession(t)
+	session.plugin.hold("start-a")
+	session.send(containerCommand("start-a", "start", "container-a"))
+	session.waitEntered("start-a")
+	now := time.Now()
+	update := &pb.OpfieldCommand{
+		CommandId:       "update",
+		SentAtUnixMs:    now.UnixMilli(),
+		ExpiresAtUnixMs: now.Add(-commandExpiryTolerance + 300*time.Millisecond).UnixMilli(),
+		Payload:         &pb.OpfieldCommand_UpdateDaemon{UpdateDaemon: &pb.UpdateDaemonCommand{TargetVersion: "v9.9.9"}},
+	}
+	session.send(update)
+	time.Sleep(600 * time.Millisecond)
+	session.plugin.release("start-a")
+	if result := session.nextResult(); result.CommandId != "start-a" {
+		t.Fatalf("expected the start result, got %v", result)
+	}
+	result := session.nextResult()
+	if result.CommandId != "update" || result.Error != "command expired before the daemon received it" {
+		t.Fatalf("expected the update dropped as expired, got %v", result)
+	}
+}
+
+func TestQueuedContainerCommandsThatExpiredAreAnsweredWhenAnotherArrives(t *testing.T) {
+	session := startContainerSession(t)
+	session.plugin.hold("start-a")
+	session.send(containerCommand("start-a", "start", "container-a"))
+	session.waitEntered("start-a")
+	session.send(expiringContainerCommand("stop-a", "container-a", time.Now(), -commandExpiryTolerance+300*time.Millisecond))
+	time.Sleep(600 * time.Millisecond)
+
+	session.send(containerCommand("inspect-a", "inspect", "container-a"))
+	result := session.nextResult()
+	if result.CommandId != "stop-a" || result.Success || !strings.Contains(result.Error, "expired") {
+		t.Fatalf("expected the expired queued command answered while the start is held, got %v", result)
+	}
+	session.plugin.release("start-a")
+	for _, want := range []string{"start-a", "inspect-a"} {
+		if result := session.nextResult(); result.CommandId != want {
+			t.Fatalf("result of %s, expected %s", result.CommandId, want)
+		}
+	}
+	if got := strings.Join(session.plugin.ranCommands(), ","); got != "start-a,inspect-a" {
+		t.Fatalf("ran %s", got)
+	}
+}
+
+func eventually(t *testing.T, within time.Duration, what string, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s within %s", what, within)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

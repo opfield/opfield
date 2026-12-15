@@ -2,9 +2,15 @@ package lifecycle
 
 import (
 	"sync"
+	"time"
 
 	pb "github.com/opfield/opfield/daemon-shared/opfieldv1"
 )
+
+// containerCommandSettleLimit bounds how long a session end or a daemon update waits for the container commands
+// received before it. A command dockerd holds longer keeps running and delivers its result through the outbox; the
+// commands queued behind it are answered as not started.
+var containerCommandSettleLimit = 2 * time.Minute
 
 // containerCommandQueue runs Docker container commands off the command receive loop. The commands to one
 // container run one at a time in the order received, as they did when the loop ran them itself; the commands to
@@ -12,45 +18,81 @@ import (
 // whose network setup stalls on a slow disk) then delays neither the commands to other containers nor the
 // commands the loop answers itself (health and stats requests).
 //
-// Commands without a container ID (list, external changes, create) share one queue of their own.
+// The key is the command's container_id as sent. Commands without one (list, external changes, create) share one
+// queue of their own. The order holds between container commands with the same key only: not between a command
+// that names a container by its name and one that names it by its ID, and not against the commands of other kinds
+// the loop still runs itself (network, runtime, availability, lease). Opfield waits for the result of each command
+// of an operation before it sends the next, so one operation's steps keep their order either way.
 type containerCommandQueue struct {
-	// run handles one command and sends its result; ended reports that the session closed the queue before the
-	// command started.
+	// run handles one command and sends its result; ended reports that the queue gave the command up before it
+	// started (the session ended, or the wait for the queue timed out).
 	run func(cmd *pb.OpfieldCommand, ended bool)
+	// expired reports a command Opfield stopped waiting for; dropExpired answers it without running it.
+	expired     func(cmd *pb.OpfieldCommand) bool
+	dropExpired func(cmd *pb.OpfieldCommand)
 
 	mu sync.Mutex
 	// pending holds the commands not started yet, per container. A key is present while a worker drains it.
 	pending map[string][]*pb.OpfieldCommand
 	ended   bool
-	workers sync.WaitGroup
+	// workers counts the draining workers; idle closes when the last one exits.
+	workers int
+	idle    chan struct{}
 }
 
-func newContainerCommandQueue(run func(cmd *pb.OpfieldCommand, ended bool)) *containerCommandQueue {
-	return &containerCommandQueue{run: run, pending: map[string][]*pb.OpfieldCommand{}}
+func newContainerCommandQueue(
+	run func(cmd *pb.OpfieldCommand, ended bool),
+	expired func(cmd *pb.OpfieldCommand) bool,
+	dropExpired func(cmd *pb.OpfieldCommand),
+) *containerCommandQueue {
+	return &containerCommandQueue{run: run, expired: expired, dropExpired: dropExpired, pending: map[string][]*pb.OpfieldCommand{}}
 }
 
-// submit queues cmd behind the earlier commands to the same container. Only the receive loop calls it.
+// submit queues cmd behind the earlier commands to the same container. The commands that expired while they
+// waited there are answered at once instead of when their turn comes. Only the receive loop calls it.
 func (q *containerCommandQueue) submit(cmd *pb.OpfieldCommand) {
 	key := cmd.GetDockerContainer().GetContainerId()
 	q.mu.Lock()
 	queued, draining := q.pending[key]
+	var dropped []*pb.OpfieldCommand
+	if draining && len(queued) > 0 {
+		kept := queued[:0]
+		for _, waiting := range queued {
+			if q.expired(waiting) {
+				dropped = append(dropped, waiting)
+			} else {
+				kept = append(kept, waiting)
+			}
+		}
+		clear(queued[len(kept):])
+		queued = kept
+	}
 	q.pending[key] = append(queued, cmd)
 	if !draining {
-		q.workers.Add(1)
+		if q.workers == 0 {
+			q.idle = make(chan struct{})
+		}
+		q.workers++
 	}
 	q.mu.Unlock()
+	for _, expired := range dropped {
+		q.dropExpired(expired)
+	}
 	if !draining {
 		go q.drain(key)
 	}
 }
 
 func (q *containerCommandQueue) drain(key string) {
-	defer q.workers.Done()
 	for {
 		q.mu.Lock()
 		queued := q.pending[key]
 		if len(queued) == 0 {
 			delete(q.pending, key)
+			q.workers--
+			if q.workers == 0 {
+				close(q.idle)
+			}
 			q.mu.Unlock()
 			return
 		}
@@ -62,16 +104,40 @@ func (q *containerCommandQueue) drain(key string) {
 	}
 }
 
-// wait returns once every command submitted so far has finished.
-func (q *containerCommandQueue) wait() {
-	q.workers.Wait()
+// settle waits until every command submitted so far finished, at most limit. The commands still queued then are
+// taken off their queues and answered as not started; the running ones finish on their own.
+func (q *containerCommandQueue) settle(limit time.Duration) {
+	q.mu.Lock()
+	if q.workers == 0 {
+		q.mu.Unlock()
+		return
+	}
+	idle := q.idle
+	q.mu.Unlock()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-idle:
+		return
+	case <-timer.C:
+	}
+	var abandoned []*pb.OpfieldCommand
+	q.mu.Lock()
+	for key, queued := range q.pending {
+		abandoned = append(abandoned, queued...)
+		q.pending[key] = nil
+	}
+	q.mu.Unlock()
+	for _, cmd := range abandoned {
+		q.run(cmd, true)
+	}
 }
 
 // end answers the commands not started yet as unstarted and waits for the running ones, as the receive loop
-// waited for the command it ran when the session ended.
+// waited for the command it ran when the session ended, at most containerCommandSettleLimit.
 func (q *containerCommandQueue) end() {
 	q.mu.Lock()
 	q.ended = true
 	q.mu.Unlock()
-	q.wait()
+	q.settle(containerCommandSettleLimit)
 }
