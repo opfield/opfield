@@ -37,6 +37,15 @@ const availabilityLeaseAdoptionGrace = 10 * time.Second
 // availabilityLeaseReconnectDelay paces WatchLeaseGates retries.
 const availabilityLeaseReconnectDelay = time.Second
 
+// A relay refuses the gate watch of a node it does not know as a lease observer: a node with no lease-gated Secure
+// Link member on it. Such a node asks again after availabilityLeaseNoMemberDelay, and at once when a member is added
+// to it; a node whose members are refused asks again every availabilityLeaseReconnectDelay and warns once per
+// availabilityLeaseDeniedWarnEvery.
+const (
+	availabilityLeaseNoMemberDelay   = 5 * time.Minute
+	availabilityLeaseDeniedWarnEvery = 10 * time.Minute
+)
+
 // availabilityLeaseObsoleteStateFile is the persisted acceptor state file an
 // earlier build of this daemon may have created, back when nginx daemons
 // could be named voters. It is removed on start: nginx never runs the
@@ -58,6 +67,9 @@ type availabilityLeaseCoordinator struct {
 	mu       sync.Mutex
 	watched  map[string]bool // relay member id -> a WatchLeaseGates stream is already running
 	revision uint64
+	// membersAdded closes (and is replaced) when a Secure Link sync leaves lease-gated members on this node, so a
+	// watch the relay refused asks again at once.
+	membersAdded chan struct{}
 
 	stopOnce sync.Once
 	stop     chan struct{}
@@ -66,11 +78,12 @@ type availabilityLeaseCoordinator struct {
 func newAvailabilityLeaseCoordinator(stateDir string, sockets *sourceLinkManager, logger *slog.Logger) *availabilityLeaseCoordinator {
 	removeObsoleteAvailabilityLeaseState(stateDir, logger)
 	return &availabilityLeaseCoordinator{
-		logger:  logger,
-		sockets: sockets,
-		gates:   leasegate.NewTracker(),
-		watched: map[string]bool{},
-		stop:    make(chan struct{}),
+		logger:       logger,
+		sockets:      sockets,
+		gates:        leasegate.NewTracker(),
+		watched:      map[string]bool{},
+		membersAdded: make(chan struct{}),
+		stop:         make(chan struct{}),
 	}
 }
 
