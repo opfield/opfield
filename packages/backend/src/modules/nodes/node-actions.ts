@@ -107,7 +107,7 @@ export async function updateNodeForActor(
     (input.displayName !== undefined || input.appearanceColor !== undefined) &&
     !hasScope(scopes, `nodes:manage:${id}`)
   ) {
-    throw new AppError(403, 'FORBIDDEN', 'Editing node identity requires node rename access');
+    throw new AppError(403, 'FORBIDDEN', `Missing required scope: nodes:manage:${id}`);
   }
   if (input.builderSettings !== undefined) {
     const current = await service.get(id);

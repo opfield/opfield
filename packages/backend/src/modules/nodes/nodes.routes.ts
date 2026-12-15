@@ -294,7 +294,7 @@ nodesRoutes.openapi(listNodesRoute, async (c) => {
     !canListIngressNodes &&
     !canListBackupExecutorNodes
   ) {
-    throw new AppError(403, 'FORBIDDEN', 'Missing permission for the requested node inventory', {
+    throw new AppError(403, 'FORBIDDEN', 'Missing required scope for the requested node inventory', {
       requiredScopes: [
         'nodes:details',
         'nodes:manage',

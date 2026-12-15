@@ -661,8 +661,11 @@ function accountScopes(user: User): string[] {
   return user.accountScopes ?? user.scopes;
 }
 
-/** The scopes a refusal names: `Missing required scope: a`, `... scope: one of a, b`, `Missing one of required scopes: a, b`. */
-const MISSING_SCOPES = /Missing (?:one of )?required scopes?: (?:one of )?(.+?)\.?$/;
+/**
+ * The scopes a refusal names: `Missing required scope: a`, `... scope: one of a, b`, `Missing one of required scopes: a, b`,
+ * and the tool checks' `Missing required scope a` and `... scope a or b`.
+ */
+const MISSING_SCOPES = /Missing (?:one of )?required scopes?:? (?:one of )?(.+?)\.?$/;
 
 /**
  * A tool refusal for a scope the OAuth client was not given but the account holds, with the re-authorize hint:
@@ -674,7 +677,7 @@ export function withMcpReauthorizeHint(
   user: User
 ): string {
   if (auth.authType !== 'oauth' || message.includes(MCP_REAUTHORIZE_HINT)) return message;
-  const named = MISSING_SCOPES.exec(message.split('\n')[0]!)?.[1]?.split(/,\s*/) ?? [];
+  const named = MISSING_SCOPES.exec(message.split('\n')[0]!)?.[1]?.split(/,\s*|\s+or\s+/) ?? [];
   const helps = named.some((scope) => hasScope(accountScopes(user), scope) && !hasScope(auth.scopes, scope));
   if (!helps) return message;
   return `${message}${/[.!?]\s*$/.test(message) ? ' ' : '. '}${MCP_REAUTHORIZE_HINT}`;
