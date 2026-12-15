@@ -99,6 +99,8 @@ interface PveNetwork {
   active?: number;
 }
 const part = encodeURIComponent;
+const RESIZE_TASK_WAIT_MS = 5 * 60_000;
+const RESIZE_TASK_POLL_MS = 1000;
 /**
  * A lock wait that timed out ("can't lock file '/var/lock/...' - got timeout") ends the task before it changed the VM
  * or the storage: Proxmox takes the config and storage locks first. Parallel tasks on one host hit it.
@@ -197,6 +199,35 @@ export class ProxmoxHostingAdapter implements HostingProviderAdapter {
         'Proxmox returned an invalid response'
       );
     return result.data;
+  }
+
+  /**
+   * Grows a disk and waits for it: current Proxmox runs PUT resize as a task that holds the VM config lock,
+   * so a start sent right after it fails with "can't lock". An older Proxmox answers null and is already done.
+   */
+  private async resizeDisk(base: string, disk: string | undefined, sizeGb: number): Promise<void> {
+    const upid = await this.request<string | null>(`${base}/resize`, {
+      method: 'PUT',
+      body: { disk, size: `${sizeGb}G` },
+    });
+    const node = typeof upid === 'string' && upid.startsWith('UPID:') ? upid.split(':')[1] : undefined;
+    if (!upid || !node) return;
+    const deadline = Date.now() + RESIZE_TASK_WAIT_MS;
+    for (;;) {
+      const status = await this.request<{ status: string; exitstatus?: string }>(
+        `/nodes/${part(node)}/tasks/${part(upid)}/status`
+      );
+      if (status.status === 'stopped') {
+        if (status.exitstatus === 'OK') return;
+        throw new HostingProviderError(
+          502,
+          false,
+          `Proxmox disk resize failed: ${status.exitstatus ?? 'unknown error'}`
+        );
+      }
+      if (Date.now() >= deadline) throw new HostingProviderError(504, true, 'Proxmox disk resize is still running');
+      await new Promise((resolve) => setTimeout(resolve, RESIZE_TASK_POLL_MS));
+    }
   }
 
   private capabilities(kind: 'vm' | 'ct', qga: boolean) {
@@ -813,8 +844,7 @@ export class ProxmoxHostingAdapter implements HostingProviderAdapter {
     await input.beforePreparation?.('start');
     if (input.diskGb) {
       const existing = resource.diskGb;
-      if (existing === null || input.diskGb > existing)
-        await this.request<null>(`${base}/resize`, { method: 'PUT', body: { disk, size: `${input.diskGb}G` } });
+      if (existing === null || input.diskGb > existing) await this.resizeDisk(base, disk, input.diskGb);
     }
     return {
       ...this.task(await this.request<string>(`${base}/status/start`, { method: 'POST', body: {} }), resource.remoteId),
@@ -1038,8 +1068,7 @@ export class ProxmoxHostingAdapter implements HostingProviderAdapter {
     }
     this.assertPreparedNics(config);
     await input.beforePreparation?.('start');
-    if (resource.diskGb === null || resource.diskGb < input.diskGb)
-      await this.request<null>(`${base}/resize`, { method: 'PUT', body: { disk: 'scsi0', size: `${input.diskGb}G` } });
+    if (resource.diskGb === null || resource.diskGb < input.diskGb) await this.resizeDisk(base, 'scsi0', input.diskGb);
     return stageTask(await this.request<string>(`${base}/status/start`, { method: 'POST', body: {} }), 'start');
   }
 
@@ -1241,7 +1270,7 @@ export class ProxmoxHostingAdapter implements HostingProviderAdapter {
       if (input.diskGb !== undefined && input.diskGb !== resource.diskGb) {
         await progress?.checkpoint('disk_dispatching');
         try {
-          await this.request<null>(`${base}/resize`, { method: 'PUT', body: { disk, size: `${input.diskGb}G` } });
+          await this.resizeDisk(base, disk, input.diskGb);
         } catch (error) {
           if (error instanceof HostingProviderError && !error.outcomeUnknown)
             throw new AppError(
