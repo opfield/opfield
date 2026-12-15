@@ -92,7 +92,13 @@ export const HostingSettingsSchema = z
       .max(200)
       .regex(/^[^\s=!]+@[^\s=!]+![^\s=!]+$/)
       .optional(),
-    caCertificate: z.string().max(100_000).optional(),
+    caCertificate: z
+      .string()
+      .max(100_000)
+      .optional()
+      .describe(
+        'PEM of a custom CA for a Proxmox endpoint. Reads do not return it; an update without this field keeps the saved CA, an empty string removes it.'
+      ),
     certificateFingerprint: z
       .string()
       .regex(/^(?:sha256:)?(?:[a-fA-F0-9]{64}|(?:[a-fA-F0-9]{2}:){31}[a-fA-F0-9]{2})$/)

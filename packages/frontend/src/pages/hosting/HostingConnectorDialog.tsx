@@ -297,14 +297,19 @@ export function HostingConnectorDialog({
     baseUrl: pve ? baseUrl.trim() : HOSTING_API_ORIGINS[provider],
     enabled: connector ? enabled : true,
     ...(token.trim() ? { token: token.trim() } : {}),
-    settings: hostingSettingsInput(
-      {
-        ...settings,
-        caCertificate: pve && tls === "ca" ? settings.caCertificate : undefined,
-        certificateFingerprint: pve && tls === "pin" ? settings.certificateFingerprint : undefined,
-      },
-      includeProfile && pve && provisioning
-    ),
+    settings: {
+      ...hostingSettingsInput(
+        {
+          ...settings,
+          caCertificate: pve && tls === "ca" ? settings.caCertificate : undefined,
+          certificateFingerprint:
+            pve && tls === "pin" ? settings.certificateFingerprint : undefined,
+        },
+        includeProfile && pve && provisioning
+      ),
+      // An update without the CA field keeps the saved CA; an empty one removes it.
+      ...(pve && tls !== "ca" ? { caCertificate: "" } : {}),
+    },
   });
   const validate = (target: number) => {
     if (target === 1) {
