@@ -105,11 +105,12 @@ adminRoutes.use('*', authMiddleware);
 // Impersonation replaces the caller's browser session, so starting it stays session-only.
 adminRoutes.use('/users/:id/impersonate', sessionOnly);
 
-function requireAnyAdminScope(...requiredScopes: string[]) {
+/** Thrown, not returned, so the error handler adds what every missing-scope refusal carries (the OAuth hint). */
+export function requireAnyAdminScope(...requiredScopes: string[]) {
   return async (c: any, next: () => Promise<void>) => {
     const scopes = c.get('effectiveScopes') || [];
     if (!requiredScopes.some((scope) => hasScopeBase(scopes, scope))) {
-      return c.json({ code: 'FORBIDDEN', message: `Missing required scope: ${requiredScopes.join(' or ')}` }, 403);
+      throw new AppError(403, 'FORBIDDEN', `Missing required scope: ${[...new Set(requiredScopes)].join(' or ')}`);
     }
     await next();
   };
@@ -137,7 +138,7 @@ adminRoutes.openapi({ ...listDeletedAdminUsersRoute, middleware: requireScope('a
 });
 
 adminRoutes.openapi(
-  { ...listAdminUserFoldersRoute, middleware: requireAnyAdminScope('admin:users', 'admin:users') },
+  { ...listAdminUserFoldersRoute, middleware: requireAnyAdminScope('admin:users') },
   async (c) => {
     const service = container.resolve(AdminUserFolderService);
     const scopes = c.get('effectiveScopes') || [];
