@@ -44,7 +44,11 @@ const row = {
   },
 };
 
-function service() {
+const PEM = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
+const { certificateFingerprint: _pin, ...pinless } = row.settings;
+const caRow = { ...row, settings: { ...pinless, caCertificate: PEM } };
+
+function service(stored: typeof row | typeof caRow = row) {
   const crypto = { decryptString: vi.fn(() => 'secret') };
   const created = new HostingConnectorsService(
     {} as never,
@@ -54,7 +58,7 @@ function service() {
     {} as never,
     vi.fn() as never
   );
-  vi.spyOn(created, 'get').mockResolvedValue(row as never);
+  vi.spyOn(created, 'get').mockResolvedValue(stored as never);
   const updateLimits = vi.fn(async () => 'limits saved');
   (created as unknown as { updateLimits: typeof updateLimits }).updateLimits = updateLimits;
   return { created, updateLimits };
@@ -95,5 +99,24 @@ describe('hosting integration read and written back', () => {
       created.update(ID, { ...bodyFromRead(view, view.settings), baseUrl: 'https://pve2.example.test:8006' }, user)
     ).rejects.toMatchObject({ code: 'HOSTING_FRESH_TOKEN_REQUIRED' });
     expect(updateLimits).not.toHaveBeenCalled();
+  });
+
+  it('keeps the saved CA when the settings read back carry no PEM, and removes it only when sent empty', async () => {
+    const { created, updateLimits } = service(caRow);
+    const view = created.safe(caRow as never);
+    expect(view.hasCustomCa).toBe(true);
+    expect(view.settings).not.toHaveProperty('caCertificate');
+
+    await expect(created.update(ID, bodyFromRead(view, view.settings), user)).resolves.toBe('limits saved');
+    expect(updateLimits).toHaveBeenCalledWith(
+      caRow,
+      expect.anything(),
+      expect.objectContaining({ caCertificate: PEM }),
+      user
+    );
+    await expect(
+      created.update(ID, bodyFromRead(view, { ...view.settings, caCertificate: '' }), user)
+    ).rejects.toMatchObject({ code: 'HOSTING_FRESH_TOKEN_REQUIRED' });
+    expect(updateLimits).toHaveBeenCalledTimes(1);
   });
 });

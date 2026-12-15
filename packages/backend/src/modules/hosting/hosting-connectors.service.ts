@@ -41,7 +41,10 @@ export interface StoredHostingSettings extends HostingSettings {
   accountName: string;
 }
 
-function normalizedSettings(settings: HostingSettings, provider?: string): HostingSettings {
+function normalizedSettings(input: HostingSettings, provider?: string): HostingSettings {
+  // An empty CA field means no custom CA.
+  const { caCertificate, ...rest } = input;
+  const settings: HostingSettings = caCertificate?.trim() ? input : rest;
   const resourceIds =
     provider === 'proxmox' && settings.resourceIds.length
       ? parseVmidRange(settings.resourceIds.join(',')).ids.map(String)
@@ -391,9 +394,14 @@ export class HostingConnectorsService {
     const previous = await this.get(id, user);
     if (input.provider !== previous.provider)
       throw new AppError(400, 'HOSTING_PROVIDER_IMMUTABLE', 'Create a separate integration for another provider');
-    const settings = normalizedSettings(input.settings, input.provider);
-    assertHostingAdoptionAuthority(user.scopes, settings);
     const previousSettings = this.settings(previous);
+    const normalized = normalizedSettings(input.settings, input.provider);
+    // Reads never return the CA, so an update without the field keeps the saved one; an empty string removes it.
+    const settings =
+      input.settings.caCertificate === undefined && previousSettings.caCertificate
+        ? { ...normalized, caCertificate: previousSettings.caCertificate }
+        : normalized;
+    assertHostingAdoptionAuthority(user.scopes, settings);
     if (this.onlyLimitsChange(previous, input, settings)) return this.updateLimits(previous, input, settings, user);
     const canReuseSavedToken =
       !input.token && input.baseUrl === previous.baseUrl && sameDiscoveryTrust(settings, previousSettings);
