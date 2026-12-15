@@ -103,6 +103,11 @@ async function answerWhenDone(
   throw new AppError(504, 'CONTAINER_OPERATION_TIMEOUT', `The container has not ${done} in time`, details);
 }
 
+/** A command the node registry stopped waiting for while the node's control stream stayed connected. */
+function isCommandAnswerTimeout(error: unknown): boolean {
+  return error instanceof Error && /^Command \S+ timed out after \d+ms$/.test(error.message);
+}
+
 /** The task of the stop or kill of `name` that still runs on the node, if any. */
 async function runningStopTaskId(ctx: DockerContainerMutationContext, nodeId: string, name: string) {
   const tasks = await ctx.taskService?.list({ nodeId, status: 'running' }).catch(() => []);
@@ -135,7 +140,21 @@ export async function startContainer(
       ctx.parseResult(updateResult);
     }
   }
-  const result = await ctx.nodeDispatch.sendDockerContainerCommand(nodeId, 'start', { containerId });
+  let result: Awaited<ReturnType<typeof ctx.nodeDispatch.sendDockerContainerCommand>>;
+  try {
+    result = await ctx.nodeDispatch.sendDockerContainerCommand(nodeId, 'start', { containerId });
+  } catch (err) {
+    // The node stayed connected (a dropped stream fails as `Node disconnected`) and the start had no answer in
+    // time: Docker still holds the start (a slow runtime or network setup), which may yet complete.
+    if (isCommandAnswerTimeout(err)) {
+      throw new AppError(
+        504,
+        'CONTAINER_OPERATION_TIMEOUT',
+        'The node is online, but Docker has not finished starting the container yet; the start may still complete. Check the container state shortly.'
+      );
+    }
+    throw err;
+  }
   ctx.parseResult(result);
   await ctx.auditService.log({
     action: 'docker.container.start',
