@@ -49,7 +49,7 @@ export function withAccessSignInApi<TBase extends ApiClientBaseConstructor>(Base
     ): Promise<AccessIdentityProvider> {
       return this.unwrapData(
         this.request<{ data: AccessIdentityProvider }>(`/access-identity-providers/${id}`, {
-          method: "PATCH",
+          method: "PUT",
           body: JSON.stringify(data),
         })
       );
